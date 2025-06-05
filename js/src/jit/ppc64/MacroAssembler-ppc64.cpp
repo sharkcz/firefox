@@ -15,6 +15,7 @@
 #include "jit/ppc64/SharedICRegisters-ppc64.h"
 #include "vm/JitActivation.h"
 #include "vm/JSContext.h"
+#include "wasm/WasmStubs.h"
 
 #include "jit/MacroAssembler-inl.h"
 
@@ -29,10 +30,321 @@ const MacroAssembler& MacroAssemblerPPC64::asMasm() const {
   return *static_cast<const MacroAssembler*>(this);
 }
 
-void MacroAssembler::subFromStackPtr(Imm32 imm32) {
-  if (imm32.value) {
-    asMasm().subPtr(imm32, StackPointer);
+// ===============================================================
+// Out-of-line fake exit frame
+
+bool MacroAssemblerPPC64Compat::buildOOLFakeExitFrame(void* fakeReturnAddr) {
+  asMasm().Push(FrameDescriptor(FrameType::IonJS));
+  asMasm().Push(ImmPtr(fakeReturnAddr));
+  asMasm().Push(FramePointer);
+  return true;
+}
+
+// ===============================================================
+// Load int32 or double from memory
+
+void MacroAssemblerPPC64Compat::loadInt32OrDouble(const Address& src,
+                                                  FloatRegister dest) {
+  UseScratchRegisterScope temps(*this);
+  Register scratch = temps.Acquire();
+  Label notInt, end;
+  loadPtr(Address(src.base, src.offset), scratch);
+  Register tag = ScratchRegister;
+  x_srdi(tag, scratch, JSVAL_TAG_SHIFT);
+  asMasm().branchTestInt32(Assembler::NotEqual, tag, &notInt);
+  as_extsw(scratch, scratch);
+  as_mtvsrd(dest, scratch);
+  as_fcfid(dest, dest);
+  jump(&end);
+  bind(&notInt);
+  as_mtvsrd(dest, scratch);
+  bind(&end);
+}
+
+void MacroAssemblerPPC64Compat::loadInt32OrDouble(const BaseIndex& addr,
+                                                  FloatRegister dest) {
+  UseScratchRegisterScope temps(*this);
+  Register scratch = temps.Acquire();
+  computeScaledAddress(addr, scratch);
+  loadInt32OrDouble(Address(scratch, addr.offset), dest);
+}
+
+// ===============================================================
+// Conversion functions
+
+void MacroAssemblerPPC64Compat::convertUInt32ToDouble(Register src,
+                                                      FloatRegister dest) {
+  // Zero-extend uint32 to uint64, then convert int64->double.
+  as_rldicl(ScratchRegister, src, 0, 32);  // clear upper 32 bits
+  as_mtvsrd(dest, ScratchRegister);
+  as_fcfid(dest, dest);
+}
+
+void MacroAssemblerPPC64Compat::convertUInt32ToFloat32(Register src,
+                                                       FloatRegister dest) {
+  as_rldicl(ScratchRegister, src, 0, 32);  // clear upper 32 bits
+  as_mtvsrd(dest, ScratchRegister);
+  as_fcfids(dest, dest);
+}
+
+void MacroAssemblerPPC64Compat::convertDoubleToInt32(FloatRegister src,
+                                                     Register dest, Label* fail,
+                                                     bool negativeZeroCheck) {
+  // Check for -0.
+  if (negativeZeroCheck) {
+    as_mfvsrd(dest, src);
+    // -0.0 is 0x8000000000000000. Rotate right 63 to get 1 if negative zero.
+    as_rldicl(ScratchRegister, dest, 1, 63);
+    asMasm().branchPtr(Assembler::Equal, ScratchRegister, ImmWord(1), fail);
   }
+
+  // Truncate to int32 and check exactness by round-tripping.
+  as_fctiwz(ScratchDoubleReg, src);
+  // Move result from FPR low 32 bits to GPR.
+  as_mfvsrd(dest, ScratchDoubleReg);
+  as_extsw(dest, dest);
+  // Round-trip: convert back and compare.
+  as_mtvsrd(ScratchDoubleReg, dest);
+  as_fcfid(ScratchDoubleReg, ScratchDoubleReg);
+  as_fcmpu(ScratchDoubleReg, src);
+  ma_b(Assembler::DoubleNotEqualOrUnordered, fail);
+}
+
+void MacroAssemblerPPC64Compat::convertDoubleToPtr(FloatRegister src,
+                                                   Register dest, Label* fail,
+                                                   bool negativeZeroCheck) {
+  if (negativeZeroCheck) {
+    as_mfvsrd(dest, src);
+    as_rldicl(ScratchRegister, dest, 1, 63);
+    asMasm().branchPtr(Assembler::Equal, ScratchRegister, ImmWord(1), fail);
+  }
+
+  // Truncate to int64 and check exactness by round-tripping.
+  as_fctidz(ScratchDoubleReg, src);
+  as_mfvsrd(dest, ScratchDoubleReg);
+  // Round-trip: convert back and compare.
+  as_mtvsrd(ScratchDoubleReg, dest);
+  as_fcfid(ScratchDoubleReg, ScratchDoubleReg);
+  as_fcmpu(ScratchDoubleReg, src);
+  ma_b(Assembler::DoubleNotEqualOrUnordered, fail);
+}
+
+void MacroAssemblerPPC64Compat::convertFloat32ToInt32(FloatRegister src,
+                                                      Register dest,
+                                                      Label* fail,
+                                                      bool negativeZeroCheck) {
+  if (negativeZeroCheck) {
+    // Float32 -0 has bit pattern 0x80000000 in the low 32 bits.
+    as_mfvsrd(dest, src);
+    // Check if the value equals INT32_MIN bit pattern (which is -0 in float32).
+    asMasm().branch32(Assembler::Equal, dest, Imm32(INT32_MIN), fail);
+  }
+
+  // Truncate float32 to int32 and check by round-trip.
+  as_fctiwz(ScratchDoubleReg, src);
+  as_mfvsrd(dest, ScratchDoubleReg);
+  as_extsw(dest, dest);
+  // Round-trip check.
+  as_mtvsrd(ScratchDoubleReg, dest);
+  as_fcfids(ScratchDoubleReg, ScratchDoubleReg);
+  as_fcmpu(ScratchDoubleReg, src);
+  ma_b(Assembler::DoubleNotEqualOrUnordered, fail);
+}
+
+void MacroAssemblerPPC64Compat::convertUInt64ToDouble(Register src,
+                                                      FloatRegister dest) {
+  Label positive, done;
+  // If the high bit is set (src >= 2^63), we need special handling.
+  as_cmpdi(src, 0);
+  ma_b(Assembler::GreaterThanOrEqual, &positive);
+
+  // src is >= 2^63. Halve it, convert, then double.
+  as_rlwinm(ScratchRegister, src, 0, 31, 31);  // scratch = src & 1
+  x_srdi(SecondScratchReg, src, 1);
+  as_or_(SecondScratchReg, SecondScratchReg, ScratchRegister);
+  as_mtvsrd(dest, SecondScratchReg);
+  as_fcfid(dest, dest);
+  asMasm().addDouble(dest, dest);
+  jump(&done);
+
+  bind(&positive);
+  as_mtvsrd(dest, src);
+  as_fcfid(dest, dest);
+
+  bind(&done);
+}
+
+CodeOffset MacroAssemblerPPC64Compat::toggledCall(JitCode* target,
+                                                  bool enabled) {
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  BufferOffset bo = nextOffset();
+  CodeOffset offset(bo.getOffset());
+  addPendingJump(bo, ImmPtr(target->raw()), RelocationKind::JITCODE);
+  // 5 instructions for load64.
+  movePtr(ImmPtr(target->raw()), scratch);
+  // mtctr + bctrl = 2 instructions.
+  if (enabled) {
+    xs_mtctr(scratch);
+    as_bctr(LinkBit::LinkB);
+  } else {
+    writeInst(NopInst);
+    writeInst(NopInst);
+  }
+  MOZ_ASSERT_IF(!oom(), nextOffset().getOffset() - offset.offset() ==
+                            ToggledCallSize(nullptr));
+  return offset;
+}
+
+// ===============================================================
+// Exception handling
+
+void MacroAssemblerPPC64Compat::handleFailureWithHandlerTail(
+    Label* profilerExitTail, Label* bailoutTail,
+    uint32_t* returnValueCheckOffset) {
+  int size = (sizeof(ResumeFromException) + ABIStackAlignment) &
+             ~(ABIStackAlignment - 1);
+  asMasm().subPtr(Imm32(size), StackPointer);
+  // Use r3 (first argument register).
+  mov(StackPointer, r3);
+
+  using Fn = void (*)(ResumeFromException* rfe);
+  asMasm().setupUnalignedABICall(r4);
+  asMasm().passABIArg(r3);
+  asMasm().callWithABI<Fn, HandleException>(
+      ABIType::General, CheckUnsafeCallWithABI::DontCheckHasExitFrame);
+
+  *returnValueCheckOffset = asMasm().currentOffset();
+
+  Label entryFrame;
+  Label catch_;
+  Label finally;
+  Label returnBaseline;
+  Label returnIon;
+  Label bailout;
+  Label wasmInterpEntry;
+  Label wasmCatch;
+
+  load32(Address(StackPointer, ResumeFromException::offsetOfKind()), r3);
+  asMasm().branch32(Assembler::Equal, r3,
+                    Imm32(ExceptionResumeKind::EntryFrame), &entryFrame);
+  asMasm().branch32(Assembler::Equal, r3, Imm32(ExceptionResumeKind::Catch),
+                    &catch_);
+  asMasm().branch32(Assembler::Equal, r3, Imm32(ExceptionResumeKind::Finally),
+                    &finally);
+  asMasm().branch32(Assembler::Equal, r3,
+                    Imm32(ExceptionResumeKind::ForcedReturnBaseline),
+                    &returnBaseline);
+  asMasm().branch32(Assembler::Equal, r3,
+                    Imm32(ExceptionResumeKind::ForcedReturnIon), &returnIon);
+  asMasm().branch32(Assembler::Equal, r3, Imm32(ExceptionResumeKind::Bailout),
+                    &bailout);
+  asMasm().branch32(Assembler::Equal, r3,
+                    Imm32(ExceptionResumeKind::WasmInterpEntry),
+                    &wasmInterpEntry);
+  asMasm().branch32(Assembler::Equal, r3, Imm32(ExceptionResumeKind::WasmCatch),
+                    &wasmCatch);
+
+  breakpoint();
+
+  // No exception handler. Return error from entry frame.
+  bind(&entryFrame);
+  asMasm().moveValue(MagicValue(JS_ION_ERROR), JSReturnOperand);
+  loadPtr(Address(StackPointer, ResumeFromException::offsetOfFramePointer()),
+          FramePointer);
+  loadPtr(Address(StackPointer, ResumeFromException::offsetOfStackPointer()),
+          StackPointer);
+  ret();
+
+  // Catch handler.
+  bind(&catch_);
+  loadPtr(Address(StackPointer, ResumeFromException::offsetOfTarget()), r3);
+  loadPtr(Address(StackPointer, ResumeFromException::offsetOfFramePointer()),
+          FramePointer);
+  loadPtr(Address(StackPointer, ResumeFromException::offsetOfStackPointer()),
+          StackPointer);
+  jump(r3);
+
+  // Finally block.
+  bind(&finally);
+  ValueOperand exception = ValueOperand(r4);
+  loadValue(Address(StackPointer, ResumeFromException::offsetOfException()),
+            exception);
+
+  ValueOperand exceptionStack = ValueOperand(r5);
+  loadValue(
+      Address(StackPointer, ResumeFromException::offsetOfExceptionStack()),
+      exceptionStack);
+
+  loadPtr(Address(StackPointer, ResumeFromException::offsetOfTarget()), r3);
+  loadPtr(Address(StackPointer, ResumeFromException::offsetOfFramePointer()),
+          FramePointer);
+  loadPtr(Address(StackPointer, ResumeFromException::offsetOfStackPointer()),
+          StackPointer);
+
+  pushValue(exception);
+  pushValue(exceptionStack);
+  pushValue(BooleanValue(true));
+  jump(r3);
+
+  // Forced return from baseline.
+  Label profilingInstrumentation;
+  bind(&returnBaseline);
+  loadPtr(Address(StackPointer, ResumeFromException::offsetOfFramePointer()),
+          FramePointer);
+  loadPtr(Address(StackPointer, ResumeFromException::offsetOfStackPointer()),
+          StackPointer);
+  loadValue(Address(FramePointer, BaselineFrame::reverseOffsetOfReturnValue()),
+            JSReturnOperand);
+  jump(&profilingInstrumentation);
+
+  // Forced return from Ion.
+  bind(&returnIon);
+  loadValue(Address(StackPointer, ResumeFromException::offsetOfException()),
+            JSReturnOperand);
+  loadPtr(Address(StackPointer, ResumeFromException::offsetOfFramePointer()),
+          FramePointer);
+  loadPtr(Address(StackPointer, ResumeFromException::offsetOfStackPointer()),
+          StackPointer);
+
+  bind(&profilingInstrumentation);
+  {
+    Label skipProfilingInstrumentation;
+    AbsoluteAddress addressOfEnabled(
+        asMasm().runtime()->geckoProfiler().addressOfEnabled());
+    asMasm().branch32(Assembler::Equal, addressOfEnabled, Imm32(0),
+                      &skipProfilingInstrumentation);
+    jump(profilerExitTail);
+    bind(&skipProfilingInstrumentation);
+  }
+
+  xs_mr(StackPointer, FramePointer);
+  // Pop FP from stack, then return (pop LR + blr).
+  loadPtr(Address(StackPointer, 0), FramePointer);
+  asMasm().addPtr(Imm32(sizeof(void*)), StackPointer);
+  ret();
+
+  // Bailout.
+  bind(&bailout);
+  loadPtr(Address(StackPointer, ResumeFromException::offsetOfBailoutInfo()),
+          r5);
+  loadPtr(Address(StackPointer, ResumeFromException::offsetOfStackPointer()),
+          StackPointer);
+  xs_li(ReturnReg, 1);
+  jump(bailoutTail);
+
+  // Wasm interp entry.
+  bind(&wasmInterpEntry);
+  loadPtr(Address(StackPointer, ResumeFromException::offsetOfFramePointer()),
+          FramePointer);
+  loadPtr(Address(StackPointer, ResumeFromException::offsetOfStackPointer()),
+          StackPointer);
+  movePtr(ImmWord(wasm::InterpFailInstanceReg), InstanceReg);
+  ret();
+
+  // Wasm catch.
+  bind(&wasmCatch);
+  wasm::GenerateJumpToCatchHandler(asMasm(), StackPointer, r4, r5);
 }
 
 void MacroAssembler::clampDoubleToUint8(FloatRegister input, Register output) {
@@ -68,6 +380,12 @@ void MacroAssembler::clampDoubleToUint8(FloatRegister input, Register output) {
   as_extsw(output, output);
 
   bind(&done);
+}
+
+void MacroAssembler::subFromStackPtr(Imm32 imm32) {
+  if (imm32.value) {
+    asMasm().subPtr(imm32, StackPointer);
+  }
 }
 
 //{{{ check_macroassembler_style

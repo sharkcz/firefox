@@ -146,7 +146,8 @@ class Registers {
       (1U << Registers::r12) |  // Second scratch / addressTempRegister.
       (1U << Registers::r13) |  // Thread-local storage (ELFv2).
       (1U << Registers::r16) |  // Saved scratch register.
-      (1U << Registers::r18);   // Instance register (wasm).
+      (1U << Registers::r18) |  // Instance register (wasm).
+      (1U << Registers::r31);   // Frame pointer.
 
   static const SetType WrapperMask = VolatileMask;
 

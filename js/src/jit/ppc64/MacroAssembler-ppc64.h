@@ -84,56 +84,66 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
 
   MacroAssemblerPPC64Compat() {}
 
-  bool buildOOLFakeExitFrame(void* fakeReturnAddr) { MOZ_CRASH("PPC64: NYI"); }
+  bool buildOOLFakeExitFrame(void* fakeReturnAddr);
 
   // ===============================================================
   // Conversion functions
 
   void convertBoolToInt32(Register src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    as_rlwinm(dest, src, 0, 31, 31);
   }
   void convertInt32ToDouble(Register src, FloatRegister dest) {
-    MOZ_CRASH("PPC64: NYI");
+    // Sign-extend int32 to int64, move to FPR, convert.
+    as_extsw(ScratchRegister, src);
+    as_mtvsrd(dest, ScratchRegister);
+    as_fcfid(dest, dest);
   }
   void convertInt32ToDouble(const Address& src, FloatRegister dest) {
-    MOZ_CRASH("PPC64: NYI");
+    load32(src, ScratchRegister);
+    as_extsw(ScratchRegister, ScratchRegister);
+    as_mtvsrd(dest, ScratchRegister);
+    as_fcfid(dest, dest);
   }
   void convertInt32ToDouble(const BaseIndex& src, FloatRegister dest) {
-    MOZ_CRASH("PPC64: NYI");
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    computeScaledAddress(src, scratch);
+    convertInt32ToDouble(Address(scratch, src.offset), dest);
   }
-  void convertUInt32ToDouble(Register src, FloatRegister dest) {
-    MOZ_CRASH("PPC64: NYI");
-  }
-  void convertUInt32ToFloat32(Register src, FloatRegister dest) {
-    MOZ_CRASH("PPC64: NYI");
-  }
+  void convertUInt32ToDouble(Register src, FloatRegister dest);
+  void convertUInt32ToFloat32(Register src, FloatRegister dest);
   void convertDoubleToFloat32(FloatRegister src, FloatRegister dest) {
-    MOZ_CRASH("PPC64: NYI");
+    as_frsp(dest, src);
   }
   void convertDoubleToInt32(FloatRegister src, Register dest, Label* fail,
-                            bool negativeZeroCheck = true) {
-    MOZ_CRASH("PPC64: NYI");
-  }
+                            bool negativeZeroCheck = true);
   void convertDoubleToPtr(FloatRegister src, Register dest, Label* fail,
-                          bool negativeZeroCheck = true) {
-    MOZ_CRASH("PPC64: NYI");
-  }
+                          bool negativeZeroCheck = true);
   void convertFloat32ToInt32(FloatRegister src, Register dest, Label* fail,
-                             bool negativeZeroCheck = true) {
-    MOZ_CRASH("PPC64: NYI");
-  }
+                             bool negativeZeroCheck = true);
   void convertFloat32ToDouble(FloatRegister src, FloatRegister dest) {
-    MOZ_CRASH("PPC64: NYI");
+    // PPC single-precision ops auto-extend to double in FPR.
+    // But if src != dest we need an explicit move first, then widen.
+    // Actually PPC doesn't have fcvt_d_s — a load-as-single or frsp
+    // narrows, but widening just means "it's already double in the FPR".
+    // If the value was produced by single-precision ops, it's already
+    // representable as double. Just copy if needed.
+    if (src != dest) {
+      as_fmr(dest, src);
+    }
   }
   void convertInt32ToFloat32(Register src, FloatRegister dest) {
-    MOZ_CRASH("PPC64: NYI");
+    as_extsw(ScratchRegister, src);
+    as_mtvsrd(dest, ScratchRegister);
+    as_fcfids(dest, dest);
   }
   void convertInt32ToFloat32(const Address& src, FloatRegister dest) {
-    MOZ_CRASH("PPC64: NYI");
+    load32(src, ScratchRegister);
+    as_extsw(ScratchRegister, ScratchRegister);
+    as_mtvsrd(dest, ScratchRegister);
+    as_fcfids(dest, dest);
   }
-  void convertUInt64ToDouble(Register src, FloatRegister dest) {
-    MOZ_CRASH("PPC64: NYI");
-  }
+  void convertUInt64ToDouble(Register src, FloatRegister dest);
 
   void convertDoubleToFloat16(FloatRegister src, FloatRegister dest) {
     MOZ_CRASH("Not supported for this target");
@@ -211,8 +221,8 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
                             LabelBase::INVALID_OFFSET);
     label->patchAt()->bind(bo.getOffset());
   }
-  void mov(Register src, Address dest) { MOZ_CRASH("NYI-IC"); }
-  void mov(Address src, Register dest) { MOZ_CRASH("NYI-IC"); }
+  void mov(Register src, Address dest) { storePtr(src, dest); }
+  void mov(Address src, Register dest) { loadPtr(src, dest); }
 
   void move32(Imm32 imm, Register dest) {
     if (is_intN(imm.value, 16)) {
@@ -435,8 +445,15 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     Register scratch = temps.Acquire();
     xs_li(scratch, 1);
     xs_li(dest, 0);
-    uint8_t bi = crBit(cr0, cond);
-    as_isel(dest, scratch, dest, bi, cr0);
+    // isel selects ra when CR bit is set, rb when clear.
+    // Strip synthetic flags to get the base condition byte.
+    uint32_t base = uint32_t(cond) & 0xff;
+    uint32_t setbase = (base & ~BranchOptionMask) | BranchOnSet;
+    if ((base & BranchOptionMask) == BranchOnSet) {
+      as_isel(dest, scratch, dest, setbase, cr0);
+    } else {
+      as_isel(dest, dest, scratch, setbase, cr0);
+    }
   }
 
   void ma_cmp_set_dbl(Register dest, DoubleCondition cond) {
@@ -444,14 +461,24 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     Register scratch = temps.Acquire();
     xs_li(scratch, 1);
     xs_li(dest, 0);
-    uint8_t bi = crBit(cr0, cond);
-    as_isel(dest, scratch, dest, bi, cr0);
+    uint32_t base = uint32_t(cond) & 0xff;
+    uint32_t setbase = (base & ~BranchOptionMask) | BranchOnSet;
+    if ((base & BranchOptionMask) == BranchOnSet) {
+      as_isel(dest, scratch, dest, setbase, cr0);
+    } else {
+      as_isel(dest, dest, scratch, setbase, cr0);
+    }
   }
 
   // Conditional move: if CR0 satisfies cond, dest = src.
   void ma_cmp_move(Register dest, Register src, Condition cond) {
-    uint8_t bi = crBit(cr0, cond);
-    as_isel(dest, src, dest, bi, cr0);
+    uint32_t base = uint32_t(cond) & 0xff;
+    uint32_t setbase = (base & ~BranchOptionMask) | BranchOnSet;
+    if ((base & BranchOptionMask) == BranchOnSet) {
+      as_isel(dest, src, dest, setbase, cr0);
+    } else {
+      as_isel(dest, dest, src, setbase, cr0);
+    }
   }
 
   // Issue the correct compare instruction for the given condition and
@@ -1250,12 +1277,8 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     }
   }
 
-  void loadInt32OrDouble(const Address& src, FloatRegister dest) {
-    MOZ_CRASH("PPC64: NYI");
-  }
-  void loadInt32OrDouble(const BaseIndex& addr, FloatRegister dest) {
-    MOZ_CRASH("PPC64: NYI");
-  }
+  void loadInt32OrDouble(const Address& src, FloatRegister dest);
+  void loadInt32OrDouble(const BaseIndex& addr, FloatRegister dest);
 
   // ===============================================================
   // Store instructions
@@ -1453,9 +1476,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   // Misc
 
   void handleFailureWithHandlerTail(Label* profilerExitTail, Label* bailoutTail,
-                                    uint32_t* returnValueCheckOffset) {
-    MOZ_CRASH("PPC64: NYI");
-  }
+                                    uint32_t* returnValueCheckOffset);
 
   inline void incrementInt32Value(const Address& addr);
 
@@ -1465,7 +1486,13 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     as_mtvsrd(reg, ScratchRegister);
   }
 
-  void writeCodePointer(CodeLabel* label) { MOZ_CRASH("PPC64: NYI"); }
+  void writeCodePointer(CodeLabel* label) {
+    label->patchAt()->bind(currentOffset());
+    label->setLinkMode(CodeLabel::RawPointer);
+    m_buffer.ensureSpace(sizeof(void*));
+    writeInst(-1);
+    writeInst(-1);
+  }
   void writeDataRelocation(const Value& val) {
     if (val.isGCThing()) {
       gc::Cell* cell = val.toGCThing();
@@ -1476,36 +1503,26 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     }
   }
 
-  CodeOffset toggledJump(Label* label) { MOZ_CRASH("PPC64: NYI"); }
-  CodeOffset toggledCall(JitCode* target, bool enabled) {
-    MOZ_CRASH("PPC64: NYI");
+  CodeOffset toggledJump(Label* label) {
+    CodeOffset ret(nextOffset().getOffset());
+    jump(label);
+    return ret;
   }
-  static size_t ToggledCallSize(uint8_t* code) { MOZ_CRASH("PPC64: NYI"); }
+  CodeOffset toggledCall(JitCode* target, bool enabled);
+  // 5 instructions for load64 + mtctr + bctrl = 7 instructions total.
+  static size_t ToggledCallSize(uint8_t* code) { return 7 * sizeof(uint32_t); }
 
   void checkStackAlignment() {}
 
   static void calculateAlignedStackPointer(void** stackPointer) {
-    MOZ_CRASH("PPC64: NYI");
+    *stackPointer = reinterpret_cast<void*>((uintptr_t(*stackPointer)) &
+                                            ~(ABIStackAlignment - 1));
   }
 
-  void cmpPtrSet(Assembler::Condition cond, Address lhs, ImmPtr rhs,
-                 Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+  void lea(Operand addr, Register dest) {
+    // x86-ism; on PPC, compute effective address manually.
+    MOZ_CRASH("PPC64: lea not supported; use computeEffectiveAddress");
   }
-  void cmpPtrSet(Assembler::Condition cond, Register lhs, Address rhs,
-                 Register dest) {
-    MOZ_CRASH("PPC64: NYI");
-  }
-  void cmpPtrSet(Assembler::Condition cond, Address lhs, Register rhs,
-                 Register dest) {
-    MOZ_CRASH("PPC64: NYI");
-  }
-  void cmp32Set(Assembler::Condition cond, Register lhs, Address rhs,
-                Register dest) {
-    MOZ_CRASH("PPC64: NYI");
-  }
-
-  void lea(Operand addr, Register dest) { MOZ_CRASH("PPC64: NYI"); }
 
   void abiret() { as_blr(); }
 

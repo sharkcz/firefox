@@ -743,12 +743,9 @@ void MacroAssembler::sqrtDouble(FloatRegister src, FloatRegister dest) {
 
 void MacroAssembler::min32(Register lhs, Register rhs, Register dest) {
   as_cmpw(lhs, rhs);
-  // If lhs <= rhs, pick lhs; else pick rhs.
-  as_isel(dest, lhs, rhs, 0, cr0);  // BI=0 => LT bit
-  // But we want min: if lhs < rhs => lhs, else rhs. Use LT.
-  // isel rt, ra, rb, BI: rt = (CR[BI]==1) ? ra : rb
-  // CR0 LT set if lhs < rhs (signed). So isel dest, lhs, rhs, 0 gives
-  // dest = (lhs<rhs) ? lhs : rhs = min.
+  // isel rt, ra, rb, cond: rt = (CR[cond] set) ? ra : rb
+  // LessThan set if lhs < rhs (signed), so pick lhs; else rhs = min.
+  as_isel(dest, lhs, rhs, LessThan, cr0);
 }
 
 void MacroAssembler::min32(Register lhs, Imm32 rhs, Register dest) {
@@ -760,8 +757,8 @@ void MacroAssembler::min32(Register lhs, Imm32 rhs, Register dest) {
 
 void MacroAssembler::max32(Register lhs, Register rhs, Register dest) {
   as_cmpw(lhs, rhs);
-  // GT bit is CR0 bit 1. If lhs > rhs => lhs, else rhs.
-  as_isel(dest, lhs, rhs, 1, cr0);
+  // GT set if lhs > rhs (signed), so pick lhs; else rhs = max.
+  as_isel(dest, lhs, rhs, GreaterThan, cr0);
 }
 
 void MacroAssembler::max32(Register lhs, Imm32 rhs, Register dest) {
@@ -773,7 +770,7 @@ void MacroAssembler::max32(Register lhs, Imm32 rhs, Register dest) {
 
 void MacroAssembler::minPtr(Register lhs, Register rhs, Register dest) {
   as_cmpd(lhs, rhs);
-  as_isel(dest, lhs, rhs, 0, cr0);
+  as_isel(dest, lhs, rhs, LessThan, cr0);
 }
 
 void MacroAssembler::minPtr(Register lhs, ImmWord rhs, Register dest) {
@@ -785,7 +782,7 @@ void MacroAssembler::minPtr(Register lhs, ImmWord rhs, Register dest) {
 
 void MacroAssembler::maxPtr(Register lhs, Register rhs, Register dest) {
   as_cmpd(lhs, rhs);
-  as_isel(dest, lhs, rhs, 1, cr0);
+  as_isel(dest, lhs, rhs, GreaterThan, cr0);
 }
 
 void MacroAssembler::maxPtr(Register lhs, ImmWord rhs, Register dest) {
