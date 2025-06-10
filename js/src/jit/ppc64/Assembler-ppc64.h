@@ -566,7 +566,8 @@ static const uint32_t PPC_STANZA_LENGTH = 16;
 class Instruction;
 class InstReg;
 class InstImm;
-class BOffImm;
+class BOffImm16;
+class JOffImm26;
 
 // PPC64 base instruction type: a single 32-bit word.
 class Instruction {
@@ -659,6 +660,188 @@ class InstImm : public Instruction {
     data = (data & 0xFFFF0000) | (imm & Imm16Mask);
   }
   uint32_t extractImm16Value() const { return data & Imm16Mask; }
+};
+
+// A BOffImm16 is a 16-bit signed branch offset for conditional branches
+// (bc-form instructions).  The offset is stored in bits 2..15 and is
+// 4-byte aligned, giving a range of +/-32 KB.
+class BOffImm16 {
+  int32_t data;
+
+ public:
+  uint32_t encode() const {
+    MOZ_ASSERT(!isInvalid());
+    return static_cast<uint32_t>(data) & 0xFFFC;
+  }
+  int32_t decode() const {
+    MOZ_ASSERT(!isInvalid());
+    return data;
+  }
+
+  explicit BOffImm16(int offset) : data(offset) {
+    MOZ_ASSERT((offset & 0x3) == 0);
+    MOZ_ASSERT(IsInRange(offset));
+  }
+  static bool IsInRange(int offset) {
+    return offset >= -32768 && offset <= 32764;
+  }
+
+  static const int32_t INVALID = 0x00020000;
+  BOffImm16() : data(INVALID) {}
+
+  bool isInvalid() const { return data == INVALID; }
+
+  Instruction* getDest(Instruction* src) const;
+
+  explicit BOffImm16(InstImm inst);
+};
+
+// A JOffImm26 is a 26-bit signed branch offset for unconditional branches
+// (b/bl instructions).  Bits 2..25 encode the offset, 4-byte aligned,
+// giving a range of +/-32 MB.
+class JOffImm26 {
+  int32_t data;
+
+ public:
+  uint32_t encode() const {
+    MOZ_ASSERT(!isInvalid());
+    return static_cast<uint32_t>(data) & 0x03FFFFFC;
+  }
+  int32_t decode() const {
+    MOZ_ASSERT(!isInvalid());
+    return data;
+  }
+
+  explicit JOffImm26(int offset) : data(offset) {
+    MOZ_ASSERT((offset & 0x3) == 0);
+    MOZ_ASSERT(IsInRange(offset));
+  }
+  static bool IsInRange(int offset) {
+    return offset >= -33554432 && offset <= 33554428;
+  }
+
+  static const int32_t INVALID = 0x20000000;
+  JOffImm26() : data(INVALID) {}
+
+  bool isInvalid() const { return data == INVALID; }
+
+  Instruction* getDest(Instruction* src) const;
+};
+
+// A 16-bit immediate value used in D-form instructions.
+class Imm16 {
+  int32_t value;
+
+ public:
+  Imm16();
+  explicit Imm16(uint32_t imm) : value(imm) {}
+  uint32_t encode() const { return static_cast<uint32_t>(value) & 0xffff; }
+  int32_t decodeSigned() const { return value; }
+  uint32_t decodeUnsigned() const { return value; }
+  static bool IsInSignedRange(int32_t imm) {
+    return imm >= INT16_MIN && imm <= INT16_MAX;
+  }
+  static bool IsInUnsignedRange(uint32_t imm) { return imm <= UINT16_MAX; }
+  static Imm16 Lower(Imm32 imm) { return Imm16(imm.value & 0xffff); }
+  static Imm16 Upper(Imm32 imm) { return Imm16((imm.value >> 16) & 0xffff); }
+};
+
+class Imm8 {
+  uint8_t value;
+
+ public:
+  Imm8();
+  explicit Imm8(uint32_t imm) : value(imm) {}
+  uint32_t encode(uint32_t shift) const { return value << shift; }
+  int32_t decodeSigned() const { return value; }
+  uint32_t decodeUnsigned() const { return value; }
+  static bool IsInSignedRange(int32_t imm) {
+    return imm >= INT8_MIN && imm <= INT8_MAX;
+  }
+  static bool IsInUnsignedRange(uint32_t imm) { return imm <= UINT8_MAX; }
+  static Imm8 Lower(Imm16 imm) { return Imm8(imm.decodeSigned() & 0xff); }
+  static Imm8 Upper(Imm16 imm) {
+    return Imm8((imm.decodeSigned() >> 8) & 0xff);
+  }
+};
+
+class Operand {
+ public:
+  enum Tag { REG, FREG, MEM };
+
+ private:
+  Tag tag : 3;
+  uint32_t reg : 5;
+  int32_t offset;
+
+ public:
+  MOZ_IMPLICIT Operand(Register reg_) : tag(REG), reg(reg_.code()) {}
+
+  explicit Operand(FloatRegister freg) : tag(FREG), reg(freg.code()) {}
+
+  Operand(Register base, Imm32 off)
+      : tag(MEM), reg(base.code()), offset(off.value) {}
+
+  Operand(Register base, int32_t off)
+      : tag(MEM), reg(base.code()), offset(off) {}
+
+  explicit Operand(const Address& addr)
+      : tag(MEM), reg(addr.base.code()), offset(addr.offset) {}
+
+  Tag getTag() const { return tag; }
+
+  Register toReg() const {
+    MOZ_ASSERT(tag == REG);
+    return Register::FromCode(reg);
+  }
+
+  FloatRegister toFReg() const {
+    MOZ_ASSERT(tag == FREG);
+    return FloatRegister::FromCode(reg);
+  }
+
+  void toAddr(Register* r, Imm32* dest) const {
+    MOZ_ASSERT(tag == MEM);
+    *r = Register::FromCode(reg);
+    *dest = Imm32(offset);
+  }
+  Address toAddress() const {
+    MOZ_ASSERT(tag == MEM);
+    return Address(Register::FromCode(reg), offset);
+  }
+  int32_t disp() const {
+    MOZ_ASSERT(tag == MEM);
+    return offset;
+  }
+
+  int32_t base() const {
+    MOZ_ASSERT(tag == MEM);
+    return reg;
+  }
+  Register baseReg() const {
+    MOZ_ASSERT(tag == MEM);
+    return Register::FromCode(reg);
+  }
+};
+
+typedef js::jit::AssemblerBuffer<Instruction> PPCBuffer;
+
+class PPCBufferWithExecutableCopy : public PPCBuffer {
+ public:
+  void executableCopy(uint8_t* buffer) {
+    if (this->oom()) {
+      return;
+    }
+    memcpy(buffer, this->data(), this->size());
+  }
+
+  bool appendRawCode(const uint8_t* code, size_t numBytes) {
+    if (this->oom()) {
+      return false;
+    }
+    this->putBytes(numBytes, code);
+    return !this->oom();
+  }
 };
 
 class Assembler : public AssemblerShared {
