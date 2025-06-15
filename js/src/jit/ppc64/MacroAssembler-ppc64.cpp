@@ -29,7 +29,11 @@ const MacroAssembler& MacroAssemblerPPC64::asMasm() const {
   return *static_cast<const MacroAssembler*>(this);
 }
 
-void MacroAssembler::subFromStackPtr(Imm32 imm32) { MOZ_CRASH("PPC64: NYI"); }
+void MacroAssembler::subFromStackPtr(Imm32 imm32) {
+  if (imm32.value) {
+    asMasm().subPtr(imm32, StackPointer);
+  }
+}
 
 void MacroAssembler::clampDoubleToUint8(FloatRegister input, Register output) {
   Label positive, below255, done;
@@ -73,8 +77,14 @@ void MacroAssembler::widenInt32(Register r) {
 }
 
 // Stack operations.
-void MacroAssembler::Push(Register reg) { MOZ_CRASH("PPC64: NYI"); }
-void MacroAssembler::Push(const Imm32 imm) { MOZ_CRASH("PPC64: NYI"); }
+void MacroAssembler::Push(Register reg) {
+  push(reg);
+  adjustFrame(int32_t(sizeof(intptr_t)));
+}
+void MacroAssembler::Push(const Imm32 imm) {
+  push(imm);
+  adjustFrame(int32_t(sizeof(intptr_t)));
+}
 
 void MacroAssembler::Push(const ImmWord imm) {
   push(imm);
@@ -96,20 +106,97 @@ void MacroAssembler::PushBoxed(FloatRegister reg) {
   adjustFrame(sizeof(double));
 }
 
-void MacroAssembler::Pop(Register reg) { MOZ_CRASH("PPC64: NYI"); }
+void MacroAssembler::Pop(Register reg) {
+  pop(reg);
+  adjustFrame(-int32_t(sizeof(intptr_t)));
+}
 void MacroAssembler::PushRegsInMask(LiveRegisterSet set) {
-  MOZ_CRASH("PPC64: NYI");
+  int32_t diff =
+      set.gprs().size() * sizeof(intptr_t) + set.fpus().getPushSizeInBytes();
+  const int32_t reserved = diff;
+
+  reserveStack(reserved);
+  for (GeneralRegisterBackwardIterator iter(set.gprs()); iter.more(); ++iter) {
+    diff -= sizeof(intptr_t);
+    storePtr(*iter, Address(StackPointer, diff));
+  }
+
+#ifdef ENABLE_WASM_SIMD
+#  error "Needs more careful logic if SIMD is enabled"
+#endif
+
+  for (FloatRegisterBackwardIterator iter(set.fpus().reduceSetForPush());
+       iter.more(); ++iter) {
+    diff -= sizeof(double);
+    storeDouble(*iter, Address(StackPointer, diff));
+  }
+  MOZ_ASSERT(diff == 0);
 }
 void MacroAssembler::PopRegsInMaskIgnore(LiveRegisterSet set,
                                          LiveRegisterSet ignore) {
-  MOZ_CRASH("PPC64: NYI");
+  int32_t diff =
+      set.gprs().size() * sizeof(intptr_t) + set.fpus().getPushSizeInBytes();
+  const int32_t reserved = diff;
+
+  for (GeneralRegisterBackwardIterator iter(set.gprs()); iter.more(); ++iter) {
+    diff -= sizeof(intptr_t);
+    if (!ignore.has(*iter)) {
+      loadPtr(Address(StackPointer, diff), *iter);
+    }
+  }
+
+#ifdef ENABLE_WASM_SIMD
+#  error "Needs more careful logic if SIMD is enabled"
+#endif
+
+  for (FloatRegisterBackwardIterator iter(set.fpus().reduceSetForPush());
+       iter.more(); ++iter) {
+    diff -= sizeof(double);
+    if (!ignore.has(*iter)) {
+      loadDouble(Address(StackPointer, diff), *iter);
+    }
+  }
+  MOZ_ASSERT(diff == 0);
+  freeStack(reserved);
 }
 
 // Call operations.
-CodeOffset MacroAssembler::call(Register reg) { MOZ_CRASH("PPC64: NYI"); }
-CodeOffset MacroAssembler::call(Label* label) { MOZ_CRASH("PPC64: NYI"); }
+CodeOffset MacroAssembler::call(Register reg) {
+  xs_mtctr(reg);
+  as_bctr(LinkB);
+  return CodeOffset(currentOffset());
+}
+CodeOffset MacroAssembler::call(Label* label) {
+  if (label->bound()) {
+    int32_t offset = label->offset() - currentOffset();
+    // Call instruction goes at inst[6] in the 7-word stanza.
+    int32_t callOffset = offset - 6 * (int32_t)sizeof(uint32_t);
+    if (JOffImm26::IsInRange(callOffset)) {
+      // Short: 6 nops + bl
+      writeInst(NopInst);
+      writeInst(NopInst);
+      writeInst(NopInst);
+      writeInst(NopInst);
+      writeInst(NopInst);
+      writeInst(NopInst);
+      as_b(JOffImm26(callOffset), RelativeBranch, LinkB);
+      return CodeOffset(currentOffset());
+    }
+  }
+  // Emit a CallTag stanza: trap + chain + 5 nops (7 instructions total).
+  BufferOffset bo = xs_trap_tagged(CallTag);
+  writeInst(label->used() ? label->offset() : LabelBase::INVALID_OFFSET);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  label->use(bo.getOffset());
+  return CodeOffset(currentOffset());
+}
 CodeOffset MacroAssembler::call(const Address& addr) {
-  MOZ_CRASH("PPC64: NYI");
+  loadPtr(addr, CallReg);
+  return call(CallReg);
 }
 
 void MacroAssembler::call(ImmPtr target) {
@@ -132,7 +219,14 @@ CodeOffset MacroAssembler::call(wasm::SymbolicAddress target) {
 }
 
 void MacroAssembler::callWithABINoProfiler(const Address& fun, ABIType result) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  loadPtr(fun, scratch);
+
+  uint32_t stackAdjust;
+  callWithABIPre(&stackAdjust);
+  call(scratch);
+  callWithABIPost(stackAdjust, result);
 }
 
 void MacroAssembler::callWithABIPre(uint32_t* stackAdjust, bool callFromWasm) {
@@ -196,16 +290,28 @@ void MacroAssembler::callWithABIPost(uint32_t stackAdjust, ABIType result) {
 // Value operations.
 void MacroAssembler::moveValue(const ValueOperand& src,
                                const ValueOperand& dest) {
-  MOZ_CRASH("PPC64: NYI");
+  if (src.valueReg() != dest.valueReg()) {
+    movePtr(src.valueReg(), dest.valueReg());
+  }
 }
 void MacroAssembler::moveValue(const Value& src, const ValueOperand& dest) {
-  MOZ_CRASH("PPC64: NYI");
+  if (!src.isGCThing()) {
+    movePtr(ImmWord(src.asRawBits()), dest.valueReg());
+    return;
+  }
+  writeDataRelocation(src);
+  movWithPatch(ImmWord(src.asRawBits()), dest.valueReg());
 }
 
 // Branch operations.
 void MacroAssembler::branchTestValue(Condition cond, const ValueOperand& lhs,
                                      const Value& rhs, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Equal || cond == NotEqual);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  MOZ_ASSERT(lhs.valueReg() != scratch);
+  movePtr(ImmWord(rhs.asRawBits()), scratch);
+  branchPtr(cond, lhs.valueReg(), scratch, label);
 }
 void MacroAssembler::branchTestNaNValue(Condition cond, const ValueOperand& val,
                                         Register temp, Label* label) {
@@ -228,32 +334,74 @@ void MacroAssembler::branchTestNaNValue(Condition cond, const ValueOperand& val,
 
 void MacroAssembler::branchPtrInNurseryChunk(Condition cond, Register ptr,
                                              Register temp, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Assembler::Equal || cond == Assembler::NotEqual);
+  MOZ_ASSERT(ptr != temp);
+  MOZ_ASSERT(temp != InvalidReg);
+
+  andPtr(Imm32(int32_t(~gc::ChunkMask)), ptr, temp);
+  branchPtr(InvertCondition(cond), Address(temp, gc::ChunkStoreBufferOffset),
+            ImmWord(0), label);
 }
 void MacroAssembler::branchValueIsNurseryCell(Condition cond,
                                               ValueOperand value, Register temp,
                                               Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  branchValueIsNurseryCellImpl(cond, value, temp, label);
 }
 
 // Patching / near address operations.
-CodeOffset MacroAssembler::nopPatchableToCall() { MOZ_CRASH("PPC64: NYI"); }
+CodeOffset MacroAssembler::nopPatchableToCall() {
+  // Emit 7 nops that can be patched to a call stanza:
+  // 5 load64 nops + mtctr nop + bctrl nop
+  CodeOffset offset(currentOffset());
+  writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  return offset;
+}
 CodeOffset MacroAssembler::moveNearAddressWithPatch(Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  // Emit 5-instruction load64 sequence with placeholder value.
+  CodeOffset offset(currentOffset());
+  BufferOffset bo = writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  WriteLoad64Instructions((Instruction*)editSrc(bo), dest, 0);
+  return offset;
 }
 // static
 void MacroAssembler::patchNearAddressMove(CodeLocationLabel loc,
                                           CodeLocationLabel target) {
-  MOZ_CRASH("PPC64: NYI");
+  Instruction* inst = (Instruction*)loc.raw();
+  UpdateLoad64Value(inst, (uint64_t)target.raw());
 }
 
 // Return address operations (link register architectures).
-void MacroAssembler::pushReturnAddress() { MOZ_CRASH("PPC64: NYI"); }
-void MacroAssembler::popReturnAddress() { MOZ_CRASH("PPC64: NYI"); }
+void MacroAssembler::pushReturnAddress() {
+  xs_mflr(ScratchRegister);
+  push(ScratchRegister);
+}
+void MacroAssembler::popReturnAddress() {
+  pop(ScratchRegister);
+  xs_mtlr(ScratchRegister);
+}
 
 // ABI setup.
 void MacroAssembler::setupUnalignedABICall(Register scratch) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(!IsCompilingWasm(), "wasm should only use aligned ABI calls");
+  setupNativeABICall();
+  dynamicAlignment_ = true;
+
+  movePtr(StackPointer, scratch);
+
+  // Force sp to be aligned.
+  subPtr(Imm32(sizeof(uintptr_t)), StackPointer);
+  andPtr(Imm32(~(ABIStackAlignment - 1)), StackPointer);
+  storePtr(scratch, Address(StackPointer, 0));
 }
 
 // ===============================================================
@@ -384,66 +532,197 @@ CodeOffset MacroAssembler::wasmMarkedSlowCall(const wasm::CallSiteDesc& desc,
 // ===============================================================
 // Additional stack operations.
 
-void MacroAssembler::Push(FloatRegister f) { MOZ_CRASH("PPC64: NYI"); }
-void MacroAssembler::Pop(FloatRegister f) { MOZ_CRASH("PPC64: NYI"); }
-void MacroAssembler::Pop(const ValueOperand& val) { MOZ_CRASH("PPC64: NYI"); }
+void MacroAssembler::Push(FloatRegister f) {
+  push(f);
+  adjustFrame(int32_t(sizeof(double)));
+}
+void MacroAssembler::Pop(FloatRegister f) {
+  pop(f);
+  adjustFrame(-int32_t(sizeof(double)));
+}
+void MacroAssembler::Pop(const ValueOperand& val) {
+  popValue(val);
+  adjustFrame(-int32_t(sizeof(Value)));
+}
 
 // static
 size_t MacroAssembler::PushRegsInMaskSizeInBytes(LiveRegisterSet set) {
-  MOZ_CRASH("PPC64: NYI");
+  return set.gprs().size() * sizeof(intptr_t) + set.fpus().getPushSizeInBytes();
 }
 
 void MacroAssembler::storeRegsInMask(LiveRegisterSet set, Address dest,
                                      Register scratch) {
-  MOZ_CRASH("PPC64: NYI");
+  FloatRegisterSet fpuSet(set.fpus().reduceSetForPush());
+  mozilla::DebugOnly<unsigned> numFpu = fpuSet.size();
+  int32_t diffF = fpuSet.getPushSizeInBytes();
+  mozilla::DebugOnly<int32_t> diffG = set.gprs().size() * sizeof(intptr_t);
+
+  MOZ_ASSERT(dest.offset >= diffG + diffF);
+
+  for (GeneralRegisterBackwardIterator iter(set.gprs()); iter.more(); ++iter) {
+    diffG -= sizeof(intptr_t);
+    dest.offset -= sizeof(intptr_t);
+    storePtr(*iter, dest);
+  }
+  MOZ_ASSERT(diffG == 0);
+
+#ifdef ENABLE_WASM_SIMD
+#  error "Needs more careful logic if SIMD is enabled"
+#endif
+
+  for (FloatRegisterBackwardIterator iter(fpuSet); iter.more(); ++iter) {
+    FloatRegister reg = *iter;
+    diffF -= reg.size();
+    numFpu -= 1;
+    dest.offset -= reg.size();
+    if (reg.isDouble()) {
+      storeDouble(reg, dest);
+    } else if (reg.isSingle()) {
+      storeFloat32(reg, dest);
+    } else {
+      MOZ_CRASH("Unknown register type.");
+    }
+  }
+  MOZ_ASSERT(diffF == 0);
 }
 
 void MacroAssembler::flush() {}
 
 void MacroAssembler::freeStackTo(uint32_t framePushed) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(framePushed <= framePushed_);
+  // SP = FP - framePushed
+  movePtr(FramePointer, StackPointer);
+  if (framePushed) {
+    subPtr(Imm32(framePushed), StackPointer);
+  }
+  framePushed_ = framePushed;
 }
 
 // ===============================================================
 // Additional call / patch operations.
 
-void MacroAssembler::call(JitCode* c) { MOZ_CRASH("PPC64: NYI"); }
+void MacroAssembler::call(JitCode* c) {
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
 
-CodeOffset MacroAssembler::callWithPatch() { MOZ_CRASH("PPC64: NYI"); }
+  BufferOffset bo = m_buffer.nextOffset();
+  addPendingJump(bo, ImmPtr(c->raw()), RelocationKind::JITCODE);
+
+  // 5-instruction load64 into scratch.
+  uint64_t addr = uintptr_t(c->raw());
+  BufferOffset boLoad = writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  WriteLoad64Instructions((Instruction*)editSrc(boLoad), scratch, addr);
+
+  callJitNoProfiler(scratch);
+}
+
+CodeOffset MacroAssembler::callWithPatch() {
+  // Emit a CallTag-sized stanza of nops. Will be patched by patchCall.
+  CodeOffset offset(currentOffset());
+  writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  return offset;
+}
 
 void MacroAssembler::patchCall(uint32_t callerOffset, uint32_t calleeOffset) {
-  MOZ_CRASH("PPC64: NYI");
+  // The caller stanza starts at callerOffset and is 7 instructions.
+  // The `bl` goes at inst[6], and the offset for `bl` is from inst[6]
+  // to callee.
+  Instruction* i0 =
+      (Instruction*)(m_buffer.getInst(BufferOffset(callerOffset)));
+  intptr_t offset = (intptr_t)calleeOffset - (intptr_t)callerOffset;
+  intptr_t callOffset = offset - 6 * (intptr_t)sizeof(uint32_t);
+  if (JOffImm26::IsInRange(callOffset)) {
+    i0[0].makeNop();
+    i0[1].makeNop();
+    i0[2].makeNop();
+    i0[3].makeNop();
+    i0[4].makeNop();
+    i0[5].makeNop();
+    i0[6].setData(PPC_b | JOffImm26(callOffset).encode() | LinkB);
+  } else {
+    addLongJump(BufferOffset(callerOffset), BufferOffset(calleeOffset));
+    WriteLoad64Instructions(i0, SecondScratchReg, LabelBase::INVALID_OFFSET);
+    i0[5].makeOp_mtctr(SecondScratchReg);
+    i0[6].makeOp_bctr(LinkB);
+  }
 }
 
 void MacroAssembler::patchFarJump(CodeOffset farJump, uint32_t targetOffset) {
-  MOZ_CRASH("PPC64: NYI");
+  Instruction* inst =
+      (Instruction*)m_buffer.getInst(BufferOffset(farJump.offset()));
+  // Write placeholder; will be resolved to absolute address during link.
+  WriteLoad64Instructions(inst, ScratchRegister, LabelBase::INVALID_OFFSET);
+  addLongJump(BufferOffset(farJump.offset()), BufferOffset(targetOffset));
 }
 
 // static
 void MacroAssembler::patchFarJump(uint8_t* farJump, uint8_t* target) {
-  MOZ_CRASH("PPC64: NYI");
+  UpdateLoad64Value((Instruction*)farJump, (uint64_t)(uintptr_t)target);
 }
 
 // static
 void MacroAssembler::patchNopToCall(uint8_t* callsite, uint8_t* target) {
-  MOZ_CRASH("PPC64: NYI");
+  Instruction* inst = (Instruction*)callsite;
+  // Write load64 for target into SecondScratchReg + mtctr + bctrl.
+  WriteLoad64Instructions(inst, SecondScratchReg, (uint64_t)(uintptr_t)target);
+  inst[5].makeOp_mtctr(SecondScratchReg);
+  inst[6].makeOp_bctr(LinkB);
 }
 
 // static
 void MacroAssembler::patchCallToNop(uint8_t* callsite) {
-  MOZ_CRASH("PPC64: NYI");
+  Instruction* inst = (Instruction*)callsite;
+  for (int i = 0; i < 7; i++) {
+    inst[i].makeNop();
+  }
 }
 
 void MacroAssembler::patchMove32(CodeOffset offset, Imm32 n) {
-  MOZ_CRASH("PPC64: NYI");
+  // Patch a 5-instruction load64 sequence with a 32-bit value.
+  Instruction* inst =
+      (Instruction*)m_buffer.getInst(BufferOffset(offset.offset()));
+  UpdateLoad64Value(inst, uint64_t(int64_t(n.value)));
 }
 
 uint32_t MacroAssembler::pushFakeReturnAddress(Register scratch) {
-  MOZ_CRASH("PPC64: NYI");
+  CodeLabel cl;
+
+  // Emit a 5-instruction load64 with placeholder 0.
+  // This will be patched by Bind to hold the address of the label.
+  BufferOffset bo = m_buffer.nextOffset();
+  movePtr(ImmWord(0), scratch);
+  cl.patchAt()->bind(bo.getOffset());
+  cl.setLinkMode(CodeLabel::MoveImmediate);
+
+  Push(scratch);
+
+  bind(&cl);
+  uint32_t retAddr = currentOffset();
+
+  addCodeLabel(cl);
+  return retAddr;
 }
 
 void MacroAssembler::callWithABINoProfiler(Register fun, ABIType result) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  // Save fun to scratch since fun might be clobbered by callWithABIPre.
+  movePtr(fun, scratch);
+
+  uint32_t stackAdjust;
+  callWithABIPre(&stackAdjust);
+  call(scratch);
+  callWithABIPost(stackAdjust, result);
 }
 
 // ===============================================================
@@ -452,19 +731,40 @@ void MacroAssembler::callWithABINoProfiler(Register fun, ABIType result) {
 void MacroAssembler::flexibleRemainder32(Register lhs, Register rhs,
                                          Register dest, bool isUnsigned,
                                          const LiveRegisterSet&) {
-  MOZ_CRASH("PPC64: NYI");
+  // rem = lhs - (lhs/rhs)*rhs
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  if (isUnsigned) {
+    as_divwu(scratch, lhs, rhs);
+  } else {
+    as_divw(scratch, lhs, rhs);
+  }
+  as_mullw(scratch, scratch, rhs);
+  as_subf(dest, scratch, lhs);
 }
 
 void MacroAssembler::flexibleQuotientPtr(Register lhs, Register rhs,
                                          Register dest, bool isUnsigned,
                                          const LiveRegisterSet&) {
-  MOZ_CRASH("PPC64: NYI");
+  if (isUnsigned) {
+    as_divdu(dest, lhs, rhs);
+  } else {
+    as_divd(dest, lhs, rhs);
+  }
 }
 
 void MacroAssembler::flexibleRemainderPtr(Register lhs, Register rhs,
                                           Register dest, bool isUnsigned,
                                           const LiveRegisterSet&) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  if (isUnsigned) {
+    as_divdu(scratch, lhs, rhs);
+  } else {
+    as_divd(scratch, lhs, rhs);
+  }
+  as_mulld(scratch, scratch, rhs);
+  as_subf(dest, scratch, lhs);
 }
 
 // ===============================================================
@@ -472,42 +772,262 @@ void MacroAssembler::flexibleRemainderPtr(Register lhs, Register rhs,
 
 void MacroAssembler::floorDoubleToInt32(FloatRegister src, Register dest,
                                         Label* fail) {
-  MOZ_CRASH("PPC64: NYI");
+  ScratchDoubleScope fpscratch(asMasm());
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+
+  // Round toward negative infinity, then convert to int64.
+  as_frim(fpscratch, src);
+  as_fctidz(fpscratch, fpscratch);
+  as_mfvsrd(dest, fpscratch);
+
+  // Check if result fits in int32.
+  as_extsw(scratch, dest);
+  as_cmpd(dest, scratch);
+  ma_b(NotEqual, fail);
+
+  // Check for -0 and NaN when result is zero.
+  Label notZero;
+  as_cmpdi(dest, 0);
+  ma_b(NotEqual, &notZero);
+  {
+    // If top 2 bits of src are set, it's negative or NaN.
+    as_mfvsrd(dest, src);
+    x_srdi(dest, dest, 62);
+    as_cmpdi(dest, 0);
+    ma_b(NotEqual, fail);
+  }
+  bind(&notZero);
 }
 
 void MacroAssembler::floorFloat32ToInt32(FloatRegister src, Register dest,
                                          Label* fail) {
-  MOZ_CRASH("PPC64: NYI");
+  ScratchDoubleScope fpscratch(asMasm());
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+
+  // PPC FP rounding works on doubles. Single-precision FPRs are
+  // already in double-width registers, so frim works fine.
+  as_frim(fpscratch, src);
+  as_fctidz(fpscratch, fpscratch);
+  as_mfvsrd(dest, fpscratch);
+
+  // Check if result fits in int32.
+  as_extsw(scratch, dest);
+  as_cmpd(dest, scratch);
+  ma_b(NotEqual, fail);
+
+  // Check for -0 and NaN when result is zero.
+  Label notZero;
+  as_cmpdi(dest, 0);
+  ma_b(NotEqual, &notZero);
+  {
+    // For float32: check top 2 bits of single-precision representation.
+    as_mfvsrd(dest, src);
+    // The float32 value sits in the upper 32 bits of the FPR on PPC64.
+    // After mfvsrd, shift right 62 to get the top 2 bits.
+    x_srdi(dest, dest, 62);
+    as_cmpdi(dest, 0);
+    ma_b(NotEqual, fail);
+  }
+  bind(&notZero);
 }
 
 void MacroAssembler::ceilDoubleToInt32(FloatRegister src, Register dest,
                                        Label* fail) {
-  MOZ_CRASH("PPC64: NYI");
+  ScratchDoubleScope fpscratch(asMasm());
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+
+  as_frip(fpscratch, src);
+  as_fctidz(fpscratch, fpscratch);
+  as_mfvsrd(dest, fpscratch);
+
+  // Check if result fits in int32.
+  as_extsw(scratch, dest);
+  as_cmpd(dest, scratch);
+  ma_b(NotEqual, fail);
+
+  // Check for (-1, -0] and NaN when result is zero.
+  Label notZero;
+  as_cmpdi(dest, 0);
+  ma_b(NotEqual, &notZero);
+  {
+    // If binary value is not zero, input was not 0 (could be -0 or NaN).
+    as_mfvsrd(dest, src);
+    as_cmpdi(dest, 0);
+    ma_b(NotEqual, fail);
+  }
+  bind(&notZero);
 }
 
 void MacroAssembler::ceilFloat32ToInt32(FloatRegister src, Register dest,
                                         Label* fail) {
-  MOZ_CRASH("PPC64: NYI");
+  ScratchDoubleScope fpscratch(asMasm());
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+
+  as_frip(fpscratch, src);
+  as_fctidz(fpscratch, fpscratch);
+  as_mfvsrd(dest, fpscratch);
+
+  // Check if result fits in int32.
+  as_extsw(scratch, dest);
+  as_cmpd(dest, scratch);
+  ma_b(NotEqual, fail);
+
+  // Check for (-1, -0] and NaN when result is zero.
+  Label notZero;
+  as_cmpdi(dest, 0);
+  ma_b(NotEqual, &notZero);
+  {
+    as_mfvsrd(dest, src);
+    as_cmpdi(dest, 0);
+    ma_b(NotEqual, fail);
+  }
+  bind(&notZero);
 }
 
 void MacroAssembler::truncDoubleToInt32(FloatRegister src, Register dest,
                                         Label* fail) {
-  MOZ_CRASH("PPC64: NYI");
+  ScratchDoubleScope fpscratch(asMasm());
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+
+  as_fctidz(fpscratch, src);
+  as_mfvsrd(dest, fpscratch);
+
+  // Check if result fits in int32.
+  as_extsw(scratch, dest);
+  as_cmpd(dest, scratch);
+  ma_b(NotEqual, fail);
+
+  // Check for -0 and NaN when result is zero.
+  Label notZero;
+  as_cmpdi(dest, 0);
+  ma_b(NotEqual, &notZero);
+  {
+    as_mfvsrd(dest, src);
+    x_srdi(dest, dest, 62);
+    as_cmpdi(dest, 0);
+    ma_b(NotEqual, fail);
+  }
+  bind(&notZero);
 }
 
 void MacroAssembler::truncFloat32ToInt32(FloatRegister src, Register dest,
                                          Label* fail) {
-  MOZ_CRASH("PPC64: NYI");
+  ScratchDoubleScope fpscratch(asMasm());
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+
+  as_fctidz(fpscratch, src);
+  as_mfvsrd(dest, fpscratch);
+
+  // Check if result fits in int32.
+  as_extsw(scratch, dest);
+  as_cmpd(dest, scratch);
+  ma_b(NotEqual, fail);
+
+  // Check for -0 and NaN when result is zero.
+  Label notZero;
+  as_cmpdi(dest, 0);
+  ma_b(NotEqual, &notZero);
+  {
+    as_mfvsrd(dest, src);
+    x_srdi(dest, dest, 62);
+    as_cmpdi(dest, 0);
+    ma_b(NotEqual, fail);
+  }
+  bind(&notZero);
 }
 
 void MacroAssembler::roundDoubleToInt32(FloatRegister src, Register dest,
                                         FloatRegister temp, Label* fail) {
-  MOZ_CRASH("PPC64: NYI");
+  ScratchDoubleScope fpscratch(asMasm());
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+
+  Label negative, end, performRound;
+
+  // Branch for negative inputs.
+  zeroDouble(fpscratch);
+  branchDouble(DoubleGreaterThanOrEqual, src, fpscratch, &performRound);
+
+  // Input is negative.
+  loadConstantDouble(-0.5, fpscratch);
+  branchDouble(DoubleGreaterThanOrEqual, src, fpscratch, fail);
+  jump(&performRound);
+
+  bind(&performRound);
+  {
+    loadConstantDouble(GetBiggestNumberLessThan(0.5), temp);
+    as_fadd(fpscratch, src, temp);
+    as_frim(fpscratch, fpscratch);
+    as_fctidz(fpscratch, fpscratch);
+    as_mfvsrd(dest, fpscratch);
+
+    // Check if result fits in int32.
+    as_extsw(scratch, dest);
+    as_cmpd(dest, scratch);
+    ma_b(NotEqual, fail);
+  }
+  bind(&end);
+
+  // Check for -0 and NaN when result is zero.
+  Label notZero;
+  as_cmpdi(dest, 0);
+  ma_b(NotEqual, &notZero);
+  {
+    as_mfvsrd(dest, src);
+    as_cmpdi(dest, 0);
+    ma_b(NotEqual, fail);
+  }
+  bind(&notZero);
 }
 
 void MacroAssembler::roundFloat32ToInt32(FloatRegister src, Register dest,
                                          FloatRegister temp, Label* fail) {
-  MOZ_CRASH("PPC64: NYI");
+  ScratchDoubleScope fpscratch(asMasm());
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+
+  Label negative, end, performRound;
+
+  // Branch for non-negative inputs.
+  loadConstantFloat32(0.0f, fpscratch);
+  branchFloat(DoubleGreaterThanOrEqual, src, fpscratch, &performRound);
+
+  // Input is negative.
+  loadConstantFloat32(-0.5f, fpscratch);
+  branchFloat(DoubleGreaterThanOrEqual, src, fpscratch, fail);
+  jump(&performRound);
+
+  bind(&performRound);
+  {
+    loadConstantFloat32(float(GetBiggestNumberLessThan(0.5)), temp);
+    as_fadds(fpscratch, src, temp);
+    as_frim(fpscratch, fpscratch);
+    as_fctidz(fpscratch, fpscratch);
+    as_mfvsrd(dest, fpscratch);
+
+    // Check if result fits in int32.
+    as_extsw(scratch, dest);
+    as_cmpd(dest, scratch);
+    ma_b(NotEqual, fail);
+  }
+  bind(&end);
+
+  // Check for -0 and NaN when result is zero.
+  Label notZero;
+  as_cmpdi(dest, 0);
+  ma_b(NotEqual, &notZero);
+  {
+    as_mfvsrd(dest, src);
+    as_cmpdi(dest, 0);
+    ma_b(NotEqual, fail);
+  }
+  bind(&notZero);
 }
 
 // ===============================================================
@@ -519,25 +1039,56 @@ void MacroAssembler::convertIntPtrToDouble(Register src, FloatRegister dest) {
 
 void MacroAssembler::copySignDouble(FloatRegister lhs, FloatRegister rhs,
                                     FloatRegister output) {
-  MOZ_CRASH("PPC64: NYI");
+  // output = abs(lhs) * sign(rhs)
+  // PPC has fnabs (negate absolute) but not fcpsgn on older ISA.
+  // Use fabs(lhs), then if rhs is negative, fneg the result.
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  as_fabs(output, lhs);
+  // Check sign bit of rhs.
+  as_mfvsrd(scratch, rhs);
+  as_cmpdi(scratch, 0);
+  Label done;
+  ma_b(GreaterThanOrEqual, &done);
+  as_fneg(output, output);
+  bind(&done);
 }
 
 void MacroAssembler::copySignFloat32(FloatRegister lhs, FloatRegister rhs,
                                      FloatRegister output) {
-  MOZ_CRASH("PPC64: NYI");
+  // Same approach as double — PPC FP instructions work on double-width regs.
+  copySignDouble(lhs, rhs, output);
 }
 
 // ===============================================================
 // GC / nursery helpers.
 
 void MacroAssembler::loadStoreBuffer(Register ptr, Register buffer) {
-  MOZ_CRASH("PPC64: NYI");
+  andPtr(Imm32(int32_t(~gc::ChunkMask)), ptr, buffer);
+  loadPtr(Address(buffer, gc::ChunkStoreBufferOffset), buffer);
 }
 
 void MacroAssembler::branchValueIsNurseryCell(Condition cond,
                                               const Address& address,
                                               Register temp, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  branchValueIsNurseryCellImpl(cond, address, temp, label);
+}
+
+template <typename T>
+void MacroAssembler::branchValueIsNurseryCellImpl(Condition cond,
+                                                  const T& value, Register temp,
+                                                  Label* label) {
+  MOZ_ASSERT(cond == Assembler::Equal || cond == Assembler::NotEqual);
+  MOZ_ASSERT(temp != InvalidReg);
+  Label done;
+  branchTestGCThing(Assembler::NotEqual, value,
+                    cond == Assembler::Equal ? &done : label);
+
+  getGCThingValueChunk(value, temp);
+  loadPtr(Address(temp, gc::ChunkStoreBufferOffset), temp);
+  branchPtr(InvertCondition(cond), temp, ImmWord(0), label);
+
+  bind(&done);
 }
 
 // ===============================================================
@@ -573,93 +1124,157 @@ template void MacroAssembler::storeUnboxedValue(
 
 void MacroAssembler::comment(const char* msg) {}
 
-void MacroAssembler::speculationBarrier() { MOZ_CRASH("PPC64: NYI"); }
-
-void MacroAssembler::atomicPause() {
-  // PPC64 yield hint for spin-wait loops.
-  // TODO: emit `or 27,27,27` (yield hint) when we have the encoding.
+void MacroAssembler::speculationBarrier() {
+  MOZ_CRASH("speculationBarrier NYI");
 }
+
+void MacroAssembler::atomicPause() { nop(); }
 
 void MacroAssembler::enterFakeExitFrameForWasm(Register cxreg, Register scratch,
                                                ExitFrameType type) {
-  MOZ_CRASH("PPC64: NYI");
+  enterFakeExitFrame(cxreg, scratch, type);
 }
 
 void MacroAssembler::wasmBoundsCheck32(Condition cond, Register index,
                                        Register boundsCheckLimit,
                                        Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  ma_cmp(index, boundsCheckLimit, cond);
+  ma_b(cond, label);
 }
 
 void MacroAssembler::wasmBoundsCheck32(Condition cond, Register index,
                                        Address boundsCheckLimit, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  load32(boundsCheckLimit, scratch);
+  ma_cmp(index, scratch, cond);
+  ma_b(cond, label);
 }
 
 void MacroAssembler::wasmBoundsCheck64(Condition cond, Register64 index,
                                        Register64 boundsCheckLimit,
                                        Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  ma_cmp(index.reg, boundsCheckLimit.reg, cond);
+  ma_b(cond, label);
 }
 
 void MacroAssembler::wasmBoundsCheck64(Condition cond, Register64 index,
                                        Address boundsCheckLimit, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  loadPtr(boundsCheckLimit, scratch);
+  ma_cmp(index.reg, scratch, cond);
+  ma_b(cond, label);
 }
 
 CodeOffset MacroAssembler::move32WithPatch(Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  CodeOffset offset(currentOffset());
+  // Emit a 5-instruction load64 sequence with placeholder 0.
+  movePtr(ImmWord(0), dest);
+  return offset;
 }
 
 CodeOffset MacroAssembler::sub32FromMemAndBranchIfNegativeWithPatch(
     Address address, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  MOZ_ASSERT(scratch != address.base);
+  load32(address, scratch);
+  // Subtract a placeholder value (will be patched).
+  // Use addi with positive placeholder (128), which will be patched to
+  // addi with negative value. The immediate is in the addi instruction.
+  as_addi(scratch, scratch, 128);
+  CodeOffset patchPoint = CodeOffset(currentOffset());
+  store32(scratch, address);
+  // Branch if result is negative (signed).
+  as_cmpwi(scratch, 0);
+  ma_b(LessThan, label);
+  return patchPoint;
 }
 
 bool MacroAssembler::convertUInt64ToDoubleNeedsTemp() { return false; }
 
-void MacroAssembler::call(ImmWord imm) { MOZ_CRASH("PPC64: NYI"); }
+void MacroAssembler::call(ImmWord imm) { call(ImmPtr((void*)imm.value)); }
 
 void MacroAssembler::convertUInt64ToDouble(Register64 src, FloatRegister dest,
                                            Register temp) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(temp == Register::Invalid());
+  Label done, positive;
+  // Check if the value is positive (fits in signed int64).
+  as_cmpdi(src.reg, 0);
+  ma_b(GreaterThanOrEqual, &positive);
+  {
+    // Negative int64 (i.e., uint64 >= 2^63): split into two halves.
+    // result = (double)(int64_t)(src >> 1 | (src & 1)) * 2.0
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    xs_mr(scratch, src.reg);
+    as_rldicl(scratch, scratch, 63, 1);       // scratch = src >> 1
+    as_andi_rc(ScratchRegister, src.reg, 1);  // r0 = src & 1
+    as_or_(scratch, scratch, ScratchRegister);
+    as_mtvsrd(dest, scratch);
+    as_fcfid(dest, dest);
+    as_fadd(dest, dest, dest);  // multiply by 2
+    jump(&done);
+  }
+  bind(&positive);
+  as_mtvsrd(dest, src.reg);
+  as_fcfid(dest, dest);
+  bind(&done);
 }
 
 void MacroAssembler::flexibleQuotient32(
     Register lhs, Register rhs, Register dest, bool isUnsigned,
     const LiveRegisterSet& volatileLiveRegs) {
-  MOZ_CRASH("PPC64: NYI");
+  if (isUnsigned) {
+    as_divwu(dest, lhs, rhs);
+  } else {
+    as_divw(dest, lhs, rhs);
+  }
 }
 
 void MacroAssembler::oolWasmTruncateCheckF32ToI32(
     FloatRegister input, Register output, TruncFlags flags,
     const wasm::TrapSiteDesc& trapSiteDesc, Label* rejoin) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_CRASH("PPC64: oolWasmTruncateCheckF32ToI32 NYI");
 }
 
 void MacroAssembler::oolWasmTruncateCheckF32ToI64(
     FloatRegister input, Register64 output, TruncFlags flags,
     const wasm::TrapSiteDesc& trapSiteDesc, Label* rejoin) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_CRASH("PPC64: oolWasmTruncateCheckF32ToI64 NYI");
 }
 
 void MacroAssembler::oolWasmTruncateCheckF64ToI32(
     FloatRegister input, Register output, TruncFlags flags,
     const wasm::TrapSiteDesc& trapSiteDesc, Label* rejoin) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_CRASH("PPC64: oolWasmTruncateCheckF64ToI32 NYI");
 }
 
 void MacroAssembler::oolWasmTruncateCheckF64ToI64(
     FloatRegister input, Register64 output, TruncFlags flags,
     const wasm::TrapSiteDesc& trapSiteDesc, Label* rejoin) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_CRASH("PPC64: oolWasmTruncateCheckF64ToI64 NYI");
 }
 
-void MacroAssembler::PopStackPtr() { MOZ_CRASH("PPC64: NYI"); }
+void MacroAssembler::PopStackPtr() {
+  loadPtr(Address(StackPointer, 0), StackPointer);
+  adjustFrame(-int32_t(sizeof(intptr_t)));
+}
 
 void MacroAssembler::patchSub32FromMemAndBranchIfNegative(CodeOffset offset,
                                                           Imm32 imm) {
-  MOZ_CRASH("PPC64: NYI");
+  int32_t val = imm.value;
+  MOZ_RELEASE_ASSERT(val >= 1 && val <= 127);
+  // Patch the addi instruction that's right before patchPoint.
+  // addi is 1 instruction before the CodeOffset (which is after the addi).
+  Instruction* inst =
+      (Instruction*)m_buffer.getInst(BufferOffset(offset.offset() - 4));
+  // Rewrite the immediate field to -val.
+  // PPC addi: opcode(6) | RT(5) | RA(5) | SI(16)
+  uint32_t instWord = inst->encode();
+  uint32_t base = instWord & 0xffff0000;
+  inst->setData(base | (uint16_t)(-val & 0xffff));
 }
 
 void MacroAssembler::wasmAtomicExchange64(const wasm::MemoryAccessDesc& access,
@@ -694,28 +1309,86 @@ void MacroAssembler::wasmTruncateDoubleToInt32(FloatRegister input,
                                                Register output,
                                                bool isSaturating,
                                                Label* oolEntry) {
-  MOZ_CRASH("PPC64: NYI");
+  ScratchDoubleScope fpscratch(asMasm());
+  // fctiwz: convert to 32-bit int with truncation.
+  // If overflow/invalid, fctiwz produces 0x80000000.
+  as_fctiwz(fpscratch, input);
+  as_mfvsrd(output, fpscratch);
+  as_extsw(output, output);
+  if (!isSaturating) {
+    // Check for 0x80000000 (overflow marker).
+    as_cmpwi(output, -1);
+    // If output == INT32_MIN, it might be overflow or legitimate.
+    // For simplicity, branch to ool if output == INT32_MIN.
+    Label notOverflow;
+    ma_b(GreaterThan, &notOverflow);
+    as_xoris(ScratchRegister, output, 0x8000);
+    as_cmpwi(ScratchRegister, 0);
+    ma_b(Equal, oolEntry);
+    bind(&notOverflow);
+  }
 }
 
 void MacroAssembler::wasmTruncateDoubleToUInt32(FloatRegister input,
                                                 Register output,
                                                 bool isSaturating,
                                                 Label* oolEntry) {
-  MOZ_CRASH("PPC64: NYI");
+  ScratchDoubleScope fpscratch(asMasm());
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  if (!isSaturating) {
+    // Check for NaN.
+    as_fcmpu(input, input);
+    ma_b(DoubleUnordered, oolEntry);
+  }
+  // Convert to int64 with truncation.
+  as_fctidz(fpscratch, input);
+  as_mfvsrd(output, fpscratch);
+  // Check upper 32 bits are zero (valid uint32 range).
+  x_srdi(scratch, output, 32);
+  as_cmpdi(scratch, 0);
+  if (!isSaturating) {
+    ma_b(NotEqual, oolEntry);
+  }
 }
 
 void MacroAssembler::wasmTruncateFloat32ToInt32(FloatRegister input,
                                                 Register output,
                                                 bool isSaturating,
                                                 Label* oolEntry) {
-  MOZ_CRASH("PPC64: NYI");
+  ScratchDoubleScope fpscratch(asMasm());
+  as_fctiwz(fpscratch, input);
+  as_mfvsrd(output, fpscratch);
+  as_extsw(output, output);
+  if (!isSaturating) {
+    Label notOverflow;
+    as_cmpwi(output, -1);
+    ma_b(GreaterThan, &notOverflow);
+    as_xoris(ScratchRegister, output, 0x8000);
+    as_cmpwi(ScratchRegister, 0);
+    ma_b(Equal, oolEntry);
+    bind(&notOverflow);
+  }
 }
 
 void MacroAssembler::wasmTruncateFloat32ToUInt32(FloatRegister input,
                                                  Register output,
                                                  bool isSaturating,
                                                  Label* oolEntry) {
-  MOZ_CRASH("PPC64: NYI");
+  ScratchDoubleScope fpscratch(asMasm());
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  if (!isSaturating) {
+    as_fcmpu(input, input);
+    ma_b(DoubleUnordered, oolEntry);
+  }
+  as_fctidz(fpscratch, input);
+  as_mfvsrd(output, fpscratch);
+  x_srdi(scratch, output, 32);
+  as_cmpdi(scratch, 0);
+  if (!isSaturating) {
+    ma_b(NotEqual, oolEntry);
+  }
 }
 
 //}}} check_macroassembler_style
