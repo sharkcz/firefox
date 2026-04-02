@@ -1,0 +1,475 @@
+/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*-
+ * vim: set ts=8 sts=2 et sw=2 tw=80:
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+#ifndef jit_ppc64_Architecture_ppc64_h
+#define jit_ppc64_Architecture_ppc64_h
+
+#include <algorithm>
+#include <bit>
+
+#include "jit/shared/Architecture-shared.h"
+
+#include "js/Utility.h"
+
+namespace js {
+namespace jit {
+
+// PPC64 has 32 64-bit general purpose registers, r0 through r31.
+// The program counter is not directly accessible as a register.
+// The link register (LR) and count register (CTR) are SPRs.
+
+// PPC64 ELFv2 GPR Convention:
+//  Name    Usage
+//  r0      Volatile, cannot be base register in load/store
+//  r1      Stack pointer (callee-saved)
+//  r2      TOC pointer (reserved)
+//  r3      Return value / first argument
+//  r4-r10  Arguments 2-8
+//  r11     Environment pointer / scratch
+//  r12     Branch target / scratch
+//  r13     Thread pointer (reserved, TLS)
+//  r14-r31 Callee-saved
+
+// PPC64 ELFv2 FPR Convention:
+//  f0      Scratch
+//  f1-f13  Arguments / volatile
+//  f14-f31 Callee-saved
+
+class Registers {
+ public:
+  enum RegisterID {
+    r0 = 0,
+    r1,
+    r2,
+    r3,
+    r4,
+    r5,
+    r6,
+    r7,
+    r8,
+    r9,
+    r10,
+    r11,
+    r12,
+    r13,
+    r14,
+    r15,
+    r16,
+    r17,
+    r18,
+    r19,
+    r20,
+    r21,
+    r22,
+    r23,
+    r24,
+    r25,
+    r26,
+    r27,
+    r28,
+    r29,
+    r30,
+    r31,
+    sp = r1,
+    invalid_reg,
+  };
+  typedef uint8_t Code;
+  typedef RegisterID Encoding;
+  typedef uint32_t SetType;
+
+  static const Encoding StackPointer = sp;
+  static const Encoding Invalid = invalid_reg;
+
+  union RegisterContent {
+    uintptr_t r;
+  };
+
+  static uint32_t SetSize(SetType x) { return std::popcount(x); }
+  static uint32_t FirstBit(SetType x) {
+    MOZ_ASSERT(x);
+    return std::countr_zero(x);
+  }
+  static uint32_t LastBit(SetType x) {
+    MOZ_ASSERT(x);
+    return std::bit_width(x) - 1;
+  }
+
+  static const char* GetName(uint32_t code) {
+    static const char* const Names[] = {
+        "r0",  "sp",  "r2",  "r3",  "r4",  "r5",  "r6",  "r7",
+        "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15",
+        "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23",
+        "r24", "r25", "r26", "r27", "r28", "r29", "r30", "r31"};
+    static_assert(Total == std::size(Names), "Table is the correct size");
+    if (code >= Total) {
+      return "invalid";
+    }
+    return Names[code];
+  }
+
+  static Code FromName(const char* name);
+
+  static const uint32_t Total = 32;
+  static const uint32_t TotalPhys = 32;
+  static const uint32_t Allocatable = 24;
+
+  static const SetType AllMask = 0xFFFFFFFF;
+  static const SetType NoneMask = 0x0;
+
+  static const SetType ArgRegMask =
+      (1U << Registers::r3) | (1U << Registers::r4) | (1U << Registers::r5) |
+      (1U << Registers::r6) | (1U << Registers::r7) | (1U << Registers::r8) |
+      (1U << Registers::r9) | (1U << Registers::r10);
+
+  // r0, r11, r12 are also volatile but handled separately.
+  static const SetType VolatileMask = ArgRegMask;
+
+  // We include r2 (TOC) and r13 (TLS) here even though they are reserved,
+  // so that they get saved/restored on function entry/exit.
+  static const SetType NonVolatileMask =
+      (1U << Registers::r2) | (1U << Registers::r13) | (1U << Registers::r14) |
+      (1U << Registers::r15) | (1U << Registers::r16) | (1U << Registers::r17) |
+      (1U << Registers::r18) | (1U << Registers::r19) | (1U << Registers::r20) |
+      (1U << Registers::r21) | (1U << Registers::r22) | (1U << Registers::r23) |
+      (1U << Registers::r24) | (1U << Registers::r25) | (1U << Registers::r26) |
+      (1U << Registers::r27) | (1U << Registers::r28) | (1U << Registers::r29) |
+      (1U << Registers::r30) | (1U << Registers::r31);
+
+  static const SetType NonAllocatableMask =
+      (1U << Registers::r0) |   // Cannot be base in load/store.
+      (1U << Registers::sp) |   // Stack pointer.
+      (1U << Registers::r2) |   // TOC pointer (ELFv2).
+      (1U << Registers::r11) |  // Third scratch.
+      (1U << Registers::r12) |  // Second scratch / addressTempRegister.
+      (1U << Registers::r13) |  // Thread-local storage (ELFv2).
+      (1U << Registers::r16) |  // Saved scratch register.
+      (1U << Registers::r18);   // Instance register (wasm).
+
+  static const SetType WrapperMask = VolatileMask;
+
+  // Registers returned from a JS -> JS call.
+  static const SetType JSCallMask = (1U << Registers::r5);
+
+  // Registers returned from a JS -> C call.
+  static const SetType CallMask = (1U << Registers::r3);
+
+  static const SetType AllocatableMask = AllMask & ~NonAllocatableMask;
+};
+
+typedef uint32_t PackedRegisterMask;
+
+template <typename T>
+class TypedRegisterSet;
+
+class FloatRegisters {
+ public:
+  enum FPRegisterID {
+    f0 = 0,
+    f1,
+    f2,
+    f3,
+    f4,
+    f5,
+    f6,
+    f7,
+    f8,
+    f9,
+    f10,
+    f11,
+    f12,
+    f13,
+    f14,
+    f15,
+    f16,
+    f17,
+    f18,
+    f19,
+    f20,
+    f21,
+    f22,
+    f23,
+    f24,
+    f25,
+    f26,
+    f27,
+    f28,
+    f29,
+    f30,
+    f31,
+  };
+
+  // Eight bits: (invalid << 7) | (kind << 5) | encoding
+  typedef uint8_t Code;
+  typedef FPRegisterID Encoding;
+  typedef uint64_t SetType;
+
+  enum Kind : uint8_t { Double, Single, NumTypes };
+
+  static constexpr Code Invalid = 0x80;
+
+  static const char* GetName(uint32_t code) {
+    static const char* const Names[] = {
+        "f0",  "f1",  "f2",  "f3",  "f4",  "f5",  "f6",  "f7",
+        "f8",  "f9",  "f10", "f11", "f12", "f13", "f14", "f15",
+        "f16", "f17", "f18", "f19", "f20", "f21", "f22", "f23",
+        "f24", "f25", "f26", "f27", "f28", "f29", "f30", "f31"};
+    static_assert(TotalPhys == std::size(Names), "Table is the correct size");
+    if (code >= Total) {
+      return "invalid";
+    }
+    return Names[code % TotalPhys];
+  }
+
+  static Code FromName(const char* name);
+
+  static const uint32_t TotalPhys = 32;
+  static const uint32_t Total = TotalPhys * NumTypes;
+  static const uint32_t Allocatable = 31;  // Without f0, the scratch register.
+
+  static_assert(sizeof(SetType) * 8 >= Total,
+                "SetType should be large enough to enumerate all registers.");
+
+  static const SetType SpreadSingle = SetType(1)
+                                      << (uint32_t(Single) * TotalPhys);
+  static const SetType SpreadDouble = SetType(1)
+                                      << (uint32_t(Double) * TotalPhys);
+  static const SetType Spread = SpreadSingle | SpreadDouble;
+
+  static const SetType AllPhysMask = ((SetType(1) << TotalPhys) - 1);
+  static const SetType AllMask = AllPhysMask * Spread;
+  static const SetType AllSingleMask = AllPhysMask * SpreadSingle;
+  static const SetType AllDoubleMask = AllPhysMask * SpreadDouble;
+  static const SetType NoneMask = SetType(0);
+
+  // ELFv2: f14-f31 are non-volatile (callee-saved).
+  static const SetType NonVolatileMask =
+      SetType((1U << FloatRegisters::f14) | (1U << FloatRegisters::f15) |
+              (1U << FloatRegisters::f16) | (1U << FloatRegisters::f17) |
+              (1U << FloatRegisters::f18) | (1U << FloatRegisters::f19) |
+              (1U << FloatRegisters::f20) | (1U << FloatRegisters::f21) |
+              (1U << FloatRegisters::f22) | (1U << FloatRegisters::f23) |
+              (1U << FloatRegisters::f24) | (1U << FloatRegisters::f25) |
+              (1U << FloatRegisters::f26) | (1U << FloatRegisters::f27) |
+              (1U << FloatRegisters::f28) | (1U << FloatRegisters::f29) |
+              (1U << FloatRegisters::f30) | (1U << FloatRegisters::f31)) *
+      Spread;
+
+  static const SetType VolatileMask = AllMask & ~NonVolatileMask;
+
+  static const SetType WrapperMask = VolatileMask;
+
+  // f0 is the scratch register.
+  static const SetType NonAllocatableMask =
+      (SetType(1) << FloatRegisters::f0) * Spread;
+
+  static const SetType AllocatableMask = AllMask & ~NonAllocatableMask;
+
+  union RegisterContent {
+    float s;
+    double d;
+  };
+
+  static constexpr Encoding encoding(Code c) { return Encoding(c & 31); }
+
+  static constexpr Kind kind(Code c) { return Kind((c >> 5) & 3); }
+
+  static constexpr Code fromParts(uint32_t encoding, uint32_t kind,
+                                  uint32_t invalid) {
+    return Code((invalid << 7) | (kind << 5) | encoding);
+  }
+};
+
+static const uint32_t SpillSlotSize =
+    std::max(sizeof(Registers::RegisterContent),
+             sizeof(FloatRegisters::RegisterContent));
+
+static constexpr uint32_t ShadowStackSpace = 0;
+static const uint32_t SizeOfReturnAddressAfterCall = 0;
+
+// PPC64 branch instructions have a 26-bit signed offset field, giving a
+// range of +/- 32MB. We reduce this to leave room for jump island insertion.
+static constexpr uint32_t JumpImmediateRange = (32 * 1024 * 1024) - 32;
+
+// Size of each bailout table entry (a single bl instruction).
+static const uint32_t BAILOUT_TABLE_ENTRY_SIZE = 4;
+
+// PPC64 special purpose registers (not exposed to the allocator).
+enum SPRegisterID {
+  spr_xer = 1,
+  spr_lr = 8,
+  spr_ctr = 9,
+  spr_vrsave = 256,
+  invalid_spreg
+};
+
+// PPC64 condition registers.
+enum CRegisterID { cr0 = 0, cr1, cr5 = 5, cr6, cr7, invalid_creg };
+
+struct FloatRegister {
+  typedef FloatRegisters Codes;
+  typedef size_t Code;
+  typedef Codes::Encoding Encoding;
+  typedef Codes::SetType SetType;
+
+  static uint32_t SetSize(SetType x) {
+    x |= x >> FloatRegisters::TotalPhys;
+    x &= FloatRegisters::AllPhysMask;
+    return std::popcount(x);
+  }
+
+  static uint32_t FirstBit(SetType x) {
+    MOZ_ASSERT(x);
+    return std::countr_zero(x);
+  }
+  static uint32_t LastBit(SetType x) {
+    MOZ_ASSERT(x);
+    return std::bit_width(x) - 1;
+  }
+
+ private:
+  uint8_t encoding_;
+  uint8_t kind_;
+  bool invalid_;
+
+  typedef Codes::Kind Kind;
+
+ public:
+  constexpr FloatRegister(Encoding encoding, Kind kind)
+      : encoding_(encoding), kind_(kind), invalid_(false) {}
+
+  constexpr FloatRegister()
+      : encoding_(0), kind_(FloatRegisters::Double), invalid_(true) {}
+
+  static FloatRegister FromCode(uint32_t i) {
+    MOZ_ASSERT(i < Codes::Total);
+    return FloatRegister(FloatRegisters::encoding(i), FloatRegisters::kind(i));
+  }
+
+  bool isSingle() const {
+    MOZ_ASSERT(!invalid_);
+    return kind_ == FloatRegisters::Single;
+  }
+  bool isDouble() const {
+    MOZ_ASSERT(!invalid_);
+    return kind_ == FloatRegisters::Double;
+  }
+  bool isSimd128() const {
+    MOZ_ASSERT(!invalid_);
+    return false;
+  }
+  bool isInvalid() const { return invalid_; }
+
+  FloatRegister asSingle() const {
+    MOZ_ASSERT(!invalid_);
+    return FloatRegister(Encoding(encoding_), FloatRegisters::Single);
+  }
+  FloatRegister asDouble() const {
+    MOZ_ASSERT(!invalid_);
+    return FloatRegister(Encoding(encoding_), FloatRegisters::Double);
+  }
+  FloatRegister asSimd128() const { MOZ_CRASH("No SIMD support on PPC64"); }
+
+  constexpr uint32_t size() const {
+    MOZ_ASSERT(!invalid_);
+    if (kind_ == FloatRegisters::Double) {
+      return sizeof(double);
+    }
+    MOZ_ASSERT(kind_ == FloatRegisters::Single);
+    return sizeof(float);
+  }
+
+  constexpr Code code() const {
+    return Codes::fromParts(encoding_, kind_, invalid_);
+  }
+
+  constexpr Encoding encoding() const {
+    MOZ_ASSERT(!invalid_);
+    return Encoding(encoding_);
+  }
+
+  const char* name() const { return FloatRegisters::GetName(code()); }
+  bool volatile_() const {
+    MOZ_ASSERT(!invalid_);
+    return !!((SetType(1) << code()) & FloatRegisters::VolatileMask);
+  }
+  constexpr bool operator!=(FloatRegister other) const {
+    return code() != other.code();
+  }
+  constexpr bool operator==(FloatRegister other) const {
+    return code() == other.code();
+  }
+
+  bool aliases(FloatRegister other) const {
+    return other.encoding_ == encoding_;
+  }
+  bool equiv(FloatRegister other) const {
+    MOZ_ASSERT(!invalid_);
+    return kind_ == other.kind_;
+  }
+
+  uint32_t numAliased() const { return Codes::NumTypes; }
+  uint32_t numAlignedAliased() { return numAliased(); }
+
+  FloatRegister aliased(uint32_t aliasIdx) {
+    MOZ_ASSERT(!invalid_);
+    MOZ_ASSERT(aliasIdx < numAliased());
+    return FloatRegister(Encoding(encoding_),
+                         Kind((aliasIdx + kind_) % numAliased()));
+  }
+  FloatRegister alignedAliased(uint32_t aliasIdx) {
+    MOZ_ASSERT(aliasIdx < numAliased());
+    return aliased(aliasIdx);
+  }
+  SetType alignedOrDominatedAliasedSet() const {
+    return Codes::Spread << encoding_;
+  }
+
+  static constexpr RegTypeName DefaultType = RegTypeName::Float64;
+
+  template <RegTypeName Name = DefaultType>
+  static SetType LiveAsIndexableSet(SetType s) {
+    return SetType(0);
+  }
+
+  template <RegTypeName Name = DefaultType>
+  static SetType AllocatableAsIndexableSet(SetType s) {
+    static_assert(Name != RegTypeName::Any, "Allocatable set are not iterable");
+    return LiveAsIndexableSet<Name>(s);
+  }
+
+  static TypedRegisterSet<FloatRegister> ReduceSetForPush(
+      const TypedRegisterSet<FloatRegister>& s);
+  static uint32_t GetPushSizeInBytes(const TypedRegisterSet<FloatRegister>& s);
+  uint32_t getRegisterDumpOffsetInBytes();
+};
+
+template <>
+inline FloatRegister::SetType
+FloatRegister::LiveAsIndexableSet<RegTypeName::Float32>(SetType set) {
+  return set & FloatRegisters::AllSingleMask;
+}
+
+template <>
+inline FloatRegister::SetType
+FloatRegister::LiveAsIndexableSet<RegTypeName::Float64>(SetType set) {
+  return set & FloatRegisters::AllDoubleMask;
+}
+
+template <>
+inline FloatRegister::SetType
+FloatRegister::LiveAsIndexableSet<RegTypeName::Any>(SetType set) {
+  return set;
+}
+
+inline bool hasUnaliasedDouble() { return false; }
+inline bool hasMultiAlias() { return false; }
+
+uint32_t GetPPC64Flags();
+
+}  // namespace jit
+}  // namespace js
+
+#endif /* jit_ppc64_Architecture_ppc64_h */
