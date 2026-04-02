@@ -7,8 +7,11 @@
 #include "jit/ppc64/Assembler-ppc64.h"
 
 #include "mozilla/DebugOnly.h"
+#include "mozilla/Maybe.h"
 
+#include "gc/Marking.h"
 #include "jit/AutoWritableJitCode.h"
+#include "jit/ExecutableAllocator.h"
 #include "jit/FlushICache.h"
 
 using mozilla::DebugOnly;
@@ -1346,4 +1349,465 @@ BufferOffset Assembler::x_sr_mulli(Register rd, Register ra, int16_t im) {
 void Assembler::as_break(uint32_t code) {
   spew("break\t%d", code);
   writeInst(PPC_trap);
+}
+
+// ========================================================================
+// Label binding, retarget, and code label processing.
+// ========================================================================
+
+InstImm Assembler::invertBranch(InstImm branch, BOffImm16 skipOffset) {
+  // Flip the BO condition-true/condition-false bit (bit 24).
+  uint32_t data = branch.encode();
+  data = (data ^ 0x01000000) & 0xFFFF0003;
+  data |= skipOffset.encode();
+  branch.setData(data);
+  return branch;
+}
+
+void Assembler::bind(InstImm* inst, uintptr_t branch, uintptr_t target) {
+  intptr_t offset = target - branch;
+  Instruction* i0 = (Instruction*)inst;
+
+  if (i0->isOpcode(PPC_addis)) {
+    // Pre-existing long stanza (load64 sequence). Just record the long jump.
+    addLongJump(BufferOffset(branch), BufferOffset(target));
+    return;
+  }
+
+  if (i0->isOpcode((uint32_t)PPC_tw)) {
+    // Tagged trap stanza. The tag tells us which branch type was reserved.
+    TrapTag tag = inst->traptag();
+    Instruction* i1 = i0->next();
+    Instruction* i2 = i1->next();
+    Instruction* i3 = i2->next();
+    Instruction* i4 = i3->next();
+    Instruction* i5 = i4->next();
+    Instruction* i6 = i5->next();
+
+    switch (tag) {
+      case BCTag: {
+        // inst[-1] is the original bc instruction.
+        Instruction* bc = i0 - 1;
+        // Try short bc (offset + 4 because bc is one instruction before tw).
+        if (BOffImm16::IsInRange(offset + (intptr_t)sizeof(uint32_t))) {
+          bc->setData(((bc->encode() ^ 0x01000000) & 0xFFFF0003) |
+                      BOffImm16(offset + sizeof(uint32_t)).encode());
+          i0->makeNop();
+          i1->makeNop();
+          i2->makeNop();
+          i3->makeNop();
+          i4->makeNop();
+          i5->makeNop();
+          i6->makeNop();
+          return;
+        }
+        // Try short b (unconditional).
+        if (JOffImm26::IsInRange(offset)) {
+          i0->setData(PPC_b | JOffImm26(offset).encode());
+          i1->makeNop();
+          i2->makeNop();
+          i3->makeNop();
+          i4->makeNop();
+          i5->makeNop();
+          i6->makeNop();
+          return;
+        }
+        // Long: WriteLoad64 to SecondScratchReg + mtctr + bctr.
+        addLongJump(BufferOffset(branch), BufferOffset(target));
+        WriteLoad64Instructions(i0, SecondScratchReg,
+                                LabelBase::INVALID_OFFSET);
+        i5->makeOp_mtctr(SecondScratchReg);
+        i6->makeOp_bctr();
+        break;
+      }
+      case CallTag: {
+        // For calls, the actual call instruction goes at inst[6] and
+        // the return address must be after the stanza.
+        intptr_t callOffset = offset - 6 * (intptr_t)sizeof(uint32_t);
+        if (JOffImm26::IsInRange(callOffset)) {
+          i0->makeNop();
+          i1->makeNop();
+          i2->makeNop();
+          i3->makeNop();
+          i4->makeNop();
+          i5->makeNop();
+          i6->setData(PPC_b | JOffImm26(callOffset).encode() | LinkB);
+          return;
+        }
+        // Long: WriteLoad64 to SecondScratchReg + mtctr + bctrl.
+        addLongJump(BufferOffset(branch), BufferOffset(target));
+        WriteLoad64Instructions(i0, SecondScratchReg,
+                                LabelBase::INVALID_OFFSET);
+        i5->makeOp_mtctr(SecondScratchReg);
+        i6->makeOp_bctr(LinkB);
+        break;
+      }
+      case BTag: {
+        if (JOffImm26::IsInRange(offset)) {
+          i0->setData(PPC_b | JOffImm26(offset).encode());
+          i1->makeNop();
+          i2->makeNop();
+          i3->makeNop();
+          i4->makeNop();
+          i5->makeNop();
+          i6->makeNop();
+          return;
+        }
+        // Long: WriteLoad64 to SecondScratchReg + mtctr + bctr.
+        addLongJump(BufferOffset(branch), BufferOffset(target));
+        WriteLoad64Instructions(i0, SecondScratchReg,
+                                LabelBase::INVALID_OFFSET);
+        i5->makeOp_mtctr(SecondScratchReg);
+        i6->makeOp_bctr();
+        break;
+      }
+      default:
+        MOZ_CRASH("Unexpected TrapTag");
+    }
+    return;
+  }
+
+  if (i0->isOpcode(PPC_b)) {
+    // Short unconditional branch — set offset, nop next-in-chain slot.
+    MOZ_ASSERT(JOffImm26::IsInRange(offset));
+    i0->setData((i0->encode() & ~0x03FFFFFC) | JOffImm26(offset).encode());
+    i0->next()->makeNop();
+    return;
+  }
+
+  if (i0->isOpcode(PPC_bc)) {
+    // Short conditional branch — preserve upper 16 bits, set offset.
+    MOZ_ASSERT(BOffImm16::IsInRange(offset));
+    i0->setData((i0->encode() & 0xFFFF0003) | BOffImm16(offset).encode());
+    i0->next()->makeNop();
+    return;
+  }
+
+  MOZ_CRASH("Unexpected instruction in bind");
+}
+
+void Assembler::bind(Label* label, BufferOffset boff) {
+  if (label->used()) {
+    bool more;
+    BufferOffset b(label);
+    do {
+      BufferOffset next;
+      InstImm* inst = (InstImm*)editSrc(b);
+      Instruction* i1 = ((Instruction*)inst)->next();
+      more = (i1->encode() != LabelBase::INVALID_OFFSET);
+      if (more) {
+        next = BufferOffset(i1->encode());
+      }
+      bind(inst, b.getOffset(), boff.getOffset());
+      b = next;
+    } while (more);
+  }
+  label->bind(boff.getOffset());
+}
+
+void Assembler::retarget(Label* label, Label* target) {
+  spew("retarget");
+  if (label->used() && !oom()) {
+    if (target->bound()) {
+      bind(label, BufferOffset(target));
+    } else if (target->used()) {
+      // Prepend label's use chain to target's use chain.
+      BufferOffset b(label);
+      BufferOffset next;
+      do {
+        Instruction* inst = (Instruction*)editSrc(b);
+        Instruction* i1 = inst->next();
+        if (i1->encode() != LabelBase::INVALID_OFFSET) {
+          next = BufferOffset(i1->encode());
+        } else {
+          // End of label's chain — link to target's head.
+          i1->setData(target->offset());
+          break;
+        }
+        b = next;
+      } while (true);
+    }
+    // Transfer label's use list to target.
+    if (!target->bound()) {
+      target->use(label->offset());
+    }
+  }
+  label->reset();
+}
+
+void Assembler::processCodeLabels(uint8_t* rawCode) {
+  for (const CodeLabel& label : codeLabels_) {
+    Bind(rawCode, label);
+  }
+}
+
+// ========================================================================
+// Load64 instruction sequence (5 instructions):
+//   addis  reg, r0, upper16(value >> 32)   // lis
+//   ori    reg, reg, lower16(value >> 32)
+//   rldicr reg, reg, 32, 31                // shift left 32
+//   oris   reg, reg, upper16(value)
+//   ori    reg, reg, lower16(value)
+// ========================================================================
+
+/* static */
+void Assembler::WriteLoad64Instructions(Instruction* inst0, Register reg,
+                                        uint64_t value) {
+  Instruction* i1 = inst0->next();
+  Instruction* i2 = i1->next();
+  Instruction* i3 = i2->next();
+  Instruction* i4 = i3->next();
+
+  // addis reg, r0, upper16(value >> 32)
+  *inst0 =
+      InstImm(PPC_addis, reg, r0, Imm16::Upper(Imm32(value >> 32)).encode());
+  // ori reg, reg, lower16(value >> 32)
+  *i1 = InstImm(PPC_ori, reg, reg, Imm16::Lower(Imm32(value >> 32)).encode());
+  // rldicr reg, reg, 32, 31
+  // MD-form: sh=32 (split: low5=0, high1=1), mb=31 (split: low5=31, high1=0)
+  // Encoding: ((sh_lo & 0x1f) << 11) | ((mb_lo & 0x1f) << 6) | (mb_hi << 5) |
+  //           ((sh_hi & 0x1) << 1)
+  // = (0 << 11) | (31 << 6) | (0 << 5) | (1 << 1) = 0x7C2
+  *i2 = InstImm(PPC_rldicr, reg, reg, 0x7C2);
+  // oris reg, reg, upper16(value)
+  *i3 = InstImm(PPC_oris, reg, reg, Imm16::Upper(Imm32(value)).encode());
+  // ori reg, reg, lower16(value)
+  *i4 = InstImm(PPC_ori, reg, reg, Imm16::Lower(Imm32(value)).encode());
+}
+
+/* static */
+uint64_t Assembler::ExtractLoad64Value(Instruction* inst0) {
+  InstImm* i0 = (InstImm*)inst0;
+  InstImm* i1 = (InstImm*)i0->next();
+  InstImm* i2 = (InstImm*)i1->next();
+  InstImm* i3 = (InstImm*)i2->next();
+  InstImm* i4 = (InstImm*)i3->next();
+
+  MOZ_ASSERT(i0->extractOpcode() == (uint32_t)PPC_addis);
+  MOZ_ASSERT(i1->extractOpcode() == (uint32_t)PPC_ori);
+  MOZ_ASSERT(i2->extractOpcode() == (uint32_t)PPC_rldicr);
+  MOZ_ASSERT(i3->extractOpcode() == (uint32_t)PPC_oris);
+  MOZ_ASSERT(i4->extractOpcode() == (uint32_t)PPC_ori);
+
+  uint64_t hi16 = i0->extractImm16Value();
+  uint64_t lo16 = i1->extractImm16Value();
+  uint64_t ohi16 = i3->extractImm16Value();
+  uint64_t olo16 = i4->extractImm16Value();
+
+  return (hi16 << 48) | (lo16 << 32) | (ohi16 << 16) | olo16;
+}
+
+/* static */
+void Assembler::UpdateLoad64Value(Instruction* inst0, uint64_t value) {
+  InstImm* i0 = (InstImm*)inst0;
+  InstImm* i1 = (InstImm*)i0->next();
+  // i2 (rldicr) stays unchanged.
+  InstImm* i3 = (InstImm*)((Instruction*)i1->next())->next();
+  InstImm* i4 = (InstImm*)i3->next();
+
+  MOZ_ASSERT(i0->extractOpcode() == (uint32_t)PPC_addis);
+  MOZ_ASSERT(i1->extractOpcode() == (uint32_t)PPC_ori);
+  MOZ_ASSERT(i3->extractOpcode() == (uint32_t)PPC_oris);
+  MOZ_ASSERT(i4->extractOpcode() == (uint32_t)PPC_ori);
+
+  i0->setImm16(Imm16::Upper(Imm32(value >> 32)).encode());
+  i1->setImm16(Imm16::Lower(Imm32(value >> 32)).encode());
+  i3->setImm16(Imm16::Upper(Imm32(value)).encode());
+  i4->setImm16(Imm16::Lower(Imm32(value)).encode());
+}
+
+// ========================================================================
+// Patching and toggle operations.
+// ========================================================================
+
+/* static */
+uint32_t Assembler::PatchWrite_NearCallSize() {
+  // 5 instructions for Load64 + mtctr + bctrl = 7 instructions.
+  return 7 * sizeof(uint32_t);
+}
+
+/* static */
+void Assembler::PatchWrite_NearCall(CodeLocationLabel start,
+                                    CodeLocationLabel toCall) {
+  Instruction* inst = (Instruction*)start.raw();
+  uint8_t* dest = toCall.raw();
+
+  Assembler::WriteLoad64Instructions(inst, SavedScratchRegister,
+                                     (uint64_t)dest);
+  inst[5].makeOp_mtctr(SavedScratchRegister);
+  inst[6].makeOp_bctr(LinkB);
+}
+
+/* static */
+void Assembler::PatchWrite_Imm32(CodeLocationLabel label, Imm32 imm) {
+  uint32_t* l = (uint32_t*)label.raw();
+  *(l - 1) = imm.value;
+}
+
+void Assembler::PatchDataWithValueCheck(CodeLocationLabel label,
+                                        ImmPtr newValue, ImmPtr expectedValue) {
+  PatchDataWithValueCheck(label, PatchedImmPtr(newValue.value),
+                          PatchedImmPtr(expectedValue.value));
+}
+
+void Assembler::PatchDataWithValueCheck(CodeLocationLabel label,
+                                        PatchedImmPtr newValue,
+                                        PatchedImmPtr expectedValue) {
+  Instruction* inst = (Instruction*)label.raw();
+
+  DebugOnly<uint64_t> value = Assembler::ExtractLoad64Value(inst);
+  MOZ_ASSERT(value == uint64_t(expectedValue.value));
+
+  Assembler::UpdateLoad64Value(inst, uint64_t(newValue.value));
+}
+
+// Toggle between oris 0,0,0 (nop-like, stanza enabled) and
+// b .+32 (skip 8-instruction stanza, disabled).
+// PPC_oris with all-zero operands = nop (passthrough).
+// PPC_b | 0x20 = b .+32 (skip stanza).
+
+/* static */
+void Assembler::ToggleCall(CodeLocationLabel inst_, bool enabled) {
+  Instruction* inst = (Instruction*)inst_.raw();
+  MOZ_ASSERT(inst->isOpcode(PPC_oris) || inst->isOpcode(PPC_b));
+
+  if (enabled) {
+    // Enable: replace b .+32 with oris 0,0,0 (nop passthrough).
+    inst->setData((uint32_t)PPC_oris);
+  } else {
+    // Disable: replace oris nop with b .+32 (skip stanza).
+    inst->setData((uint32_t)PPC_b | 0x20);
+  }
+}
+
+/* static */
+void Assembler::ToggleToJmp(CodeLocationLabel inst_) {
+  Instruction* inst = (Instruction*)inst_.raw();
+  MOZ_ASSERT(inst->encode() == ((uint32_t)PPC_b | 0x20));
+  inst->setData((uint32_t)PPC_oris);
+}
+
+/* static */
+void Assembler::ToggleToCmp(CodeLocationLabel inst_) {
+  Instruction* inst = (Instruction*)inst_.raw();
+  MOZ_ASSERT(inst->isOpcode(PPC_oris));
+  inst->setData((uint32_t)PPC_b | 0x20);
+}
+
+// ========================================================================
+// Bind, tracing, and pointer extraction.
+// ========================================================================
+
+void Assembler::Bind(uint8_t* rawCode, const CodeLabel& label) {
+  if (label.patchAt().bound()) {
+    auto mode = label.linkMode();
+    intptr_t offset = label.patchAt().offset();
+    intptr_t target = label.target().offset();
+
+    if (mode == CodeLabel::RawPointer) {
+      *reinterpret_cast<const void**>(rawCode + offset) = rawCode + target;
+    } else {
+      MOZ_ASSERT(mode == CodeLabel::MoveImmediate ||
+                 mode == CodeLabel::JumpImmediate);
+      Instruction* inst = (Instruction*)(rawCode + offset);
+      Assembler::UpdateLoad64Value(inst, (uint64_t)(rawCode + target));
+    }
+  }
+}
+
+uintptr_t Assembler::GetPointer(uint8_t* instPtr) {
+  Instruction* inst = (Instruction*)instPtr;
+  return Assembler::ExtractLoad64Value(inst);
+}
+
+static JitCode* CodeFromJump(Instruction* jump) {
+  uint8_t* target = (uint8_t*)Assembler::ExtractLoad64Value(jump);
+  return JitCode::FromExecutable(target);
+}
+
+void Assembler::TraceJumpRelocations(JSTracer* trc, JitCode* code,
+                                     CompactBufferReader& reader) {
+  while (reader.more()) {
+    JitCode* child =
+        CodeFromJump((Instruction*)(code->raw() + reader.readUnsigned()));
+    TraceManuallyBarrieredEdge(trc, &child, "rel32");
+  }
+}
+
+static void TraceOneDataRelocation(JSTracer* trc,
+                                   mozilla::Maybe<AutoWritableJitCode>& awjc,
+                                   JitCode* code, Instruction* inst) {
+  void* ptr = (void*)Assembler::ExtractLoad64Value(inst);
+  void* prior = ptr;
+
+  uintptr_t word = reinterpret_cast<uintptr_t>(ptr);
+  if (word >> JSVAL_TAG_SHIFT) {
+    Value v = Value::fromRawBits(word);
+    TraceManuallyBarrieredEdge(trc, &v, "jit-masm-value");
+    ptr = (void*)v.bitsAsPunboxPointer();
+  } else {
+    TraceManuallyBarrieredGenericPointerEdge(
+        trc, reinterpret_cast<gc::Cell**>(&ptr), "jit-masm-ptr");
+  }
+
+  if (ptr != prior) {
+    if (awjc.isNothing()) {
+      awjc.emplace(code);
+    }
+    Assembler::UpdateLoad64Value(inst, uint64_t(ptr));
+  }
+}
+
+/* static */
+void Assembler::TraceDataRelocations(JSTracer* trc, JitCode* code,
+                                     CompactBufferReader& reader) {
+  mozilla::Maybe<AutoWritableJitCode> awjc;
+  while (reader.more()) {
+    size_t offset = reader.readUnsigned();
+    Instruction* inst = (Instruction*)(code->raw() + offset);
+    TraceOneDataRelocation(trc, awjc, code, inst);
+  }
+}
+
+/* static */
+uint8_t* Assembler::NextInstruction(uint8_t* instruction, uint32_t* count) {
+  if (count != nullptr) {
+    *count += sizeof(Instruction);
+  }
+  return instruction + sizeof(Instruction);
+}
+
+// ========================================================================
+// UseScratchRegisterScope implementation.
+// ========================================================================
+
+UseScratchRegisterScope::UseScratchRegisterScope(Assembler& assembler)
+    : available_(assembler.GetScratchRegisterList()),
+      old_available_(*available_) {}
+
+UseScratchRegisterScope::UseScratchRegisterScope(Assembler* assembler)
+    : available_(assembler->GetScratchRegisterList()),
+      old_available_(*available_) {}
+
+UseScratchRegisterScope::~UseScratchRegisterScope() {
+  *available_ = old_available_;
+}
+
+Register UseScratchRegisterScope::Acquire() {
+  MOZ_ASSERT(available_ != nullptr);
+  MOZ_ASSERT(!available_->empty());
+  Register index = GeneralRegisterSet::FirstRegister(available_->bits());
+  available_->takeRegisterIndex(index);
+  return index;
+}
+
+void UseScratchRegisterScope::Release(const Register& reg) {
+  MOZ_ASSERT(available_ != nullptr);
+  MOZ_ASSERT(old_available_.hasRegisterIndex(reg));
+  MOZ_ASSERT(!available_->hasRegisterIndex(reg));
+  Include(GeneralRegisterSet(1 << reg.code()));
+}
+
+bool UseScratchRegisterScope::hasAvailable() const {
+  return (available_->size()) != 0;
 }

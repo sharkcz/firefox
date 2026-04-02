@@ -124,6 +124,27 @@ struct ScratchDoubleScope : public AutoFloatRegisterScope {
 
 class Assembler;
 
+class UseScratchRegisterScope {
+ public:
+  explicit UseScratchRegisterScope(Assembler& assembler);
+  explicit UseScratchRegisterScope(Assembler* assembler);
+  ~UseScratchRegisterScope();
+
+  Register Acquire();
+  void Release(const Register& reg);
+  bool hasAvailable() const;
+  void Include(const GeneralRegisterSet& list) {
+    *available_ = GeneralRegisterSet::Union(*available_, list);
+  }
+  void Exclude(const GeneralRegisterSet& list) {
+    *available_ = GeneralRegisterSet::Subtract(*available_, list);
+  }
+
+ private:
+  GeneralRegisterSet* available_;
+  GeneralRegisterSet old_available_;
+};
+
 static constexpr Register OsrFrameReg = r6;
 static constexpr Register PreBarrierReg = r4;
 static constexpr Register InterpreterPCReg = r17;
