@@ -581,6 +581,10 @@ class Instruction {
   uint32_t encode() const { return data; }
 
   void makeNop() { data = NopInst; }
+  void makeOp_mtctr(Register r) {
+    data = PPC_mtspr | ((uint32_t)r.code()) << 21 | PPC_SPR(ctr) << 11;
+  }
+  void makeOp_bctr(uint32_t linkBit = 0) { data = PPC_bctr | linkBit; }
 
   void setData(uint32_t data) { this->data = data; }
 
@@ -659,7 +663,15 @@ class InstImm : public Instruction {
   void setImm16(uint32_t imm) {
     data = (data & 0xFFFF0000) | (imm & Imm16Mask);
   }
+  void setLowerReg(Register rl) {
+    data = (data & 0xFFE0FFFF) | ((uint32_t)rl.code() << 16);
+  }
   uint32_t extractImm16Value() const { return data & Imm16Mask; }
+
+  // Extract the TrapTag from a tagged trap instruction (tw).
+  // Defined in Assembler-ppc64.cpp. Returns a TrapTag value as uint8_t
+  // because Assembler::TrapTag is not yet defined at this point in the header.
+  uint8_t traptag();
 };
 
 // A BOffImm16 is a 16-bit signed branch offset for conditional branches
