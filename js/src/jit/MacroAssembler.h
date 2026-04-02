@@ -23,6 +23,8 @@
 #  include "jit/loong64/MacroAssembler-loong64.h"
 #elif defined(JS_CODEGEN_RISCV64)
 #  include "jit/riscv64/MacroAssembler-riscv64.h"
+#elif defined(JS_CODEGEN_PPC64)
+#  include "jit/ppc64/MacroAssembler-ppc64.h"
 #elif defined(JS_CODEGEN_WASM32)
 #  include "jit/wasm32/MacroAssembler-wasm32.h"
 #elif defined(JS_CODEGEN_NONE)
@@ -93,8 +95,9 @@
 //   }
 //   ////}}} check_macroassembler_style
 
-#define ALL_ARCH mips64, arm, arm64, x86, x64, loong64, riscv64, wasm32
-#define ALL_SHARED_ARCH arm, arm64, loong64, mips64, riscv64, x86_shared, wasm32
+#define ALL_ARCH mips64, arm, arm64, x86, x64, loong64, riscv64, ppc64, wasm32
+#define ALL_SHARED_ARCH \
+  arm, arm64, loong64, mips64, riscv64, ppc64, x86_shared, wasm32
 
 // * How this macro works:
 //
@@ -140,6 +143,7 @@
 #define DEFINED_ON_mips64
 #define DEFINED_ON_loong64
 #define DEFINED_ON_riscv64
+#define DEFINED_ON_ppc64
 #define DEFINED_ON_wasm32
 #define DEFINED_ON_none
 
@@ -169,6 +173,9 @@
 #elif defined(JS_CODEGEN_RISCV64)
 #  undef DEFINED_ON_riscv64
 #  define DEFINED_ON_riscv64 define
+#elif defined(JS_CODEGEN_PPC64)
+#  undef DEFINED_ON_ppc64
+#  define DEFINED_ON_ppc64 define
 #elif defined(JS_CODEGEN_WASM32)
 #  undef DEFINED_ON_wasm32
 #  define DEFINED_ON_wasm32 define
@@ -562,7 +569,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
   void Pop(const Register64 reg);
   void PopFlags() DEFINED_ON(x86_shared);
   void PopStackPtr()
-      DEFINED_ON(arm, mips64, x86_shared, loong64, riscv64, wasm32);
+      DEFINED_ON(arm, mips64, x86_shared, loong64, riscv64, ppc64, wasm32);
 
   // Move the stack pointer based on the requested amount.
   void adjustStack(int amount);
@@ -620,9 +627,9 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   // These do not adjust framePushed().
   void pushReturnAddress()
-      DEFINED_ON(mips64, arm, arm64, loong64, riscv64, wasm32);
+      DEFINED_ON(mips64, arm, arm64, loong64, riscv64, ppc64, wasm32);
   void popReturnAddress()
-      DEFINED_ON(mips64, arm, arm64, loong64, riscv64, wasm32);
+      DEFINED_ON(mips64, arm, arm64, loong64, riscv64, ppc64, wasm32);
 
   // Useful for dealing with two-valued returns.
   void moveRegPair(Register src0, Register src1, Register dst0, Register dst1,
@@ -641,7 +648,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
   CodeOffset farJumpWithPatch() PER_SHARED_ARCH;
   void patchFarJump(CodeOffset farJump, uint32_t targetOffset) PER_SHARED_ARCH;
   static void patchFarJump(uint8_t* farJump, uint8_t* target)
-      DEFINED_ON(arm, arm64, x86_shared, loong64, mips64, riscv64);
+      DEFINED_ON(arm, arm64, x86_shared, loong64, mips64, riscv64, ppc64);
 
   // Emit a nop that can be patched to and from a nop and a call with int32
   // relative displacement.
@@ -667,9 +674,9 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // target behaviour is only provided for `n` in the range 0 .. 2^31-1
   // inclusive.
   CodeOffset move32WithPatch(Register dest)
-      DEFINED_ON(x86_shared, arm, arm64, loong64, mips64, riscv64);
+      DEFINED_ON(x86_shared, arm, arm64, loong64, mips64, riscv64, ppc64);
   void patchMove32(CodeOffset offset, Imm32 n)
-      DEFINED_ON(x86_shared, arm, arm64, loong64, mips64, riscv64);
+      DEFINED_ON(x86_shared, arm, arm64, loong64, mips64, riscv64, ppc64);
 
  public:
   // ===============================================================
@@ -1174,13 +1181,13 @@ class MacroAssembler : public MacroAssemblerSpecific {
   inline void mulPtr(ImmWord rhs, Register srcDest) PER_ARCH;
 
   inline void mul64(const Register64& rhs, const Register64& srcDest)
-      DEFINED_ON(x64, arm64, mips64, loong64, riscv64);
+      DEFINED_ON(x64, arm64, mips64, loong64, riscv64, ppc64);
   inline void mul64(const Operand& src, const Register64& dest) DEFINED_ON(x64);
   inline void mul64(const Operand& src, const Register64& dest,
                     const Register temp) DEFINED_ON(x64);
   inline void mul64(Imm64 imm, const Register64& dest) PER_ARCH;
   inline void mul64(Imm64 imm, const Register64& dest, const Register temp)
-      DEFINED_ON(x86, x64, arm, mips64, loong64, riscv64);
+      DEFINED_ON(x86, x64, arm, mips64, loong64, riscv64, ppc64);
   inline void mul64(const Register64& src, const Register64& dest,
                     const Register temp) PER_ARCH;
   inline void mul64(const Register64& src1, const Register64& src2,
