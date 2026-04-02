@@ -1731,6 +1731,14 @@ Maybe<TrapMachineInsn> SummarizeTrapInstruction(const uint8_t* insnAddr) {
   return Nothing();
 }
 
+// ================================================================== ppc64 ====
+
+#  elif defined(JS_CODEGEN_PPC64)
+
+Maybe<TrapMachineInsn> SummarizeTrapInstruction(const uint8_t* insnAddr) {
+  MOZ_CRASH("PPC64: NYI");
+}
+
 // ================================================================== none ====
 
 #  elif defined(JS_CODEGEN_NONE)

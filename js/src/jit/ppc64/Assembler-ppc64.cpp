@@ -26,7 +26,6 @@ ABIArg ABIArgGenerator::next(MIRType type) {
     case MIRType::Int32:
     case MIRType::Int64:
     case MIRType::Pointer:
-    case MIRType::RefOrNull:
     case MIRType::WasmAnyRef:
     case MIRType::WasmArrayData:
     case MIRType::StackResults: {
@@ -206,7 +205,7 @@ void Assembler::copyDataRelocationTable(uint8_t* dest) {
 
 void Assembler::executableCopy(void* buffer) {
   MOZ_ASSERT(isFinished);
-  m_buffer.executableCopy(buffer);
+  m_buffer.executableCopy(static_cast<uint8_t*>(buffer));
 }
 
 void Assembler::executableCopy(uint8_t* buffer) {
@@ -1308,17 +1307,27 @@ BufferOffset Assembler::xs_bcl_always(int16_t off, LikelyBit lkb) {
   return writeInst(PPC_bc | (20 << 21) | (31 << 16) | off | 0x01);
 }
 
-BufferOffset Assembler::xs_mtctr(Register ra) { return as_mtspr(ctr, ra); }
+BufferOffset Assembler::xs_mtctr(Register ra) {
+  return as_mtspr((SPRegisterID)spr_ctr, ra);
+}
 
-BufferOffset Assembler::xs_mtlr(Register ra) { return as_mtspr(lr_spr, ra); }
+BufferOffset Assembler::xs_mtlr(Register ra) {
+  return as_mtspr((SPRegisterID)spr_lr, ra);
+}
 
-BufferOffset Assembler::xs_mflr(Register rd) { return as_mfspr(rd, lr_spr); }
+BufferOffset Assembler::xs_mflr(Register rd) {
+  return as_mfspr(rd, (SPRegisterID)spr_lr);
+}
 
 BufferOffset Assembler::xs_mtcr(Register rs) { return as_mtcrf(0xff, rs); }
 
-BufferOffset Assembler::xs_mfxer(Register ra) { return as_mfspr(ra, xer); }
+BufferOffset Assembler::xs_mfxer(Register ra) {
+  return as_mfspr(ra, (SPRegisterID)spr_xer);
+}
 
-BufferOffset Assembler::xs_mtxer(Register ra) { return as_mtspr(xer, ra); }
+BufferOffset Assembler::xs_mtxer(Register ra) {
+  return as_mtspr((SPRegisterID)spr_xer, ra);
+}
 
 BufferOffset Assembler::xs_li(Register rd, int16_t im) {
   return as_addi(rd, r0, im, true);
@@ -1395,7 +1404,7 @@ void Assembler::bind(InstImm* inst, uintptr_t branch, uintptr_t target) {
 
   if (i0->isOpcode((uint32_t)PPC_tw)) {
     // Tagged trap stanza. The tag tells us which branch type was reserved.
-    TrapTag tag = inst->traptag();
+    TrapTag tag = (TrapTag)inst->traptag();
     Instruction* i1 = i0->next();
     Instruction* i2 = i1->next();
     Instruction* i3 = i2->next();

@@ -6128,7 +6128,7 @@ static void MoveDataBlock(MacroAssembler& masm, Register base, int32_t from,
   static constexpr Register scratch = ABINonArgReg0;
   masm.push(scratch);
 #elif defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
-    defined(JS_CODEGEN_RISCV64)
+    defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_PPC64)
   UseScratchRegisterScope temps(masm);
   Register scratch = temps.Acquire();
 #elif !defined(JS_CODEGEN_NONE)

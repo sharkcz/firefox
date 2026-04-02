@@ -32,12 +32,27 @@ class CodeGeneratorPPC64 : public CodeGeneratorShared {
   Operand ToOperand(const LAllocation* a);
   MoveOperand toMoveOperand(LAllocation a) const;
 
-  void bailoutCmp32(Assembler::Condition c, Register lhs, Register rhs,
-                    LSnapshot* snapshot);
-  void bailoutCmpPtr(Assembler::Condition c, Register lhs, ImmWord rhs,
-                     LSnapshot* snapshot);
-  void bailoutTest32(Assembler::Condition c, Register lhs, Imm32 rhs,
-                     LSnapshot* snapshot);
+  template <typename T1, typename T2>
+  void bailoutCmp32(Assembler::Condition c, T1 lhs, T2 rhs,
+                    LSnapshot* snapshot) {
+    Label bail;
+    masm.branch32(c, lhs, rhs, &bail);
+    bailoutFrom(&bail, snapshot);
+  }
+  template <typename T1, typename T2>
+  void bailoutCmpPtr(Assembler::Condition c, T1 lhs, T2 rhs,
+                     LSnapshot* snapshot) {
+    Label bail;
+    masm.branchPtr(c, lhs, rhs, &bail);
+    bailoutFrom(&bail, snapshot);
+  }
+  template <typename T1, typename T2>
+  void bailoutTest32(Assembler::Condition c, T1 lhs, T2 rhs,
+                     LSnapshot* snapshot) {
+    Label bail;
+    masm.branchTest32(c, lhs, rhs, &bail);
+    bailoutFrom(&bail, snapshot);
+  }
   void bailoutIfFalseBool(Register lhs, LSnapshot* snapshot);
   void bailoutFrom(Label* label, LSnapshot* snapshot);
   void bailout(LSnapshot* snapshot);
@@ -46,8 +61,23 @@ class CodeGeneratorPPC64 : public CodeGeneratorShared {
   bool generateOutOfLineCode();
   void branchToBlock(MBasicBlock* block);
 
+  template <typename T>
+  void branchToBlock(Assembler::Condition cond, Register lhs, T rhs,
+                     MBasicBlock* mir) {
+    MOZ_CRASH("PPC64: NYI");
+  }
+  void branchToBlock(Assembler::DoubleCondition cond, FloatRegister lhs,
+                     FloatRegister rhs, MBasicBlock* mir) {
+    MOZ_CRASH("PPC64: NYI");
+  }
+
   void emitTableSwitchDispatch(MTableSwitch* mir, Register index,
                                Register base);
+
+  void emitBigIntPtrDiv(LBigIntPtrDiv* ins, Register dividend, Register divisor,
+                        Register output);
+  void emitBigIntPtrMod(LBigIntPtrMod* ins, Register dividend, Register divisor,
+                        Register output);
 
   void generateInvalidateEpilogue();
 

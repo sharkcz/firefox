@@ -12,16 +12,18 @@
 #include "jit/ppc64/Assembler-ppc64.h"
 #include "jit/shared/Lowering-shared-inl.h"
 
+using namespace js;
+using namespace js::jit;
+
 namespace js {
 namespace jit {
 
 LTableSwitch* LIRGeneratorPPC64::newLTableSwitch(const LAllocation& in,
-                                                 const LDefinition& inputCopy,
-                                                 MTableSwitch* ins) {
+                                                 const LDefinition& inputCopy) {
   MOZ_CRASH("PPC64 Lowering stub");
 }
 
-LTableSwitchV* LIRGeneratorPPC64::newLTableSwitchV(MTableSwitch* ins) {
+LTableSwitchV* LIRGeneratorPPC64::newLTableSwitchV(const LBoxAllocation& in) {
   MOZ_CRASH("PPC64 Lowering stub");
 }
 
@@ -31,11 +33,20 @@ void LIRGeneratorPPC64::lowerForShift(LInstructionHelper<1, 2, 0>* ins,
   MOZ_CRASH("PPC64 Lowering stub");
 }
 
-void LIRGeneratorPPC64::lowerForShiftInt64(
-    LInstructionHelper<INT64_PIECES, INT64_PIECES + 1, 0>* ins,
-    MDefinition* mir, MDefinition* lhs, MDefinition* rhs) {
+template <class LInstr>
+void LIRGeneratorPPC64::lowerForShiftInt64(LInstr* ins, MDefinition* mir,
+                                           MDefinition* lhs, MDefinition* rhs) {
   MOZ_CRASH("PPC64 Lowering stub");
 }
+
+template void LIRGeneratorPPC64::lowerForShiftInt64(LShiftI64* ins,
+                                                    MDefinition* mir,
+                                                    MDefinition* lhs,
+                                                    MDefinition* rhs);
+template void LIRGeneratorPPC64::lowerForShiftInt64(LRotateI64* ins,
+                                                    MDefinition* mir,
+                                                    MDefinition* lhs,
+                                                    MDefinition* rhs);
 
 void LIRGeneratorPPC64::lowerForALU(LInstructionHelper<1, 1, 0>* ins,
                                     MDefinition* mir, MDefinition* input) {
@@ -165,6 +176,14 @@ void LIRGeneratorPPC64::lowerBigIntPtrMod(MBigIntPtrMod* ins) {
   MOZ_CRASH("PPC64 Lowering stub");
 }
 
+void LIRGeneratorPPC64::lowerBigIntPtrLsh(MBigIntPtrLsh* ins) {
+  MOZ_CRASH("PPC64 Lowering stub");
+}
+
+void LIRGeneratorPPC64::lowerBigIntPtrRsh(MBigIntPtrRsh* ins) {
+  MOZ_CRASH("PPC64 Lowering stub");
+}
+
 void LIRGeneratorPPC64::lowerTruncateDToInt32(MTruncateToInt32* ins) {
   MOZ_CRASH("PPC64 Lowering stub");
 }
@@ -191,6 +210,19 @@ void LIRGeneratorPPC64::lowerWasmBuiltinTruncateToInt32(
   MOZ_CRASH("PPC64 Lowering stub");
 }
 
+void LIRGeneratorPPC64::lowerWasmBuiltinTruncateToInt64(
+    MWasmBuiltinTruncateToInt64* ins) {
+  MOZ_CRASH("We don't use it for this architecture");
+}
+
+void LIRGeneratorPPC64::lowerWasmBuiltinDivI64(MWasmBuiltinDivI64* div) {
+  MOZ_CRASH("We don't use runtime div for this architecture");
+}
+
+void LIRGeneratorPPC64::lowerWasmBuiltinModI64(MWasmBuiltinModI64* mod) {
+  MOZ_CRASH("We don't use runtime mod for this architecture");
+}
+
 void LIRGeneratorPPC64::lowerAtomicLoad64(MLoadUnboxedScalar* ins) {
   MOZ_CRASH("PPC64 Lowering stub");
 }
@@ -198,6 +230,124 @@ void LIRGeneratorPPC64::lowerAtomicLoad64(MLoadUnboxedScalar* ins) {
 void LIRGeneratorPPC64::lowerAtomicStore64(MStoreUnboxedScalar* ins) {
   MOZ_CRASH("PPC64 Lowering stub");
 }
+
+// ===============================================================
+// LIRGenerator::visit* stubs
+
+void LIRGenerator::visitBox(MBox* box) { MOZ_CRASH("PPC64: NYI"); }
+void LIRGenerator::visitUnbox(MUnbox* unbox) { MOZ_CRASH("PPC64: NYI"); }
+void LIRGenerator::visitCopySign(MCopySign* ins) { MOZ_CRASH("PPC64: NYI"); }
+void LIRGenerator::visitExtendInt32ToInt64(MExtendInt32ToInt64* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+void LIRGenerator::visitSignExtendInt64(MSignExtendInt64* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+void LIRGenerator::visitInt64ToFloatingPoint(MInt64ToFloatingPoint* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+void LIRGenerator::visitSubstr(MSubstr* ins) { MOZ_CRASH("PPC64: NYI"); }
+void LIRGenerator::visitReturnImpl(MDefinition* opd, bool isGenerator) {
+  MOZ_CRASH("PPC64: NYI");
+}
+void LIRGenerator::visitCompareExchangeTypedArrayElement(
+    MCompareExchangeTypedArrayElement* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+void LIRGenerator::visitAtomicExchangeTypedArrayElement(
+    MAtomicExchangeTypedArrayElement* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+void LIRGenerator::visitAtomicTypedArrayElementBinop(
+    MAtomicTypedArrayElementBinop* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+void LIRGenerator::visitAsmJSLoadHeap(MAsmJSLoadHeap* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+void LIRGenerator::visitAsmJSStoreHeap(MAsmJSStoreHeap* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+void LIRGenerator::visitWasmLoad(MWasmLoad* ins) { MOZ_CRASH("PPC64: NYI"); }
+void LIRGenerator::visitWasmStore(MWasmStore* ins) { MOZ_CRASH("PPC64: NYI"); }
+void LIRGenerator::visitWasmTruncateToInt64(MWasmTruncateToInt64* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+void LIRGenerator::visitWasmUnsignedToDouble(MWasmUnsignedToDouble* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+void LIRGenerator::visitWasmUnsignedToFloat32(MWasmUnsignedToFloat32* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+void LIRGenerator::visitWasmCompareExchangeHeap(MWasmCompareExchangeHeap* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+void LIRGenerator::visitWasmAtomicExchangeHeap(MWasmAtomicExchangeHeap* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+void LIRGenerator::visitWasmAtomicBinopHeap(MWasmAtomicBinopHeap* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+
+// SIMD stubs
+void LIRGenerator::visitWasmTernarySimd128(MWasmTernarySimd128* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+void LIRGenerator::visitWasmBinarySimd128(MWasmBinarySimd128* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+void LIRGenerator::visitWasmBinarySimd128WithConstant(
+    MWasmBinarySimd128WithConstant* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+void LIRGenerator::visitWasmShiftSimd128(MWasmShiftSimd128* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+void LIRGenerator::visitWasmShuffleSimd128(MWasmShuffleSimd128* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+void LIRGenerator::visitWasmReplaceLaneSimd128(MWasmReplaceLaneSimd128* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+void LIRGenerator::visitWasmScalarToSimd128(MWasmScalarToSimd128* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+void LIRGenerator::visitWasmUnarySimd128(MWasmUnarySimd128* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+void LIRGenerator::visitWasmReduceSimd128(MWasmReduceSimd128* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+void LIRGenerator::visitWasmLoadLaneSimd128(MWasmLoadLaneSimd128* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+void LIRGenerator::visitWasmStoreLaneSimd128(MWasmStoreLaneSimd128* ins) {
+  MOZ_CRASH("PPC64: NYI");
+}
+
+// LIRGeneratorShared stubs
+bool LIRGeneratorShared::canSpecializeWasmCompareAndSelect(
+    MCompare::CompareType compTy, MIRType insTy) {
+  return false;
+}
+
+void LIRGeneratorShared::lowerWasmCompareAndSelect(MWasmSelect* ins,
+                                                   MDefinition* lhs,
+                                                   MDefinition* rhs,
+                                                   MCompare::CompareType compTy,
+                                                   JSOp jsop) {
+  MOZ_CRASH("PPC64: NYI");
+}
+
+// MIR helpers needed by the linker
+#ifdef ENABLE_WASM_SIMD
+bool MWasmTernarySimd128::specializeBitselectConstantMaskAsShuffle(
+    int8_t shuffle[16]) {
+  return false;
+}
+#endif
+
+bool MWasmBinarySimd128::specializeForConstantRhs() { return false; }
 
 }  // namespace jit
 }  // namespace js

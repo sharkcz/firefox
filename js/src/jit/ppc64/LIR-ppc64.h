@@ -12,19 +12,57 @@ namespace jit {
 
 class LUnbox : public LInstructionHelper<1, BOX_PIECES, 0> {
  public:
-  LIR_HEADER(Unbox)
+  LIR_HEADER(Unbox);
 
-  explicit LUnbox(const LBoxAllocation& input) { setBoxOperand(Input, input); }
+  explicit LUnbox(const LAllocation& input) : LInstructionHelper(classOpcode) {
+    setOperand(0, input);
+  }
 
   static const size_t Input = 0;
+
+  LBoxAllocation input() const { return getBoxOperand(Input); }
 
   MUnbox* mir() const { return mir_->toUnbox(); }
   const char* extraName() const { return StringFromMIRType(mir()->type()); }
 };
 
+class LUDivOrMod : public LBinaryMath<0> {
+ public:
+  LIR_HEADER(UDivOrMod);
+
+  LUDivOrMod() : LBinaryMath(classOpcode) {}
+
+  MBinaryArithInstruction* mir() const {
+    MOZ_ASSERT(mir_->isDiv() || mir_->isMod());
+    return static_cast<MBinaryArithInstruction*>(mir_);
+  }
+
+  bool canBeDivideByZero() const {
+    if (mir_->isMod()) {
+      return mir_->toMod()->canBeDivideByZero();
+    }
+    return mir_->toDiv()->canBeDivideByZero();
+  }
+
+  bool trapOnError() const {
+    if (mir_->isMod()) {
+      return mir_->toMod()->trapOnError();
+    }
+    return mir_->toDiv()->trapOnError();
+  }
+
+  wasm::TrapSiteDesc trapSiteDesc() const {
+    MOZ_ASSERT(mir_->isDiv() || mir_->isMod());
+    if (mir_->isMod()) {
+      return mir_->toMod()->trapSiteDesc();
+    }
+    return mir_->toDiv()->trapSiteDesc();
+  }
+};
+
 class LDivOrModI64 : public LBinaryMath<0> {
  public:
-  LIR_HEADER(DivOrModI64)
+  LIR_HEADER(DivOrModI64);
 
   LDivOrModI64(const LAllocation& lhs, const LAllocation& rhs)
       : LBinaryMath(classOpcode) {
@@ -36,6 +74,7 @@ class LDivOrModI64 : public LBinaryMath<0> {
     MOZ_ASSERT(mir_->isDiv() || mir_->isMod());
     return static_cast<MBinaryArithInstruction*>(mir_);
   }
+
   bool canBeDivideByZero() const {
     if (mir_->isMod()) {
       return mir_->toMod()->canBeDivideByZero();
@@ -48,11 +87,18 @@ class LDivOrModI64 : public LBinaryMath<0> {
     }
     return mir_->toDiv()->canBeNegativeOverflow();
   }
+  wasm::TrapSiteDesc trapSiteDesc() const {
+    MOZ_ASSERT(mir_->isDiv() || mir_->isMod());
+    if (mir_->isMod()) {
+      return mir_->toMod()->trapSiteDesc();
+    }
+    return mir_->toDiv()->trapSiteDesc();
+  }
 };
 
 class LUDivOrModI64 : public LBinaryMath<0> {
  public:
-  LIR_HEADER(UDivOrModI64)
+  LIR_HEADER(UDivOrModI64);
 
   LUDivOrModI64(const LAllocation& lhs, const LAllocation& rhs)
       : LBinaryMath(classOpcode) {
@@ -60,26 +106,8 @@ class LUDivOrModI64 : public LBinaryMath<0> {
     setOperand(1, rhs);
   }
 
-  MBinaryArithInstruction* mir() const {
-    MOZ_ASSERT(mir_->isDiv() || mir_->isMod());
-    return static_cast<MBinaryArithInstruction*>(mir_);
-  }
-  bool canBeDivideByZero() const {
-    if (mir_->isMod()) {
-      return mir_->toMod()->canBeDivideByZero();
-    }
-    return mir_->toDiv()->canBeDivideByZero();
-  }
-};
-
-class LUDivOrMod : public LBinaryMath<0> {
- public:
-  LIR_HEADER(UDivOrMod)
-
-  LUDivOrMod(const LAllocation& lhs, const LAllocation& rhs)
-      : LBinaryMath(classOpcode) {
-    setOperand(0, lhs);
-    setOperand(1, rhs);
+  const char* extraName() const {
+    return mir()->isTruncated() ? "Truncated" : nullptr;
   }
 
   MBinaryArithInstruction* mir() const {
@@ -91,6 +119,13 @@ class LUDivOrMod : public LBinaryMath<0> {
       return mir_->toMod()->canBeDivideByZero();
     }
     return mir_->toDiv()->canBeDivideByZero();
+  }
+  wasm::TrapSiteDesc trapSiteDesc() const {
+    MOZ_ASSERT(mir_->isDiv() || mir_->isMod());
+    if (mir_->isMod()) {
+      return mir_->toMod()->trapSiteDesc();
+    }
+    return mir_->toDiv()->trapSiteDesc();
   }
 };
 

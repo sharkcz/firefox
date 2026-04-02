@@ -17,9 +17,9 @@ namespace jit {
 // ValueOperands R0, R1, and R2.
 // R0 == JSReturnReg, and R2 uses registers not preserved across calls. R1 value
 // should be preserved across calls.
-static constexpr ValueOperand R0(r4);
+static constexpr ValueOperand R0(r5);
 static constexpr ValueOperand R1(r15);
-static constexpr ValueOperand R2(r5);
+static constexpr ValueOperand R2(r4);
 
 // ICTailCallReg and ICStubReg.
 // On PPC64, LR is not a GPR, so ICTailCallReg is a GPR that shadows it.

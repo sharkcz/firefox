@@ -252,19 +252,21 @@ static constexpr uint32_t WasmCheckedTailEntryOffset = 32u;
 
 static constexpr Scale ScalePointer = TimesEight;
 
-class ABIArgGenerator {
-  uint32_t stackOffset_;
-  uint32_t usedGPRs_;
-  uint32_t usedFPRs_;
-  ABIArg current_;
-
+class ABIArgGenerator : public ABIArgGeneratorShared {
  public:
-  ABIArgGenerator();
+  explicit ABIArgGenerator(ABIKind kind)
+      : ABIArgGeneratorShared(kind),
+        intRegIndex_(0),
+        floatRegIndex_(0),
+        current_() {}
+
   ABIArg next(MIRType argType);
   ABIArg& current() { return current_; }
 
-  uint32_t stackBytesConsumedSoFar() const { return stackOffset_; }
-  void increaseStackOffset(uint32_t bytes) { stackOffset_ += bytes; }
+ protected:
+  unsigned intRegIndex_;
+  unsigned floatRegIndex_;
+  ABIArg current_;
 };
 
 static constexpr uint32_t NumIntArgRegs = 8;
@@ -603,7 +605,7 @@ class Instruction {
 
   void makeNop() { data = NopInst; }
   void makeOp_mtctr(Register r) {
-    data = PPC_mtspr | ((uint32_t)r.code()) << 21 | PPC_SPR(ctr) << 11;
+    data = PPC_mtspr | ((uint32_t)r.code()) << 21 | PPC_SPR(9) << 11;
   }
   void makeOp_bctr(uint32_t linkBit = 0) { data = PPC_bctr | linkBit; }
 
@@ -1543,7 +1545,13 @@ class Assembler : public AssemblerShared {
   static bool SupportsFastUnalignedFPAccesses() { return false; }
   static bool SupportsFloat64To16() { return false; }
   static bool SupportsFloat32To16() { return false; }
-  static bool HasRoundInstruction(RoundingMode mode) { return false; }
+  static bool HasRoundInstruction(RoundingMode mode) {
+    // PPC64 has friz (trunc), frip (ceil), frim (floor), which are all correct.
+    // frin (round-to-nearest) does NOT implement proper IEEE banker's rounding
+    // (ties to even), so NearestTiesToEven is not supported.
+    return mode == RoundingMode::TowardsZero || mode == RoundingMode::Up ||
+           mode == RoundingMode::Down;
+  }
 
  protected:
   InstImm invertBranch(InstImm branch, BOffImm16 skipOffset);
@@ -1610,57 +1618,6 @@ class Assembler : public AssemblerShared {
     return &scratch_register_list_;
   }
 };  // Assembler
-
-class ABIArgGenerator : public ABIArgGeneratorShared {
- public:
-  explicit ABIArgGenerator(ABIKind kind)
-      : ABIArgGeneratorShared(kind),
-        intRegIndex_(0),
-        floatRegIndex_(0),
-        current_() {}
-
-  ABIArg next(MIRType argType);
-  ABIArg& current() { return current_; }
-
- protected:
-  unsigned intRegIndex_;
-  unsigned floatRegIndex_;
-  ABIArg current_;
-};
-
-static const uint32_t NumIntArgRegs = 8;
-static const uint32_t NumFloatArgRegs = 13;
-
-static inline bool GetIntArgReg(uint32_t usedIntArgs, Register* out) {
-  if (usedIntArgs < NumIntArgRegs) {
-    *out = Register::FromCode((Register::Code)(Registers::r3 + usedIntArgs));
-    return true;
-  }
-  return false;
-}
-
-static inline bool GetFloatArgReg(uint32_t usedFloatArgs, FloatRegister* out) {
-  if (usedFloatArgs < NumFloatArgRegs) {
-    *out = FloatRegister::FromCode(FloatRegisters::f1 + usedFloatArgs);
-    return true;
-  }
-  return false;
-}
-
-static inline bool GetTempRegForIntArg(uint32_t usedIntArgs,
-                                       uint32_t usedFloatArgs, Register* out) {
-  MOZ_ASSERT(usedFloatArgs == 0);
-
-  if (GetIntArgReg(usedIntArgs, out)) {
-    return true;
-  }
-  usedIntArgs -= NumIntArgRegs;
-  if (usedIntArgs >= NumCallTempNonArgRegs) {
-    return false;
-  }
-  *out = CallTempNonArgRegs[usedIntArgs];
-  return true;
-}
 
 inline bool IsUnaligned(const wasm::MemoryAccessDesc& access) {
   if (!access.align()) {

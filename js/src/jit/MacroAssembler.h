@@ -2252,7 +2252,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // from all the other registers, on all supported targets.
   inline void wasmAddSubI128HI64(Register lhsLo, Register lhsHi, Register rhsLo,
                                  Register rhsHi, Register output, bool isAdd)
-      DEFINED_ON(x64, arm64, riscv64, loong64, mips64);
+      DEFINED_ON(x64, arm64, riscv64, loong64, mips64, ppc64);
 
   // Produces the top 64 bits of the 128-bit value `RAX *widen rhs`.  The result
   // will be in RAX.  RDX is trashed.  `rhs` may not be RAX or RDX.  Callers
@@ -4227,7 +4227,8 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // convention, which requires predictable high bits.  In practice, this means
   // that the 32-bit value will be zero-extended or sign-extended to 64 bits as
   // appropriate for the platform.
-  void widenInt32(Register r) DEFINED_ON(arm64, x64, mips64, loong64, riscv64);
+  void widenInt32(Register r)
+      DEFINED_ON(arm64, x64, mips64, loong64, riscv64, ppc64);
 
   // As enterFakeExitFrame(), but using register conventions appropriate for
   // wasm stubs.
@@ -5935,7 +5936,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
   inline void addStackPtrTo(T t);
 
   void subFromStackPtr(Imm32 imm32)
-      DEFINED_ON(mips64, loong64, riscv64, wasm32, arm, x86, x64);
+      DEFINED_ON(mips64, loong64, riscv64, ppc64, wasm32, arm, x86, x64);
   void subFromStackPtr(Register reg);
 
   template <typename T>
