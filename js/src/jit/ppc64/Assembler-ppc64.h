@@ -846,39 +846,795 @@ class PPCBufferWithExecutableCopy : public PPCBuffer {
 
 class Assembler : public AssemblerShared {
  public:
-  Assembler() { MOZ_CRASH("PPC64 Assembler stub"); }
+  // Trap tags encoded in the low bits of a trap word.
+  // FreeBSD and others may use r1 in their trap word, so bit 0 is avoided.
+  enum TrapTag {
+    BTag = 2,
+    BCTag = 4,
+    CallTag = 6,
+    DebugTag0 = 10,
+    DebugTag1 = 12,
+    DebugTag2 = 14
+  };
 
-  static Condition InvertCondition(Condition cond) {
-    MOZ_CRASH("PPC64 Assembler stub");
+  enum BranchBits {
+    BranchOnClear = 0x04,
+    BranchOnSet = 0x0c,
+    BranchOptionMask = 0x0f,
+    BranchOptionInvert = 0x08
+  };
+
+  // PPC condition encoding. The top nybble is the offset to the CR field
+  // (the x in BIF*4+x), and the bottom is the BO field.
+  // Synthetic flags sit in the MSB and are masked off before use.
+  enum Condition {
+    ConditionUnsigned = 0x100,
+    ConditionUnsignedHandled = 0x2ff,
+    ConditionZero = 0x400,
+    ConditionOnlyXER = 0x200,
+    ConditionXERCA = 0x23c,
+    ConditionXERNCA = 0x234,
+    ConditionXEROV = 0x21c,
+
+    Equal = 0x2c,
+    NotEqual = 0x24,
+    GreaterThan = 0x1c,
+    GreaterThanOrEqual = 0x04,
+    LessThan = 0x0c,
+    LessThanOrEqual = 0x14,
+
+    Above = GreaterThan | ConditionUnsigned,
+    AboveOrEqual = GreaterThanOrEqual | ConditionUnsigned,
+    Below = LessThan | ConditionUnsigned,
+    BelowOrEqual = LessThanOrEqual | ConditionUnsigned,
+
+    Signed = LessThan | ConditionZero,
+    NotSigned = GreaterThanOrEqual | ConditionZero,
+    Zero = Equal | ConditionZero,
+    NonZero = NotEqual | ConditionZero,
+
+    Overflow = ConditionXEROV,
+    CarrySet = ConditionXERCA,
+    CarryClear = ConditionXERNCA,
+
+    Always = 0x1f,
+    SOBit = 0x3c,
+    NSOBit = 0x34
+  };
+
+  enum DoubleCondition {
+    DoubleConditionUnordered = 0x100,
+    DoubleOrdered = 0x34,
+    DoubleEqual = 0x2c,
+    DoubleNotEqual = 0x24,
+    DoubleGreaterThan = 0x1c,
+    DoubleGreaterThanOrEqual = 0x04,
+    DoubleLessThan = 0x0c,
+    DoubleLessThanOrEqual = 0x14,
+    DoubleUnordered = 0x3c,
+    DoubleEqualOrUnordered = DoubleEqual | DoubleConditionUnordered,
+    DoubleNotEqualOrUnordered = DoubleNotEqual | DoubleConditionUnordered,
+    DoubleGreaterThanOrUnordered = DoubleGreaterThan | DoubleConditionUnordered,
+    DoubleGreaterThanOrEqualOrUnordered =
+        DoubleGreaterThanOrEqual | DoubleConditionUnordered,
+    DoubleLessThanOrUnordered = DoubleLessThan | DoubleConditionUnordered,
+    DoubleLessThanOrEqualOrUnordered =
+        DoubleLessThanOrEqual | DoubleConditionUnordered,
+  };
+
+  enum JumpOrCall { BranchIsJump, BranchIsCall };
+
+  enum LinkBit {
+    DontLinkB = 0,
+    LinkB = 1,
+  };
+
+  enum LikelyBit {
+    NotLikelyB = 0,
+    LikelyB = 1,
+  };
+
+  enum BranchAddressType {
+    RelativeBranch = 0,
+    AbsoluteBranch = 2,
+  };
+
+  enum FloatFormat { SingleFloat, DoubleFloat };
+  enum FloatTestKind { TestForTrue, TestForFalse };
+
+  BufferOffset nextOffset() { return m_buffer.nextOffset(); }
+
+ protected:
+  Instruction* editSrc(BufferOffset bo) { return m_buffer.getInst(bo); }
+
+  struct RelativePatch {
+    BufferOffset offset;
+    void* target;
+    RelocationKind kind;
+
+    RelativePatch(BufferOffset offset, void* target, RelocationKind kind)
+        : offset(offset), target(target), kind(kind) {}
+  };
+
+  js::Vector<RelativePatch, 8, SystemAllocPolicy> jumps_;
+
+  CompactBufferWriter jumpRelocations_;
+  CompactBufferWriter dataRelocations_;
+
+  PPCBufferWithExecutableCopy m_buffer;
+
+#ifdef JS_JITSPEW
+  Sprinter* printer;
+#endif
+
+ public:
+  // Which absolute bit number does a CR + Condition pair refer to?
+  static uint8_t crBit(CRegisterID cr, Condition cond) {
+    return (cr << 2) + ((cond & 0xf0) >> 4);
   }
-  static DoubleCondition InvertCondition(DoubleCondition cond) {
-    MOZ_CRASH("PPC64 Assembler stub");
+  static uint8_t crBit(CRegisterID cr, DoubleCondition cond) {
+    return (cr << 2) + ((cond & 0xf0) >> 4);
   }
 
-  void executableCopy(uint8_t* buffer) { MOZ_CRASH("PPC64 Assembler stub"); }
-
-  static uint32_t PatchWrite_NearCallSize() {
-    MOZ_CRASH("PPC64 Assembler stub");
+  Assembler()
+      : m_buffer(),
+#ifdef JS_JITSPEW
+        printer(nullptr),
+#endif
+        isFinished(false),
+        scratch_register_list_((1 << Registers::r0) | (1 << Registers::r12)) {
   }
 
+  void setUnlimitedBuffer() { m_buffer.setUnlimited(); }
+
+  static Condition InvertCondition(Condition cond);
+  static DoubleCondition InvertCondition(DoubleCondition cond);
+
+  void writeRelocation(BufferOffset src) {
+    jumpRelocations_.writeUnsigned(src.getOffset());
+  }
+
+  void writeDataRelocation(ImmGCPtr ptr) {
+    if (ptr.value) {
+      if (gc::IsInsideNursery(ptr.value)) {
+        embedsNurseryPointers_ = true;
+      }
+      dataRelocations_.writeUnsigned(nextOffset().getOffset());
+    }
+  }
+
+  void assertNoGCThings() const {
+#ifdef DEBUG
+    MOZ_ASSERT(dataRelocations_.length() == 0);
+    for (auto& j : jumps_) {
+      MOZ_ASSERT(j.kind == RelocationKind::HARDCODED);
+    }
+#endif
+  }
+
+  bool oom() const;
+
+  void setPrinter(Sprinter* sp) {
+#ifdef JS_JITSPEW
+    printer = sp;
+#endif
+  }
+
+#ifdef JS_JITSPEW
+  inline void spew(const char* fmt, ...) MOZ_FORMAT_PRINTF(2, 3) {
+    if (MOZ_UNLIKELY(printer || JitSpewEnabled(JitSpew_Codegen))) {
+      va_list va;
+      va_start(va, fmt);
+      spewVA(fmt, va);
+      va_end(va);
+    }
+  }
+  MOZ_COLD void spewVA(const char* fmt, va_list va) MOZ_FORMAT_PRINTF(2, 0) {
+    char buf[200];
+    int i = VsprintfLiteral(buf, fmt, va);
+    if (i > -1) {
+      if (printer) {
+        printer->printf("%s\n", buf);
+      }
+      js::jit::JitSpew(js::jit::JitSpew_Codegen, "%s", buf);
+    }
+  }
+#else
+  MOZ_ALWAYS_INLINE void spew(const char* fmt, ...) MOZ_FORMAT_PRINTF(2, 3) {}
+#endif
+
+  Register getStackPointer() const { return StackPointer; }
+
+ protected:
+  bool isFinished;
+
+ public:
+  static uintptr_t GetPointer(uint8_t*);
+  void finish();
+  bool appendRawCode(const uint8_t* code, size_t numBytes);
+  bool reserve(size_t size);
+  bool swapBuffer(wasm::Bytes& bytes);
+  void executableCopy(void* buffer);
+  void copyJumpRelocationTable(uint8_t* dest);
+  void copyDataRelocationTable(uint8_t* dest);
+
+  size_t size() const;
+  size_t jumpRelocationTableBytes() const;
+  size_t dataRelocationTableBytes() const;
+  size_t bytesNeeded() const;
+
+  BufferOffset writeInst(uint32_t x, uint32_t* dest = nullptr);
+  static void WriteInstStatic(uint32_t x, uint32_t* dest);
+
+ public:
+  BufferOffset haltingAlign(int alignment);
+  BufferOffset nopAlign(int alignment);
+  BufferOffset as_nop();
+
+  // --- Instruction emission (declarations only, implemented in later commits)
+
+  // Branch instructions.
+  uint16_t computeConditionCode(Condition op, CRegisterID cr = cr0);
+  uint16_t computeConditionCode(DoubleCondition cond, CRegisterID cr = cr0);
+  BufferOffset as_b(JOffImm26 off, BranchAddressType bat = RelativeBranch,
+                    LinkBit lb = DontLinkB);
+  BufferOffset as_b(int32_t off, BranchAddressType bat = RelativeBranch,
+                    LinkBit lb = DontLinkB);
+  BufferOffset as_blr(LinkBit lb = DontLinkB);
+  BufferOffset as_bctr(LinkBit lb = DontLinkB);
+  BufferOffset as_bc(BOffImm16 off, Condition cond, CRegisterID cr = cr0,
+                     LikelyBit lkb = NotLikelyB, LinkBit lb = DontLinkB);
+  BufferOffset as_bc(int16_t off, Condition cond, CRegisterID cr = cr0,
+                     LikelyBit lkb = NotLikelyB, LinkBit lb = DontLinkB);
+  BufferOffset as_bc(BOffImm16 off, DoubleCondition cond, CRegisterID cr = cr0,
+                     LikelyBit lkb = NotLikelyB, LinkBit lb = DontLinkB);
+  BufferOffset as_bc(int16_t off, DoubleCondition cond, CRegisterID cr = cr0,
+                     LikelyBit lkb = NotLikelyB, LinkBit lb = DontLinkB);
+  BufferOffset as_bcctr(Condition cond, CRegisterID cr = cr0,
+                        LikelyBit lkb = NotLikelyB, LinkBit lb = DontLinkB);
+  BufferOffset as_bcctr(DoubleCondition cond, CRegisterID cr = cr0,
+                        LikelyBit lkb = NotLikelyB, LinkBit lb = DontLinkB);
+  BufferOffset as_bc(int16_t off, uint16_t op, LikelyBit lkb = NotLikelyB,
+                     LinkBit lb = DontLinkB);
+  BufferOffset as_bcctr(uint16_t op, LikelyBit lkb = NotLikelyB,
+                        LinkBit lb = DontLinkB);
+
+  // SPR operations.
+  BufferOffset as_mtspr(SPRegisterID spr, Register ra);
+  BufferOffset as_mfspr(Register rd, SPRegisterID spr);
+
+  // CR operations.
+  BufferOffset as_crand(uint8_t t, uint8_t a, uint8_t b);
+  BufferOffset as_crandc(uint8_t t, uint8_t a, uint8_t b);
+  BufferOffset as_cror(uint8_t t, uint8_t a, uint8_t b);
+  BufferOffset as_crorc(uint8_t t, uint8_t a, uint8_t b);
+  BufferOffset as_crxor(uint8_t t, uint8_t a, uint8_t b);
+  BufferOffset as_mtcrf(uint32_t mask, Register rs);
+  BufferOffset as_mfcr(Register rd);
+  BufferOffset as_mfocrf(Register rd, CRegisterID crfs);
+  BufferOffset as_mcrxrx(CRegisterID crt);
+
+  // Compare instructions.
+  BufferOffset as_cmpd(CRegisterID cr, Register ra, Register rb);
+  BufferOffset as_cmpdi(CRegisterID cr, Register ra, int16_t im);
+  BufferOffset as_cmpld(CRegisterID cr, Register ra, Register rb);
+  BufferOffset as_cmpldi(CRegisterID cr, Register ra, int16_t im);
+  BufferOffset as_cmpw(CRegisterID cr, Register ra, Register rb);
+  BufferOffset as_cmpwi(CRegisterID cr, Register ra, int16_t im);
+  BufferOffset as_cmplw(CRegisterID cr, Register ra, Register rb);
+  BufferOffset as_cmplwi(CRegisterID cr, Register ra, int16_t im);
+  BufferOffset as_cmpd(Register ra, Register rb);
+  BufferOffset as_cmpdi(Register ra, int16_t im);
+  BufferOffset as_cmpld(Register ra, Register rb);
+  BufferOffset as_cmpldi(Register ra, int16_t im);
+  BufferOffset as_cmpw(Register ra, Register rb);
+  BufferOffset as_cmpwi(Register ra, int16_t im);
+  BufferOffset as_cmplw(Register ra, Register rb);
+  BufferOffset as_cmplwi(Register ra, int16_t im);
+
+  // ALU (three-register).
+  BufferOffset as_add(Register rd, Register ra, Register rb);
+  BufferOffset as_add_rc(Register rd, Register ra, Register rb);
+  BufferOffset as_addc(Register rd, Register ra, Register rb);
+  BufferOffset as_addc_rc(Register rd, Register ra, Register rb);
+  BufferOffset as_adde(Register rd, Register ra, Register rb);
+  BufferOffset as_adde_rc(Register rd, Register ra, Register rb);
+  BufferOffset as_addo(Register rd, Register ra, Register rb);
+  BufferOffset as_addo_rc(Register rd, Register ra, Register rb);
+  BufferOffset as_subf(Register rd, Register ra, Register rb);
+  BufferOffset as_subf_rc(Register rd, Register ra, Register rb);
+  BufferOffset as_subfc(Register rd, Register ra, Register rb);
+  BufferOffset as_subfc_rc(Register rd, Register ra, Register rb);
+  BufferOffset as_subfe(Register rd, Register ra, Register rb);
+  BufferOffset as_subfe_rc(Register rd, Register ra, Register rb);
+  BufferOffset as_subfo(Register rd, Register ra, Register rb);
+  BufferOffset as_subfo_rc(Register rd, Register ra, Register rb);
+  BufferOffset as_neg(Register rd, Register rs);
+  BufferOffset as_nego(Register rd, Register rs);
+
+  BufferOffset as_mulld(Register rd, Register ra, Register rb);
+  BufferOffset as_mulld_rc(Register rd, Register ra, Register rb);
+  BufferOffset as_mulhd(Register rd, Register ra, Register rb);
+  BufferOffset as_mulhd_rc(Register rd, Register ra, Register rb);
+  BufferOffset as_mulhdu(Register rd, Register ra, Register rb);
+  BufferOffset as_mulhdu_rc(Register rd, Register ra, Register rb);
+  BufferOffset as_mulldo(Register rd, Register ra, Register rb);
+  BufferOffset as_mulldo_rc(Register rd, Register ra, Register rb);
+  BufferOffset as_mullw(Register rd, Register ra, Register rb);
+  BufferOffset as_mullw_rc(Register rd, Register ra, Register rb);
+  BufferOffset as_mulhw(Register rd, Register ra, Register rb);
+  BufferOffset as_mulhw_rc(Register rd, Register ra, Register rb);
+  BufferOffset as_mulhwu(Register rd, Register ra, Register rb);
+  BufferOffset as_mulhwu_rc(Register rd, Register ra, Register rb);
+  BufferOffset as_mullwo(Register rd, Register ra, Register rb);
+  BufferOffset as_mullwo_rc(Register rd, Register ra, Register rb);
+
+  BufferOffset as_divd(Register rd, Register ra, Register rb);
+  BufferOffset as_divd_rc(Register rd, Register ra, Register rb);
+  BufferOffset as_divdo(Register rd, Register ra, Register rb);
+  BufferOffset as_divdo_rc(Register rd, Register ra, Register rb);
+  BufferOffset as_divdu(Register rd, Register ra, Register rb);
+  BufferOffset as_divdu_rc(Register rd, Register ra, Register rb);
+  BufferOffset as_divduo(Register rd, Register ra, Register rb);
+  BufferOffset as_divduo_rc(Register rd, Register ra, Register rb);
+  BufferOffset as_divw(Register rd, Register ra, Register rb);
+  BufferOffset as_divw_rc(Register rd, Register ra, Register rb);
+  BufferOffset as_divwo(Register rd, Register ra, Register rb);
+  BufferOffset as_divwo_rc(Register rd, Register ra, Register rb);
+  BufferOffset as_divwu(Register rd, Register ra, Register rb);
+  BufferOffset as_divwu_rc(Register rd, Register ra, Register rb);
+  BufferOffset as_divwuo(Register rd, Register ra, Register rb);
+  BufferOffset as_divwuo_rc(Register rd, Register ra, Register rb);
+
+  BufferOffset as_eqv(Register rd, Register ra, Register rb);
+  BufferOffset as_eqv_rc(Register rd, Register ra, Register rb);
+
+  // ALU immediate.
+  BufferOffset as_addi(Register rd, Register ra, int16_t im,
+                       bool actually_li = false);
+  BufferOffset as_addis(Register rd, Register ra, int16_t im,
+                        bool actually_lis = false);
+  BufferOffset as_addic(Register rd, Register ra, int16_t im);
+  BufferOffset as_addic_rc(Register rd, Register ra, int16_t im);
+  BufferOffset as_mulli(Register rd, Register ra, int16_t im);
+  BufferOffset as_mulli_rc(Register rd, Register ra, int16_t im);
+  BufferOffset as_subfic(Register rd, Register ra, int16_t im);
+  BufferOffset as_subfic_rc(Register rd, Register ra, int16_t im);
+
+  // ALU unary/extended.
+  BufferOffset as_addme(Register rd, Register ra);
+  BufferOffset as_addme_rc(Register rd, Register ra);
+  BufferOffset as_addze(Register rd, Register ra);
+  BufferOffset as_addze_rc(Register rd, Register ra);
+  BufferOffset as_subfze(Register rd, Register ra);
+  BufferOffset as_subfze_rc(Register rd, Register ra);
+  BufferOffset as_cntlzw(Register rd, Register ra);
+  BufferOffset as_cntlzw_rc(Register rd, Register ra);
+  BufferOffset as_cntlzd(Register rd, Register ra);
+  BufferOffset as_cntlzd_rc(Register rd, Register ra);
+  BufferOffset as_cnttzd(Register rd, Register ra);
+  BufferOffset as_cnttzd_rc(Register rd, Register ra);
+  BufferOffset as_cnttzw(Register rd, Register ra);
+  BufferOffset as_cnttzw_rc(Register rd, Register ra);
+  BufferOffset as_popcntd(Register ra, Register rs);
+  BufferOffset as_popcntw(Register ra, Register rs);
+
+  // Bit operations (logical, three-register).
+  BufferOffset as_and_(Register rd, Register rs, Register rb);
+  BufferOffset as_and__rc(Register rd, Register rs, Register rb);
+  BufferOffset as_andc(Register rd, Register rs, Register rb);
+  BufferOffset as_andc_rc(Register rd, Register rs, Register rb);
+  BufferOffset as_nand(Register rd, Register rs, Register rb);
+  BufferOffset as_nand_rc(Register rd, Register rs, Register rb);
+  BufferOffset as_nor(Register rd, Register rs, Register rb);
+  BufferOffset as_nor_rc(Register rd, Register rs, Register rb);
+  BufferOffset as_or_(Register rd, Register rs, Register rb);
+  BufferOffset as_or__rc(Register rd, Register rs, Register rb);
+  BufferOffset as_xor_(Register rd, Register rs, Register rb);
+  BufferOffset as_xor__rc(Register rd, Register rs, Register rb);
+  BufferOffset as_slw(Register rd, Register rs, Register rb);
+  BufferOffset as_slw_rc(Register rd, Register rs, Register rb);
+  BufferOffset as_srw(Register rd, Register rs, Register rb);
+  BufferOffset as_srw_rc(Register rd, Register rs, Register rb);
+  BufferOffset as_sraw(Register rd, Register rs, Register rb);
+  BufferOffset as_sraw_rc(Register rd, Register rs, Register rb);
+  BufferOffset as_sld(Register rd, Register rs, Register rb);
+  BufferOffset as_sld_rc(Register rd, Register rs, Register rb);
+  BufferOffset as_srd(Register rd, Register rs, Register rb);
+  BufferOffset as_srd_rc(Register rd, Register rs, Register rb);
+  BufferOffset as_srad(Register rd, Register rs, Register rb);
+  BufferOffset as_srad_rc(Register rd, Register rs, Register rb);
+
+  // Bit operations (logical, immediate).
+  BufferOffset as_ori(Register rd, Register ra, uint16_t im);
+  BufferOffset as_oris(Register rd, Register ra, uint16_t im);
+  BufferOffset as_xori(Register rd, Register ra, uint16_t im);
+  BufferOffset as_xoris(Register rd, Register ra, uint16_t im);
+  BufferOffset as_andi_rc(Register rd, Register ra, uint16_t im);
+  BufferOffset as_andis_rc(Register rd, Register ra, uint16_t im);
+
+  // Sign extension.
+  BufferOffset as_extsb(Register rd, Register rs);
+  BufferOffset as_extsb_rc(Register rd, Register rs);
+  BufferOffset as_extsh(Register rd, Register rs);
+  BufferOffset as_extsh_rc(Register rd, Register rs);
+  BufferOffset as_extsw(Register rd, Register rs);
+  BufferOffset as_extsw_rc(Register rd, Register rs);
+
+  // Shift/rotate with immediates.
+  BufferOffset as_srawi(Register id, Register rs, uint8_t n);
+  BufferOffset as_sradi(Register rd, Register rs, int n);
+  BufferOffset as_rldcl(Register ra, Register rs, Register rb, uint8_t mb);
+  BufferOffset as_rldcl_rc(Register ra, Register rs, Register rb, uint8_t mb);
+  BufferOffset as_rldicl(Register ra, Register rs, uint8_t sh, uint8_t mb);
+  BufferOffset as_rldicl_rc(Register ra, Register rs, uint8_t sh, uint8_t mb);
+  BufferOffset as_rldicr(Register ra, Register rs, uint8_t sh, uint8_t mb);
+  BufferOffset as_rldicr_rc(Register ra, Register rs, uint8_t sh, uint8_t mb);
+  BufferOffset as_rlwinm(Register rd, Register rs, uint8_t sh, uint8_t mb,
+                         uint8_t me);
+  BufferOffset as_rlwinm_rc(Register rd, Register rs, uint8_t sh, uint8_t mb,
+                            uint8_t me);
+  BufferOffset as_rlwimi(Register rd, Register rs, uint8_t sh, uint8_t mb,
+                         uint8_t me);
+  BufferOffset as_rldimi(Register rd, Register rs, uint8_t sh, uint8_t mb);
+  BufferOffset as_rlwnm(Register rd, Register rs, Register rb, uint8_t mb,
+                        uint8_t me);
+
+  // Integer loads (D-form).
+  BufferOffset as_lbz(Register rd, Register rb, int16_t off);
+  BufferOffset as_lha(Register rd, Register rb, int16_t off);
+  BufferOffset as_lhz(Register rd, Register rb, int16_t off);
+  BufferOffset as_lwa(Register rd, Register rb, int16_t off);
+  BufferOffset as_lwz(Register rd, Register rb, int16_t off);
+  BufferOffset as_ld(Register rd, Register rb, int16_t off);
+
+  // Integer stores (D-form).
+  BufferOffset as_stb(Register rd, Register rb, int16_t off);
+  BufferOffset as_sth(Register rd, Register rb, int16_t off);
+  BufferOffset as_stw(Register rd, Register rb, int16_t off);
+  BufferOffset as_stwu(Register rd, Register rb, int16_t off);
+  BufferOffset as_std(Register rd, Register rb, int16_t off);
+  BufferOffset as_stdu(Register rd, Register rb, int16_t off);
+
+  // Integer loads/stores (X-form, indexed).
+  BufferOffset as_lbzx(Register rd, Register ra, Register rb);
+  BufferOffset as_lhax(Register rd, Register ra, Register rb);
+  BufferOffset as_lhzx(Register rd, Register ra, Register rb);
+  BufferOffset as_lhbrx(Register rd, Register ra, Register rb);
+  BufferOffset as_lwzx(Register rd, Register ra, Register rb);
+  BufferOffset as_lwbrx(Register rd, Register ra, Register rb);
+  BufferOffset as_lwarx(Register rd, Register ra, Register rb);
+  BufferOffset as_ldx(Register rd, Register ra, Register rb);
+  BufferOffset as_ldarx(Register rd, Register ra, Register rb);
+  BufferOffset as_stbx(Register rd, Register ra, Register rb);
+  BufferOffset as_stwx(Register rd, Register ra, Register rb);
+  BufferOffset as_stwux(Register rd, Register ra, Register rb);
+  BufferOffset as_stwbrx(Register rd, Register ra, Register rb);
+  BufferOffset as_sthx(Register rd, Register ra, Register rb);
+  BufferOffset as_sthbrx(Register rd, Register ra, Register rb);
+  BufferOffset as_stdx(Register rd, Register ra, Register rb);
+  BufferOffset as_stdcx(Register rd, Register ra, Register rb);
+  BufferOffset as_stdux(Register rd, Register ra, Register rb);
+  BufferOffset as_stwcx(Register rd, Register ra, Register rb);
+
+  // Integer select.
+  BufferOffset as_isel(Register rt, Register ra, Register rb, uint16_t rc,
+                       CRegisterID cr = cr0);
+  BufferOffset as_isel0(Register rt, Register ra, Register rb, uint16_t rc,
+                        CRegisterID cr = cr0);
+
+  // FP compare.
+  BufferOffset as_fcmpo(CRegisterID cr, FloatRegister ra, FloatRegister rb);
+  BufferOffset as_fcmpo(FloatRegister ra, FloatRegister rb);
+  BufferOffset as_fcmpu(CRegisterID cr, FloatRegister ra, FloatRegister rb);
+  BufferOffset as_fcmpu(FloatRegister ra, FloatRegister rb);
+
+  // FP arithmetic (two-source).
+  BufferOffset as_fadd(FloatRegister rd, FloatRegister ra, FloatRegister rc);
+  BufferOffset as_fadd_rc(FloatRegister rd, FloatRegister ra, FloatRegister rc);
+  BufferOffset as_fadds(FloatRegister rd, FloatRegister ra, FloatRegister rc);
+  BufferOffset as_fadds_rc(FloatRegister rd, FloatRegister ra,
+                           FloatRegister rc);
+  BufferOffset as_fsub(FloatRegister rd, FloatRegister ra, FloatRegister rc);
+  BufferOffset as_fsub_rc(FloatRegister rd, FloatRegister ra, FloatRegister rc);
+  BufferOffset as_fsubs(FloatRegister rd, FloatRegister ra, FloatRegister rc);
+  BufferOffset as_fsubs_rc(FloatRegister rd, FloatRegister ra,
+                           FloatRegister rc);
+  BufferOffset as_fdiv(FloatRegister rd, FloatRegister ra, FloatRegister rc);
+  BufferOffset as_fdiv_rc(FloatRegister rd, FloatRegister ra, FloatRegister rc);
+  BufferOffset as_fdivs(FloatRegister rd, FloatRegister ra, FloatRegister rc);
+  BufferOffset as_fdivs_rc(FloatRegister rd, FloatRegister ra,
+                           FloatRegister rc);
+  BufferOffset as_fmul(FloatRegister rd, FloatRegister ra, FloatRegister rc);
+  BufferOffset as_fmul_rc(FloatRegister rd, FloatRegister ra, FloatRegister rc);
+  BufferOffset as_fmuls(FloatRegister rd, FloatRegister ra, FloatRegister rc);
+  BufferOffset as_fmuls_rc(FloatRegister rd, FloatRegister ra,
+                           FloatRegister rc);
+  BufferOffset as_fcpsgn(FloatRegister rd, FloatRegister ra, FloatRegister rc);
+  BufferOffset as_fcpsgn_rc(FloatRegister rd, FloatRegister ra,
+                            FloatRegister rc);
+  BufferOffset as_fmrgew(FloatRegister rd, FloatRegister ra, FloatRegister rc);
+  BufferOffset as_fmrgew_rc(FloatRegister rd, FloatRegister ra,
+                            FloatRegister rc);
+
+  // FP unary.
+  BufferOffset as_fabs(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fabs_rc(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fneg(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fneg_rc(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fmr(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fmr_rc(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fsqrt(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fsqrt_rc(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fsqrts(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fsqrts_rc(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_frsqrte(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_frsqrte_rc(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_frsp(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_frsp_rc(FloatRegister rd, FloatRegister rs);
+
+  // FP conversions.
+  BufferOffset as_fcfid(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fcfid_rc(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fcfids(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fcfids_rc(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fcfidu(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fcfidu_rc(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fcfidus(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fcfidus_rc(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fctid(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fctid_rc(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fctidz(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fctidz_rc(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fctidu(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fctidu_rc(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fctiduz(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fctiduz_rc(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fctiw(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fctiw_rc(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fctiwz(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fctiwz_rc(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fctiwu(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fctiwu_rc(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fctiwuz(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_fctiwuz_rc(FloatRegister rd, FloatRegister rs);
+
+  // FP rounding.
+  BufferOffset as_frim(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_frim_rc(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_frin(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_frin_rc(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_frip(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_frip_rc(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_friz(FloatRegister rd, FloatRegister rs);
+  BufferOffset as_friz_rc(FloatRegister rd, FloatRegister rs);
+
+  // FP fused multiply-add.
+  BufferOffset as_fmadd(FloatRegister rd, FloatRegister ra, FloatRegister rc,
+                        FloatRegister rb);
+  BufferOffset as_fmadd_rc(FloatRegister rd, FloatRegister ra, FloatRegister rc,
+                           FloatRegister rb);
+  BufferOffset as_fnmsub(FloatRegister rd, FloatRegister ra, FloatRegister rc,
+                         FloatRegister rb);
+  BufferOffset as_fnmsub_rc(FloatRegister rd, FloatRegister ra,
+                            FloatRegister rc, FloatRegister rb);
+  BufferOffset as_fsel(FloatRegister rd, FloatRegister ra, FloatRegister rc,
+                       FloatRegister rb);
+  BufferOffset as_fsel_rc(FloatRegister rd, FloatRegister ra, FloatRegister rc,
+                          FloatRegister rb);
+
+  // FP loads (D-form).
+  BufferOffset as_lfd(FloatRegister rd, Register rb, int16_t off);
+  BufferOffset as_lfs(FloatRegister rd, Register rb, int16_t off);
+
+  // FP stores (D-form).
+  BufferOffset as_stfd(FloatRegister rd, Register rb, int16_t off);
+  BufferOffset as_stfs(FloatRegister rd, Register rb, int16_t off);
+  BufferOffset as_stfdu(FloatRegister rd, Register rb, int16_t off);
+  BufferOffset as_stfsu(FloatRegister rd, Register rb, int16_t off);
+
+  // FP loads/stores (X-form, indexed).
+  BufferOffset as_lfdx(FloatRegister rd, Register ra, Register rb);
+  BufferOffset as_lfsx(FloatRegister rd, Register ra, Register rb);
+  BufferOffset as_lfiwax(FloatRegister rd, Register ra, Register rb);
+  BufferOffset as_stfiwx(FloatRegister rd, Register ra, Register rb);
+  BufferOffset as_stfdx(FloatRegister rd, Register ra, Register rb);
+  BufferOffset as_stfsx(FloatRegister rd, Register ra, Register rb);
+
+  // FPSCR operations.
+  BufferOffset as_mtfsb0(uint8_t bt);
+  BufferOffset as_mtfsb1(uint8_t bt);
+  BufferOffset as_mtfsfi(uint8_t fi, uint8_t imm);
+  BufferOffset as_mcrf(CRegisterID bt, CRegisterID bs);
+  BufferOffset as_mcrfs(CRegisterID bf, uint8_t bfa);
+
+  // VSX (FPR-only subset).
+  BufferOffset as_mfvsrd(Register ra, FloatRegister xs);
+  BufferOffset as_mtvsrd(FloatRegister xs, Register ra);
+  BufferOffset as_mtvsrwz(FloatRegister xs, Register ra);
+  BufferOffset as_mtvsrws(FloatRegister xs, Register ra);
+  BufferOffset as_xxbrd(FloatRegister xt, FloatRegister xb);
+  BufferOffset as_xscvdpsp(FloatRegister xt, FloatRegister xb);
+  BufferOffset as_xscvspdp(FloatRegister xt, FloatRegister xb);
+  BufferOffset as_xscvdpspn(FloatRegister xt, FloatRegister xb);
+  BufferOffset as_xscvspdpn(FloatRegister xt, FloatRegister xb);
+
+  // Barrier and sync instructions.
+  BufferOffset as_eieio();
+  BufferOffset as_lwsync();
+  BufferOffset as_sync();
+
+  // Traps.
+  BufferOffset as_tw(uint8_t to, Register ra, Register rb);
+  BufferOffset as_twi(uint8_t to, Register ra, int16_t si);
+  BufferOffset as_stop();
+
+  // Convenience pseudo-instructions.
+  BufferOffset xs_trap();
+  BufferOffset xs_trap_tagged(TrapTag tag);
+  BufferOffset xs_mr(Register rd, Register ra);
+  BufferOffset xs_bcl_always(int16_t off, LikelyBit lkb = NotLikelyB);
+  BufferOffset xs_mtctr(Register ra);
+  BufferOffset xs_mtlr(Register ra);
+  BufferOffset xs_mflr(Register rd);
+  BufferOffset xs_mtcr(Register rs);
+  BufferOffset xs_mfxer(Register ra);
+  BufferOffset xs_mtxer(Register ra);
+  BufferOffset xs_li(Register rd, int16_t im);
+  BufferOffset xs_lis(Register rd, int16_t im);
+  BufferOffset x_subi(Register rd, Register ra, int16_t im);
+  BufferOffset x_not(Register rd, Register ra);
+  BufferOffset x_slwi(Register rd, Register rs, int n);
+  BufferOffset x_sldi(Register rd, Register rs, int n);
+  BufferOffset x_srwi(Register rd, Register rs, int n);
+  BufferOffset x_srdi(Register rd, Register rs, int n);
+  BufferOffset x_insertbits0_15(Register rd, Register rs);
+  BufferOffset x_bit_value(Register rd, Register rs, unsigned bit);
+  BufferOffset x_sr_mulli(Register rd, Register ra, int16_t im);
+
+  // --- Label operations.
+  void bind(Label* label) { bind(label, nextOffset()); }
+  void bind(Label* label, BufferOffset boff);
+  void bind(InstImm* inst, uintptr_t branch, uintptr_t target);
+  void bind(CodeLabel* label) { label->target()->bind(currentOffset()); }
+  uint32_t currentOffset() { return nextOffset().getOffset(); }
+  void retarget(Label* label, Label* target);
+  void call(Label* label);
+  void call(void* target);
+
+  void as_break(uint32_t code);
+
+  // --- Static capability queries.
+  static bool SupportsFloatingPoint() { return true; }
+  static bool SupportsUnalignedAccesses() { return true; }
+  static bool SupportsFastUnalignedFPAccesses() { return false; }
+  static bool SupportsFloat64To16() { return false; }
+  static bool SupportsFloat32To16() { return false; }
+  static bool HasRoundInstruction(RoundingMode mode) { return false; }
+
+ protected:
+  InstImm invertBranch(InstImm branch, BOffImm16 skipOffset);
+  void addPendingJump(BufferOffset src, ImmPtr target, RelocationKind kind) {
+    enoughMemory_ &= jumps_.append(RelativePatch(src, target.value, kind));
+    if (kind == RelocationKind::JITCODE) {
+      writeRelocation(src);
+    }
+  }
+  void addLongJump(BufferOffset src, BufferOffset dst) {
+    CodeLabel cl;
+    cl.patchAt()->bind(src.getOffset());
+    cl.target()->bind(dst.getOffset());
+    cl.setLinkMode(CodeLabel::JumpImmediate);
+    addCodeLabel(std::move(cl));
+  }
+
+ public:
+  void flushBuffer() {}
+  void comment(const char* msg) { spew("; %s", msg); }
+  static uint32_t NopSize() { return 4; }
+
+  // --- Static patching API.
+  static uint64_t ExtractLoad64Value(Instruction* inst0);
+  static void UpdateLoad64Value(Instruction* inst0, uint64_t value);
+  static void WriteLoad64Instructions(Instruction* inst0, Register reg,
+                                      uint64_t value);
+
+  static void PatchWrite_Imm32(CodeLocationLabel label, Imm32 imm);
+  static uint8_t* NextInstruction(uint8_t* instruction,
+                                  uint32_t* count = nullptr);
+  static void ToggleToJmp(CodeLocationLabel inst_);
+  static void ToggleToCmp(CodeLocationLabel inst_);
+
+  void verifyHeapAccessDisassembly(uint32_t begin, uint32_t end,
+                                   const Disassembler::HeapAccess& ha) {}
+
+  // --- Public patching API (required by shared code).
+  static void Bind(uint8_t* rawCode, const CodeLabel& label);
+  void processCodeLabels(uint8_t* rawCode);
+
+  static void TraceJumpRelocations(JSTracer* trc, JitCode* code,
+                                   CompactBufferReader& reader);
+  static void TraceDataRelocations(JSTracer* trc, JitCode* code,
+                                   CompactBufferReader& reader);
+
+  void executableCopy(uint8_t* buffer);
+
+  static uint32_t PatchWrite_NearCallSize();
   static void PatchWrite_NearCall(CodeLocationLabel start,
-                                  CodeLocationLabel toCall) {
-    MOZ_CRASH("PPC64 Assembler stub");
-  }
+                                  CodeLocationLabel toCall);
   static void PatchDataWithValueCheck(CodeLocationLabel label, ImmPtr newValue,
-                                      ImmPtr expectedValue) {
-    MOZ_CRASH("PPC64 Assembler stub");
-  }
+                                      ImmPtr expectedValue);
   static void PatchDataWithValueCheck(CodeLocationLabel label,
                                       PatchedImmPtr newValue,
-                                      PatchedImmPtr expectedValue) {
-    MOZ_CRASH("PPC64 Assembler stub");
-  }
+                                      PatchedImmPtr expectedValue);
+  static void ToggleCall(CodeLocationLabel inst_, bool enabled);
 
-  static void ToggleCall(CodeLocationLabel inst_, bool enabled) {
-    MOZ_CRASH("PPC64 Assembler stub");
+ private:
+  GeneralRegisterSet scratch_register_list_;
+
+ public:
+  GeneralRegisterSet* GetScratchRegisterList() {
+    return &scratch_register_list_;
   }
 };  // Assembler
+
+class ABIArgGenerator : public ABIArgGeneratorShared {
+ public:
+  explicit ABIArgGenerator(ABIKind kind)
+      : ABIArgGeneratorShared(kind),
+        intRegIndex_(0),
+        floatRegIndex_(0),
+        current_() {}
+
+  ABIArg next(MIRType argType);
+  ABIArg& current() { return current_; }
+
+ protected:
+  unsigned intRegIndex_;
+  unsigned floatRegIndex_;
+  ABIArg current_;
+};
+
+static const uint32_t NumIntArgRegs = 8;
+static const uint32_t NumFloatArgRegs = 13;
+
+static inline bool GetIntArgReg(uint32_t usedIntArgs, Register* out) {
+  if (usedIntArgs < NumIntArgRegs) {
+    *out = Register::FromCode((Register::Code)(Registers::r3 + usedIntArgs));
+    return true;
+  }
+  return false;
+}
+
+static inline bool GetFloatArgReg(uint32_t usedFloatArgs, FloatRegister* out) {
+  if (usedFloatArgs < NumFloatArgRegs) {
+    *out = FloatRegister::FromCode(FloatRegisters::f1 + usedFloatArgs);
+    return true;
+  }
+  return false;
+}
+
+static inline bool GetTempRegForIntArg(uint32_t usedIntArgs,
+                                       uint32_t usedFloatArgs, Register* out) {
+  MOZ_ASSERT(usedFloatArgs == 0);
+
+  if (GetIntArgReg(usedIntArgs, out)) {
+    return true;
+  }
+  usedIntArgs -= NumIntArgRegs;
+  if (usedIntArgs >= NumCallTempNonArgRegs) {
+    return false;
+  }
+  *out = CallTempNonArgRegs[usedIntArgs];
+  return true;
+}
+
+inline bool IsUnaligned(const wasm::MemoryAccessDesc& access) {
+  if (!access.align()) {
+    return false;
+  }
+  return access.align() < access.byteSize();
+}
 
 }  // namespace jit
 }  // namespace js
