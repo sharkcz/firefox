@@ -264,6 +264,7 @@ def jit_default(target, enable_portable_baseline_interp):
         "aarch64",
         "mips64",
         "loongarch64",
+        "ppc64",
         "riscv64",
     ):
         return True
@@ -337,6 +338,8 @@ def jit_codegen(jit_enabled, simulator, target):
         return namespace(x64=True)
     elif target.cpu == "loongarch64":
         return namespace(loong64=True)
+    elif target.cpu == "ppc64":
+        return namespace(ppc64=True)
     elif target.cpu == "riscv64":
         return namespace(riscv64=True)
 
@@ -348,6 +351,7 @@ set_config("JS_CODEGEN_ARM", jit_codegen.arm)
 set_config("JS_CODEGEN_ARM64", jit_codegen.arm64)
 set_config("JS_CODEGEN_MIPS64", jit_codegen.mips64)
 set_config("JS_CODEGEN_LOONG64", jit_codegen.loong64)
+set_config("JS_CODEGEN_PPC64", jit_codegen.ppc64)
 set_config("JS_CODEGEN_RISCV64", jit_codegen.riscv64)
 set_config("JS_CODEGEN_X86", jit_codegen.x86)
 set_config("JS_CODEGEN_X64", jit_codegen.x64)
@@ -358,6 +362,7 @@ set_define("JS_CODEGEN_ARM", jit_codegen.arm)
 set_define("JS_CODEGEN_ARM64", jit_codegen.arm64)
 set_define("JS_CODEGEN_MIPS64", jit_codegen.mips64)
 set_define("JS_CODEGEN_LOONG64", jit_codegen.loong64)
+set_define("JS_CODEGEN_PPC64", jit_codegen.ppc64)
 set_define("JS_CODEGEN_RISCV64", jit_codegen.riscv64)
 set_define("JS_CODEGEN_X86", jit_codegen.x86)
 set_define("JS_CODEGEN_X64", jit_codegen.x64)
