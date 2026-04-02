@@ -144,6 +144,25 @@ uint8_t InstImm::traptag() {
   return r & 0xfe;
 }
 
+BOffImm16::BOffImm16(InstImm inst) : data(inst.extractImm16Value() & 0xFFFC) {
+  // Sign-extend the 16-bit field.
+  if (data & 0x8000) {
+    data |= ~0xFFFF;
+  }
+}
+
+Instruction* BOffImm16::getDest(Instruction* src) const {
+  return (Instruction*)((uint8_t*)src + data);
+}
+
+Instruction* JOffImm26::getDest(Instruction* src) const {
+  return (Instruction*)((uint8_t*)src + data);
+}
+
+Imm16::Imm16() : value(0) {}
+
+Imm8::Imm8() : value(0) {}
+
 // Buffer management.
 bool Assembler::oom() const {
   return AssemblerShared::oom() || m_buffer.oom() || jumpRelocations_.oom() ||
