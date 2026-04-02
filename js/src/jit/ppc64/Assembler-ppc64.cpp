@@ -570,3 +570,780 @@ static uint32_t DForm(uint32_t op, FloatRegister frt, Register ra,
   return (op | (frt.encoding() << 21) | (ra.code() << 16) |
           ((uint16_t)imm & 0xffff));
 }
+
+// --- Macro-defined instruction emitters ---
+
+// X-form: rd in bits 21-25, ra in 16-20, rb in 11-15.
+#define DEF_XFORM(op)                                                      \
+  BufferOffset Assembler::as_##op(Register rd, Register ra, Register rb) { \
+    spew(#op "\t%3s,%3s,%3s", rd.name(), ra.name(), rb.name());            \
+    return writeInst(InstReg(PPC_##op, rd, ra, rb).encode());              \
+  }
+
+#define DEF_XFORM_RC(op)                                            \
+  BufferOffset Assembler::as_##op##_rc(Register rd, Register ra,    \
+                                       Register rb) {               \
+    spew(#op ".\t%3s,%3s,%3s", rd.name(), ra.name(), rb.name());    \
+    return writeInst(InstReg(PPC_##op, rd, ra, rb).encode() | 0x1); \
+  }
+
+// X-form with swapped RS/RA encoding: rs in bits 21-25, ra in 16-20.
+#define DEF_XFORMS(op)                                                     \
+  BufferOffset Assembler::as_##op(Register rd, Register ra, Register rb) { \
+    spew(#op "\t%3s,%3s,%3s", rd.name(), ra.name(), rb.name());            \
+    return writeInst(InstReg(PPC_##op, ra, rd, rb).encode());              \
+  }
+
+#define DEF_XFORMS_RC(op)                                           \
+  BufferOffset Assembler::as_##op##_rc(Register rd, Register ra,    \
+                                       Register rb) {               \
+    spew(#op ".\t%3s,%3s,%3s", rd.name(), ra.name(), rb.name());    \
+    return writeInst(InstReg(PPC_##op, ra, rd, rb).encode() | 0x1); \
+  }
+
+// X-form shift immediate with swapped encoding.
+#define DEF_XFORMS_I(op)                                                       \
+  BufferOffset Assembler::as_##op(Register rd, Register ra, uint8_t sh) {      \
+    spew(#op "\t%3s,%3s,%d", rd.name(), ra.name(), sh);                        \
+    return writeInst(PPC_##op | ra.code() << 21 | rd.code() << 16 | sh << 11); \
+  }
+
+// 2-reg X-form: rd in bits 21-25, ra in 16-20, rb=r0.
+#define DEF_XFORM2(op)                                        \
+  BufferOffset Assembler::as_##op(Register rd, Register ra) { \
+    spew(#op "\t%3s,%3s", rd.name(), ra.name());              \
+    return writeInst(InstReg(PPC_##op, rd, ra, r0).encode()); \
+  }
+
+#define DEF_XFORM2_RC(op)                                           \
+  BufferOffset Assembler::as_##op##_rc(Register rd, Register ra) {  \
+    spew(#op ".\t%3s,%3s", rd.name(), ra.name());                   \
+    return writeInst(InstReg(PPC_##op, rd, ra, r0).encode() | 0x1); \
+  }
+
+// 2-reg X-form swapped: ra in bits 21-25, rd in 16-20.
+#define DEF_XFORM2S(op)                                       \
+  BufferOffset Assembler::as_##op(Register rd, Register ra) { \
+    spew(#op "\t%3s,%3s", rd.name(), ra.name());              \
+    return writeInst(InstReg(PPC_##op, ra, rd, r0).encode()); \
+  }
+
+#define DEF_XFORM2S_RC(op)                                          \
+  BufferOffset Assembler::as_##op##_rc(Register rd, Register ra) {  \
+    spew(#op ".\t%3s,%3s", rd.name(), ra.name());                   \
+    return writeInst(InstReg(PPC_##op, ra, rd, r0).encode() | 0x1); \
+  }
+
+// D-form load/store: rd=RT, rb=RA (base register), off=displacement.
+// r0 cannot be used as base register for D-form loads/stores.
+#define DEF_DFORM(op)                                                      \
+  BufferOffset Assembler::as_##op(Register rd, Register rb, int16_t off) { \
+    spew(#op "\t%3s,%d(%3s)", rd.name(), off, rb.name());                  \
+    MOZ_ASSERT(rb != r0);                                                  \
+    return writeInst(InstImm(PPC_##op, rd, rb, off).encode());             \
+  }
+
+// D-form with swapped RS/RA encoding for logical immediates.
+#define DEF_DFORMS(op)                                                     \
+  BufferOffset Assembler::as_##op(Register rd, Register ra, uint16_t im) { \
+    spew(#op "\t%3s,%3s,%d", rd.name(), ra.name(), im);                    \
+    return writeInst(InstImm(PPC_##op, ra, rd, im).encode());              \
+  }
+
+// M-form: rotate with 3 registers + mb + me.
+#define DEF_MFORM(op)                                                         \
+  BufferOffset Assembler::as_##op(Register rd, Register rs, Register rb,      \
+                                  uint8_t mb, uint8_t me) {                   \
+    spew(#op "\t%3s,%3s,%3s,%d,%d", rd.name(), rs.name(), rb.name(), mb, me); \
+    return writeInst(PPC_##op | rs.code() << 21 | rd.code() << 16 |           \
+                     rb.code() << 11 | mb << 6 | me << 1);                    \
+  }
+
+// M-form with immediate shift.
+#define DEF_MFORM_I(op)                                                        \
+  BufferOffset Assembler::as_##op(Register rd, Register rs, uint8_t sh,        \
+                                  uint8_t mb, uint8_t me) {                    \
+    spew(#op "\t%3s,%3s,%d,%d,%d", rd.name(), rs.name(), sh, mb, me);          \
+    MOZ_ASSERT(sh < 32);                                                       \
+    MOZ_ASSERT(mb < 32);                                                       \
+    return writeInst(PPC_##op | rs.code() << 21 | rd.code() << 16 | sh << 11 | \
+                     mb << 6 | me << 1);                                       \
+  }
+
+#define DEF_MFORM_I_RC(op)                                                     \
+  BufferOffset Assembler::as_##op##_rc(Register rd, Register rs, uint8_t sh,   \
+                                       uint8_t mb, uint8_t me) {               \
+    spew(#op ".\t%3s,%3s,%d,%d,%d", rd.name(), rs.name(), sh, mb, me);         \
+    MOZ_ASSERT(sh < 32);                                                       \
+    MOZ_ASSERT(mb < 32);                                                       \
+    return writeInst(PPC_##op | rs.code() << 21 | rd.code() << 16 | sh << 11 | \
+                     mb << 6 | me << 1 | 1);                                   \
+  }
+
+// MDS-form: rotate with register + mb (64-bit).
+#define DEF_MDSFORM(op)                                                  \
+  BufferOffset Assembler::as_##op(Register ra, Register rs, Register rb, \
+                                  uint8_t mb) {                          \
+    spew(#op "\t%3s,%3s,%3s,%d", ra.name(), rs.name(), rb.name(), mb);   \
+    return writeInst(PPC_##op | rs.code() << 21 | ra.code() << 16 |      \
+                     rb.code() << 11 | mb << 6);                         \
+  }
+
+#define DEF_MDSFORM_RC(op)                                                    \
+  BufferOffset Assembler::as_##op##_rc(Register ra, Register rs, Register rb, \
+                                       uint8_t mb) {                          \
+    spew(#op ".\t%3s,%3s,%3s,%d", ra.name(), rs.name(), rb.name(), mb);       \
+    return writeInst(PPC_##op | rs.code() << 21 | ra.code() << 16 |           \
+                     rb.code() << 11 | mb << 6 | 1);                          \
+  }
+
+// MD-form: rotate/shift with immediate sh + mb (64-bit).
+// sh and mb are 6-bit fields split across the instruction word.
+#define DEF_MDFORM(op)                                                        \
+  BufferOffset Assembler::as_##op(Register ra, Register rs, uint8_t sh,       \
+                                  uint8_t mb) {                               \
+    spew(#op "\t%3s,%3s,%d,%d", ra.name(), rs.name(), sh, mb);                \
+    MOZ_ASSERT(sh < 64);                                                      \
+    MOZ_ASSERT(mb < 64);                                                      \
+    return writeInst(PPC_##op | rs.code() << 21 | ra.code() << 16 |           \
+                     ((sh & 0x1f) << 11) | ((mb & 0x1f) << 6) | (mb & 0x20) | \
+                     ((sh & 0x20) >> 4));                                     \
+  }
+
+#define DEF_MDFORM_RC(op)                                                     \
+  BufferOffset Assembler::as_##op##_rc(Register ra, Register rs, uint8_t sh,  \
+                                       uint8_t mb) {                          \
+    spew(#op ".\t%3s,%3s,%d,%d", ra.name(), rs.name(), sh, mb);               \
+    MOZ_ASSERT(sh < 64);                                                      \
+    MOZ_ASSERT(mb < 64);                                                      \
+    return writeInst(PPC_##op | rs.code() << 21 | ra.code() << 16 |           \
+                     ((sh & 0x1f) << 11) | ((mb & 0x1f) << 6) | (mb & 0x20) | \
+                     ((sh & 0x20) >> 4) | 0x01);                              \
+  }
+
+// FP 2-reg X-form: frt in bits 21-25, fra=f0, frb in 11-15.
+#define DEF_XFORM2_F(op)                                                \
+  BufferOffset Assembler::as_##op(FloatRegister rd, FloatRegister ra) { \
+    spew(#op "\t%3s,%3s", rd.name(), ra.name());                        \
+    return writeInst(XForm(PPC_##op, rd, f0, ra, false));               \
+  }
+
+#define DEF_XFORM2_F_RC(op)                                                  \
+  BufferOffset Assembler::as_##op##_rc(FloatRegister rd, FloatRegister ra) { \
+    spew(#op ".\t%3s,%3s", rd.name(), ra.name());                            \
+    return writeInst(XForm(PPC_##op, rd, f0, ra, true));                     \
+  }
+
+// FP A-form with frc (fmul-type): frt, fra, frc; frb=f0.
+#define DEF_AFORM_C(op)                                               \
+  BufferOffset Assembler::as_##op(FloatRegister rd, FloatRegister ra, \
+                                  FloatRegister rc) {                 \
+    spew(#op "\t%3s,%3s,%3s", rd.name(), ra.name(), rc.name());       \
+    return writeInst(AForm(PPC_##op, rd, ra, f0, rc, false));         \
+  }
+
+#define DEF_AFORM_C_RC(op)                                                 \
+  BufferOffset Assembler::as_##op##_rc(FloatRegister rd, FloatRegister ra, \
+                                       FloatRegister rc) {                 \
+    spew(#op ".\t%3s,%3s,%3s", rd.name(), ra.name(), rc.name());           \
+    return writeInst(AForm(PPC_##op, rd, ra, f0, rc, true));               \
+  }
+
+// FP A-form with frb (fadd-type): frt, fra, frb; frc=f0.
+#define DEF_AFORM_B(op)                                               \
+  BufferOffset Assembler::as_##op(FloatRegister rd, FloatRegister ra, \
+                                  FloatRegister rb) {                 \
+    spew(#op "\t%3s,%3s,%3s", rd.name(), ra.name(), rb.name());       \
+    return writeInst(AForm(PPC_##op, rd, ra, rb, f0, false));         \
+  }
+
+#define DEF_AFORM_B_RC(op)                                                 \
+  BufferOffset Assembler::as_##op##_rc(FloatRegister rd, FloatRegister ra, \
+                                       FloatRegister rb) {                 \
+    spew(#op ".\t%3s,%3s,%3s", rd.name(), ra.name(), rb.name());           \
+    return writeInst(AForm(PPC_##op, rd, ra, rb, f0, true));               \
+  }
+
+// Full FP A-form: frt, fra, frc, frb (fmadd-type).
+#define DEF_AFORM(op)                                                          \
+  BufferOffset Assembler::as_##op(FloatRegister rd, FloatRegister ra,          \
+                                  FloatRegister rc, FloatRegister rb) {        \
+    spew(#op "\t%3s,%3s,%3s,%3s", rd.name(), ra.name(), rc.name(), rb.name()); \
+    return writeInst(AForm(PPC_##op, rd, ra, rb, rc, false));                  \
+  }
+
+#define DEF_AFORM_RC(op)                                                     \
+  BufferOffset Assembler::as_##op##_rc(FloatRegister rd, FloatRegister ra,   \
+                                       FloatRegister rc, FloatRegister rb) { \
+    spew(#op ".\t%3s,%3s,%3s,%3s", rd.name(), ra.name(), rc.name(),          \
+         rb.name());                                                         \
+    return writeInst(AForm(PPC_##op, rd, ra, rb, rc, true));                 \
+  }
+
+// FP D-form load/store.
+#define DEF_DFORM_F(op)                                          \
+  BufferOffset Assembler::as_##op(FloatRegister rd, Register rb, \
+                                  int16_t off) {                 \
+    spew(#op "\t%3s,%d(%3s)", rd.name(), off, rb.name());        \
+    MOZ_ASSERT(rb != r0);                                        \
+    return writeInst(DForm(PPC_##op, rd, rb, off));              \
+  }
+
+// FP X-form indexed load/store.
+#define DEF_FMEMx(op)                                            \
+  BufferOffset Assembler::as_##op(FloatRegister rd, Register ra, \
+                                  Register rb) {                 \
+    spew(#op "\t%3s,%3s,%3s", rd.name(), ra.name(), rb.name());  \
+    return writeInst(XForm(PPC_##op, rd, ra, rb, false));        \
+  }
+
+// --- Rotate/shift instructions ---
+
+DEF_MFORM(rlwnm)
+DEF_MFORM_I(rlwinm)
+DEF_MFORM_I_RC(rlwinm)
+DEF_MFORM_I(rlwimi)
+DEF_XFORMS_I(srawi)
+
+DEF_MDSFORM(rldcl)
+DEF_MDSFORM_RC(rldcl)
+DEF_MDFORM(rldicl)
+DEF_MDFORM_RC(rldicl)
+DEF_MDFORM(rldicr)
+DEF_MDFORM_RC(rldicr)
+DEF_MDFORM(rldimi)
+
+BufferOffset Assembler::as_sradi(Register rd, Register rs, int sh) {
+  spew("sradi\t%3s,%3s,%d", rd.name(), rs.name(), sh);
+  return writeInst(PPC_sradi | rd.code() << 16 | rs.code() << 21 |
+                   (sh & 0x1f) << 11 | (sh & 0x20) >> 4);
+}
+
+// --- ALU three-register ---
+
+#define DEF_ALU2(op) DEF_XFORM(op) DEF_XFORM_RC(op)
+
+DEF_ALU2(add)
+DEF_ALU2(addc)
+DEF_ALU2(adde)
+DEF_ALU2(addo)
+DEF_ALU2(subf)
+DEF_ALU2(subfc)
+DEF_ALU2(subfe)
+DEF_ALU2(subfo)
+DEF_ALU2(divd)
+DEF_ALU2(divdo)
+DEF_ALU2(divdu)
+DEF_ALU2(divduo)
+DEF_ALU2(divw)
+DEF_ALU2(divwo)
+DEF_ALU2(divwu)
+DEF_ALU2(divwuo)
+DEF_ALU2(mulld)
+DEF_ALU2(mulhd)
+DEF_ALU2(mulhdu)
+DEF_ALU2(mulldo)
+DEF_ALU2(mullw)
+DEF_ALU2(mulhw)
+DEF_ALU2(mulhwu)
+DEF_ALU2(mullwo)
+DEF_ALU2(eqv)
+#undef DEF_ALU2
+
+// --- ALU immediate ---
+
+#define DEF_ALUI(op)                                                           \
+  BufferOffset Assembler::as_##op(Register rd, Register ra, int16_t im) {      \
+    spew(#op "\t%3s,%3s,%d", rd.name(), ra.name(), im);                        \
+    return writeInst(InstImm(PPC_##op, rd, ra, im).encode());                  \
+  }                                                                            \
+  BufferOffset Assembler::as_##op##_rc(Register rd, Register ra, int16_t im) { \
+    spew(#op ".\t%3s,%3s,%d", rd.name(), ra.name(), im);                       \
+    return writeInst(InstImm(PPC_##op, rd, ra, im).encode() | 0x1);            \
+  }
+
+BufferOffset Assembler::as_addi(Register rd, Register ra, int16_t im,
+                                bool actually_li) {
+#ifdef DEBUG
+  if (actually_li) {
+    spew("li\t%3s,%d", rd.name(), im);
+  } else {
+    MOZ_ASSERT(ra != r0);
+    spew("addi\t%3s,%3s,%d", rd.name(), ra.name(), im);
+  }
+#endif
+  return writeInst(InstImm(PPC_addi, rd, ra, im).encode());
+}
+
+BufferOffset Assembler::as_addis(Register rd, Register ra, int16_t im,
+                                 bool actually_lis) {
+#ifdef DEBUG
+  if (actually_lis) {
+    spew("lis\t%3s,%d", rd.name(), im);
+  } else {
+    MOZ_ASSERT(ra != r0);
+    spew("addis\t%3s,%3s,%d", rd.name(), ra.name(), im);
+  }
+#endif
+  return writeInst(InstImm(PPC_addis, rd, ra, im).encode());
+}
+
+DEF_ALUI(addic)
+DEF_ALUI(mulli)
+DEF_ALUI(subfic)
+#undef DEF_ALUI
+
+// --- ALU unary/extended ---
+
+#define DEF_ALUE(op) DEF_XFORM2(op) DEF_XFORM2_RC(op)
+DEF_ALUE(addme)
+DEF_ALUE(addze)
+DEF_ALUE(subfze)
+#undef DEF_ALUE
+
+#define DEF_ALUE_S(op) DEF_XFORM2S(op) DEF_XFORM2S_RC(op)
+DEF_ALUE_S(cntlzw)
+DEF_ALUE_S(cntlzd)
+DEF_ALUE_S(cnttzd)
+DEF_ALUE_S(cnttzw)
+#undef DEF_ALUE_S
+
+DEF_XFORM2S(popcntd)
+DEF_XFORM2S(popcntw)
+
+// --- Bitwise logical (three-register) ---
+
+#define DEF_BITALU2(op) DEF_XFORMS(op) DEF_XFORMS_RC(op)
+DEF_BITALU2(andc)
+DEF_BITALU2(nand)
+DEF_BITALU2(nor)
+DEF_BITALU2(slw)
+DEF_BITALU2(srw)
+DEF_BITALU2(sraw)
+DEF_BITALU2(sld)
+DEF_BITALU2(srd)
+DEF_BITALU2(srad)
+#undef DEF_BITALU2
+
+// and_, or_, xor_ are manually defined (trailing underscore to avoid C++
+// keyword conflicts). xs_mr delegates to as_or_ so we must not assert
+// rd==rs==rb in as_or_ (which would be a valid mr).
+BufferOffset Assembler::as_or_(Register rd, Register rs, Register rb) {
+  spew("or\t%3s,%3s,%3s", rd.name(), rs.name(), rb.name());
+  return writeInst(InstReg(PPC_or_, rs, rd, rb).encode());
+}
+
+BufferOffset Assembler::as_or__rc(Register rd, Register rs, Register rb) {
+  spew("or.\t%3s,%3s,%3s", rd.name(), rs.name(), rb.name());
+  return writeInst(InstReg(PPC_or_, rs, rd, rb).encode() | 0x1);
+}
+
+BufferOffset Assembler::as_xor_(Register rd, Register rs, Register rb) {
+  spew("xor\t%3s,%3s,%3s", rd.name(), rs.name(), rb.name());
+  return writeInst(InstReg(PPC_xor_, rs, rd, rb).encode());
+}
+
+BufferOffset Assembler::as_xor__rc(Register rd, Register rs, Register rb) {
+  spew("xor.\t%3s,%3s,%3s", rd.name(), rs.name(), rb.name());
+  return writeInst(InstReg(PPC_xor_, rs, rd, rb).encode() | 0x1);
+}
+
+BufferOffset Assembler::as_and_(Register rd, Register rs, Register rb) {
+  spew("and\t%3s,%3s,%3s", rd.name(), rs.name(), rb.name());
+  return writeInst(InstReg(PPC_and_, rs, rd, rb).encode());
+}
+
+BufferOffset Assembler::as_and__rc(Register rd, Register rs, Register rb) {
+  spew("and.\t%3s,%3s,%3s", rd.name(), rs.name(), rb.name());
+  return writeInst(InstReg(PPC_and_, rs, rd, rb).encode() | 0x1);
+}
+
+// --- Bitwise logical (immediate) ---
+
+DEF_DFORMS(ori)
+DEF_DFORMS(oris)
+DEF_DFORMS(xori)
+DEF_DFORMS(xoris)
+
+BufferOffset Assembler::as_andi_rc(Register rd, Register ra, uint16_t im) {
+  spew("andi.\t%3s,%3s,%d", rd.name(), ra.name(), im);
+  return writeInst(InstImm(PPC_andi, ra, rd, im).encode());
+}
+
+BufferOffset Assembler::as_andis_rc(Register rd, Register ra, uint16_t im) {
+  spew("andis.\t%3s,%3s,%d", rd.name(), ra.name(), im);
+  return writeInst(InstImm(PPC_andis, ra, rd, im).encode());
+}
+
+// --- Sign extension ---
+
+#define DEF_ALUEXT(op) DEF_XFORM2S(op) DEF_XFORM2S_RC(op)
+DEF_ALUEXT(extsb)
+DEF_ALUEXT(extsh)
+DEF_ALUEXT(extsw)
+#undef DEF_ALUEXT
+
+// --- Integer loads (D-form) ---
+
+DEF_DFORM(lbz)
+DEF_DFORM(lha)
+DEF_DFORM(lhz)
+
+BufferOffset Assembler::as_lwa(Register rd, Register rb, int16_t off) {
+  spew("lwa\t%3s,%d(%3s)", rd.name(), off, rb.name());
+  MOZ_ASSERT(rb != r0);
+  MOZ_ASSERT(!(off & 0x03));
+  return writeInst(InstImm(PPC_lwa, rd, rb, off).encode());
+}
+
+DEF_DFORM(lwz)
+
+BufferOffset Assembler::as_ld(Register rd, Register rb, int16_t off) {
+  spew("ld\t%3s,%d(%3s)", rd.name(), off, rb.name());
+  MOZ_ASSERT(rb != r0);
+  MOZ_ASSERT(!(off & 0x03));
+  return writeInst(InstImm(PPC_ld, rd, rb, off).encode());
+}
+
+// --- Integer stores (D-form) ---
+
+DEF_DFORM(stb)
+DEF_DFORM(sth)
+DEF_DFORM(stw)
+DEF_DFORM(stwu)
+
+BufferOffset Assembler::as_std(Register rd, Register rb, int16_t off) {
+  spew("std\t%3s,%d(%3s)", rd.name(), off, rb.name());
+  MOZ_ASSERT(rb != r0);
+  MOZ_ASSERT(!(off & 0x03));
+  return writeInst(InstImm(PPC_std, rd, rb, off).encode());
+}
+
+DEF_DFORM(stdu)
+
+#undef DEF_DFORM
+#undef DEF_DFORMS
+
+// --- Integer loads/stores (X-form, indexed) ---
+
+#define DEF_MEMx(op) DEF_XFORM(op)
+DEF_MEMx(lbzx) DEF_MEMx(lhax) DEF_MEMx(lhzx) DEF_MEMx(lhbrx) DEF_MEMx(lwzx)
+    DEF_MEMx(lwbrx) DEF_MEMx(lwarx) DEF_MEMx(ldx) DEF_MEMx(ldarx) DEF_MEMx(stbx)
+        DEF_MEMx(stwx) DEF_MEMx(stwux) DEF_MEMx(stwbrx) DEF_MEMx(sthx)
+            DEF_MEMx(sthbrx) DEF_MEMx(stdx) DEF_MEMx(stdcx) DEF_MEMx(stdux)
+                DEF_MEMx(stwcx)
+#undef DEF_MEMx
+
+    // --- Integer select ---
+
+    BufferOffset Assembler::as_isel(Register rt, Register ra, Register rb,
+                                    uint16_t bc, CRegisterID cr) {
+  MOZ_ASSERT(ra != r0);
+  return as_isel0(rt, ra, rb, bc, cr);
+}
+
+BufferOffset Assembler::as_isel0(Register rt, Register ra, Register rb,
+                                 uint16_t bc, CRegisterID cr) {
+  spew("isel\t%3s,%3s,%3s,cr%d:0x%02x", rt.name(), ra.name(), rb.name(), cr,
+       bc);
+  MOZ_ASSERT((bc < 0x40) && ((bc & 0x0f) == 0x0c));
+  uint16_t nbc = (bc >> 4) + (cr << 2);
+  return writeInst(PPC_isel | rt.code() << 21 | ra.code() << 16 |
+                   rb.code() << 11 | nbc << 6);
+}
+
+// --- FP compare ---
+
+BufferOffset Assembler::as_fcmpo(CRegisterID cr, FloatRegister ra,
+                                 FloatRegister rb) {
+  spew("fcmpo\tcr%d,%3s,%3s", cr, ra.name(), rb.name());
+  return writeInst(PPC_fcmpo | cr << 23 | ra.encoding() << 16 |
+                   rb.encoding() << 11);
+}
+
+BufferOffset Assembler::as_fcmpo(FloatRegister ra, FloatRegister rb) {
+  return as_fcmpo(cr0, ra, rb);
+}
+
+BufferOffset Assembler::as_fcmpu(CRegisterID cr, FloatRegister ra,
+                                 FloatRegister rb) {
+  spew("fcmpu\tcr%d,%3s,%3s", cr, ra.name(), rb.name());
+  return writeInst(PPC_fcmpu | cr << 23 | ra.encoding() << 16 |
+                   rb.encoding() << 11);
+}
+
+BufferOffset Assembler::as_fcmpu(FloatRegister ra, FloatRegister rb) {
+  return as_fcmpu(cr0, ra, rb);
+}
+
+// --- FP arithmetic ---
+
+#define DEF_FPUAC(op) DEF_AFORM_C(op) DEF_AFORM_C_RC(op)
+DEF_FPUAC(fmul)
+DEF_FPUAC(fmuls)
+#undef DEF_FPUAC
+
+#define DEF_FPUAB(op) DEF_AFORM_B(op) DEF_AFORM_B_RC(op)
+DEF_FPUAB(fadd)
+DEF_FPUAB(fdiv)
+DEF_FPUAB(fsub)
+DEF_FPUAB(fadds)
+DEF_FPUAB(fdivs)
+DEF_FPUAB(fsubs)
+DEF_FPUAB(fcpsgn)
+DEF_FPUAB(fmrgew)
+#undef DEF_FPUAB
+
+// --- FP unary/conversion/rounding ---
+
+#define DEF_FPUDS(op) DEF_XFORM2_F(op) DEF_XFORM2_F_RC(op)
+DEF_FPUDS(fabs)
+DEF_FPUDS(fneg)
+DEF_FPUDS(fmr)
+DEF_FPUDS(fcfid)
+DEF_FPUDS(fcfids)
+DEF_FPUDS(fcfidu)
+DEF_FPUDS(fcfidus)
+DEF_FPUDS(fctid)
+DEF_FPUDS(fctidz)
+DEF_FPUDS(fctidu)
+DEF_FPUDS(fctiduz)
+DEF_FPUDS(fctiw)
+DEF_FPUDS(fctiwz)
+DEF_FPUDS(fctiwu)
+DEF_FPUDS(fctiwuz)
+DEF_FPUDS(frim)
+DEF_FPUDS(frin)
+DEF_FPUDS(frip)
+DEF_FPUDS(friz)
+DEF_FPUDS(frsp)
+DEF_FPUDS(frsqrte)
+DEF_FPUDS(fsqrt)
+DEF_FPUDS(fsqrts)
+#undef DEF_FPUDS
+
+// --- FP fused multiply-add ---
+
+#define DEF_FPUACB(op) DEF_AFORM(op) DEF_AFORM_RC(op)
+DEF_FPUACB(fmadd)
+DEF_FPUACB(fnmsub)
+DEF_FPUACB(fsel)
+#undef DEF_FPUACB
+
+// --- FP loads/stores (D-form) ---
+
+DEF_DFORM_F(lfd)
+DEF_DFORM_F(lfs)
+DEF_DFORM_F(stfd)
+DEF_DFORM_F(stfs)
+DEF_DFORM_F(stfdu)
+DEF_DFORM_F(stfsu)
+
+// --- FP loads/stores (X-form, indexed) ---
+
+DEF_FMEMx(lfdx) DEF_FMEMx(lfsx) DEF_FMEMx(lfiwax) DEF_FMEMx(stfiwx)
+    DEF_FMEMx(stfdx) DEF_FMEMx(stfsx)
+// Clean up macros.
+#undef DEF_XFORM
+#undef DEF_XFORM_RC
+#undef DEF_XFORMS
+#undef DEF_XFORMS_RC
+#undef DEF_XFORMS_I
+#undef DEF_XFORM2
+#undef DEF_XFORM2_RC
+#undef DEF_XFORM2S
+#undef DEF_XFORM2S_RC
+#undef DEF_XFORM2_F
+#undef DEF_XFORM2_F_RC
+#undef DEF_MFORM
+#undef DEF_MFORM_I
+#undef DEF_MFORM_I_RC
+#undef DEF_MDSFORM
+#undef DEF_MDSFORM_RC
+#undef DEF_MDFORM
+#undef DEF_MDFORM_RC
+#undef DEF_DFORM_F
+#undef DEF_FMEMx
+#undef DEF_AFORM_C
+#undef DEF_AFORM_C_RC
+#undef DEF_AFORM_B
+#undef DEF_AFORM_B_RC
+#undef DEF_AFORM
+#undef DEF_AFORM_RC
+
+    // --- FPSCR operations ---
+
+    BufferOffset Assembler::as_mtfsb0(uint8_t bt) {
+  spew("mtfsb0\t%d", bt);
+  return writeInst(PPC_mtfsb0 | (uint32_t)bt << 21);
+}
+
+BufferOffset Assembler::as_mtfsb1(uint8_t bt) {
+  spew("mtfsb1\t%d", bt);
+  return writeInst(PPC_mtfsb1 | (uint32_t)bt << 21);
+}
+
+BufferOffset Assembler::as_mtfsfi(uint8_t fi, uint8_t imm) {
+  spew("mtfsfi\t%d,%d", fi, imm);
+  return writeInst(PPC_mtfsfi | fi << 23 | imm << 12);
+}
+
+BufferOffset Assembler::as_mcrf(CRegisterID bt, CRegisterID bs) {
+  spew("mcrf\tcr%d,cr%d", bt, bs);
+  return writeInst(PPC_mcrf | (uint32_t)bt << 23 | (uint32_t)bs << 18);
+}
+
+BufferOffset Assembler::as_mcrfs(CRegisterID bf, uint8_t bfa) {
+  spew("mcrfs\tcr%d,%d", bf, bfa);
+  return writeInst(PPC_mcrfs | (uint32_t)bf << 23 | (uint32_t)bfa << 18);
+}
+
+// --- VSX (FPR-only subset) ---
+
+BufferOffset Assembler::as_mfvsrd(Register ra, FloatRegister xs) {
+  spew("mfvsrd\t%3s,%3s", ra.name(), xs.name());
+  return writeInst(XForm(PPC_mfvsrd, xs, ra, r0, false));
+}
+
+BufferOffset Assembler::as_mtvsrd(FloatRegister xt, Register ra) {
+  spew("mtvsrd\t%3s,%3s", xt.name(), ra.name());
+  return writeInst(XForm(PPC_mtvsrd, xt, ra, r0, false));
+}
+
+BufferOffset Assembler::as_mtvsrws(FloatRegister xt, Register ra) {
+  spew("mtvsrws\t%3s,%3s", xt.name(), ra.name());
+  return writeInst(XForm(PPC_mtvsrws, xt, ra, r0, false));
+}
+
+BufferOffset Assembler::as_mtvsrwz(FloatRegister xt, Register ra) {
+  spew("mtvsrwz\t%3s,%3s", xt.name(), ra.name());
+  return writeInst(XForm(PPC_mtvsrwz, xt, ra, r0, false));
+}
+
+BufferOffset Assembler::as_xxbrd(FloatRegister xt, FloatRegister xb) {
+  spew("xxbrd\t%3s,%3s", xt.name(), xb.name());
+  return writeInst(XForm(PPC_xxbrd, xt, f0, xb, false));
+}
+
+BufferOffset Assembler::as_xscvdpsp(FloatRegister xt, FloatRegister xb) {
+  spew("xscvdpsp\t%3s,%3s", xt.name(), xb.name());
+  return writeInst(XForm(PPC_xscvdpsp, xt, f0, xb, false));
+}
+
+BufferOffset Assembler::as_xscvspdp(FloatRegister xt, FloatRegister xb) {
+  spew("xscvspdp\t%3s,%3s", xt.name(), xb.name());
+  return writeInst(XForm(PPC_xscvspdp, xt, f0, xb, false));
+}
+
+BufferOffset Assembler::as_xscvdpspn(FloatRegister xt, FloatRegister xb) {
+  spew("xscvdpspn\t%3s,%3s", xt.name(), xb.name());
+  return writeInst(XForm(PPC_xscvdpspn, xt, f0, xb, false));
+}
+
+BufferOffset Assembler::as_xscvspdpn(FloatRegister xt, FloatRegister xb) {
+  spew("xscvspdpn\t%3s,%3s", xt.name(), xb.name());
+  return writeInst(XForm(PPC_xscvspdpn, xt, f0, xb, false));
+}
+
+// --- Traps ---
+
+BufferOffset Assembler::as_tw(uint8_t to, Register ra, Register rb) {
+  spew("tw\t%d,%3s,%3s", to, ra.name(), rb.name());
+  return writeInst(PPC_tw | (uint32_t)to << 21 | ra.code() << 16 |
+                   rb.code() << 11);
+}
+
+BufferOffset Assembler::as_twi(uint8_t to, Register ra, int16_t si) {
+  spew("twi\t%d,%3s,%d", to, ra.name(), si);
+  return writeInst(PPC_twi | (uint32_t)to << 21 | ra.code() << 16 | si);
+}
+
+BufferOffset Assembler::as_stop() {
+  spew("stop");
+  return writeInst(PPC_stop);
+}
+
+// --- Convenience pseudo-instructions ---
+
+BufferOffset Assembler::xs_trap() {
+  spew("trap @ %08x", currentOffset());
+  return writeInst(PPC_trap);
+}
+
+BufferOffset Assembler::xs_trap_tagged(TrapTag tag) {
+  uint32_t tv = PPC_trap | ((uint8_t)tag << 16) | ((uint8_t)tag << 11);
+  spew("trap @ %08x ; MARK %d %08x", currentOffset(), (uint8_t)tag, tv);
+  return writeInst(tv);
+}
+
+BufferOffset Assembler::xs_mr(Register rd, Register ra) {
+  return as_or_(rd, ra, ra);
+}
+
+BufferOffset Assembler::xs_bcl_always(int16_t off, LikelyBit lkb) {
+  spew("bcl 20,4*cr7+so,.+%d", off);
+  MOZ_ASSERT(!(off & 0x03));
+  return writeInst(PPC_bc | (20 << 21) | (31 << 16) | off | 0x01);
+}
+
+BufferOffset Assembler::xs_mtctr(Register ra) { return as_mtspr(ctr, ra); }
+
+BufferOffset Assembler::xs_mtlr(Register ra) { return as_mtspr(lr_spr, ra); }
+
+BufferOffset Assembler::xs_mflr(Register rd) { return as_mfspr(rd, lr_spr); }
+
+BufferOffset Assembler::xs_mtcr(Register rs) { return as_mtcrf(0xff, rs); }
+
+BufferOffset Assembler::xs_mfxer(Register ra) { return as_mfspr(ra, xer); }
+
+BufferOffset Assembler::xs_mtxer(Register ra) { return as_mtspr(xer, ra); }
+
+BufferOffset Assembler::xs_li(Register rd, int16_t im) {
+  return as_addi(rd, r0, im, true);
+}
+
+BufferOffset Assembler::xs_lis(Register rd, int16_t im) {
+  return as_addis(rd, r0, im, true);
+}
+
+BufferOffset Assembler::x_subi(Register rd, Register ra, int16_t im) {
+  return as_addi(rd, ra, -im);
+}
+
+BufferOffset Assembler::x_not(Register rd, Register ra) {
+  return as_nor(rd, ra, ra);
+}
+
+BufferOffset Assembler::x_slwi(Register rd, Register rs, int n) {
+  return as_rlwinm(rd, rs, n, 0, 31 - n);
+}
+
+BufferOffset Assembler::x_sldi(Register rd, Register rs, int n) {
+  return as_rldicr(rd, rs, n, 63 - n);
+}
+
+BufferOffset Assembler::x_srwi(Register rd, Register rs, int n) {
+  return as_rlwinm(rd, rs, 32 - n, n, 31);
+}
+
+BufferOffset Assembler::x_srdi(Register rd, Register rs, int n) {
+  return as_rldicl(rd, rs, 64 - n, n);
+}
+
+BufferOffset Assembler::x_bit_value(Register rd, Register rs, unsigned bit) {
+  return as_rlwinm(rd, rs, bit + 1, 31, 31);
+}
+
+BufferOffset Assembler::x_insertbits0_15(Register rd, Register rs) {
+  return as_rlwimi(rd, rs, 0, 16, 31);
+}
+
+BufferOffset Assembler::x_sr_mulli(Register rd, Register ra, int16_t im) {
+  as_sradi(rd, ra, 63);
+  return as_mulli(rd, rd, im);
+}
+
+void Assembler::as_break(uint32_t code) {
+  spew("break\t%d", code);
+  writeInst(PPC_trap);
+}
