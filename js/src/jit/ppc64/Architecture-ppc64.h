@@ -114,7 +114,7 @@ class Registers {
 
   static const uint32_t Total = 32;
   static const uint32_t TotalPhys = 32;
-  static const uint32_t Allocatable = 24;
+  static const uint32_t Allocatable = 23;
 
   static const SetType AllMask = 0xFFFFFFFF;
   static const SetType NoneMask = 0x0;
@@ -142,6 +142,7 @@ class Registers {
       (1U << Registers::r0) |   // Cannot be base in load/store.
       (1U << Registers::sp) |   // Stack pointer.
       (1U << Registers::r2) |   // TOC pointer (ELFv2).
+      (1U << Registers::r8) |   // ICTailCallReg (shadows LR).
       (1U << Registers::r11) |  // Third scratch.
       (1U << Registers::r12) |  // Second scratch / addressTempRegister.
       (1U << Registers::r13) |  // Thread-local storage (ELFv2).

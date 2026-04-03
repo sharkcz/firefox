@@ -10288,6 +10288,7 @@ bool CacheIRCompiler::emitConcatStringsResult(StringOperandId lhsId,
   // Discard the stack to ensure it's balanced when we skip the vm-call.
   allocator.discardStack(masm);
 
+#ifndef JS_CODEGEN_PPC64
   Label done;
   {
     // The StringConcat stub uses CallTemp registers 0 to 5.
@@ -10298,9 +10299,9 @@ bool CacheIRCompiler::emitConcatStringsResult(StringOperandId lhsId,
     liveRegs.add(CallTempReg3);
     liveRegs.add(CallTempReg4);
     liveRegs.add(CallTempReg5);
-#ifdef JS_USE_LINK_REGISTER
-    liveRegs.add(ICTailCallReg);
-#endif
+#  ifdef JS_USE_LINK_REGISTER
+    liveRegs.addUnchecked(ICTailCallReg);
+#  endif
     liveRegs.takeUnchecked(output.valueReg());
     masm.PushRegsInMask(liveRegs);
 
@@ -10328,6 +10329,7 @@ bool CacheIRCompiler::emitConcatStringsResult(StringOperandId lhsId,
     masm.setFramePushed(framePushed);
     masm.PopRegsInMask(liveRegs);
   }
+#endif  // !JS_CODEGEN_PPC64
 
   {
     callvm.prepare();
@@ -10341,7 +10343,9 @@ bool CacheIRCompiler::emitConcatStringsResult(StringOperandId lhsId,
     callvm.call<Fn, ConcatStrings<CanGC>>();
   }
 
+#ifndef JS_CODEGEN_PPC64
   masm.bind(&done);
+#endif
   return true;
 }
 
