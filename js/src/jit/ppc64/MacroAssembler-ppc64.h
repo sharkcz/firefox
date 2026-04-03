@@ -220,6 +220,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     WriteLoad64Instructions((Instruction*)editSrc(bo), dest,
                             LabelBase::INVALID_OFFSET);
     label->patchAt()->bind(bo.getOffset());
+    label->setLinkMode(CodeLabel::MoveImmediate);
   }
   void mov(Register src, Address dest) { storePtr(src, dest); }
   void mov(Address src, Register dest) { loadPtr(src, dest); }

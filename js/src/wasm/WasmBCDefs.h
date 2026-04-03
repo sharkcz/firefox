@@ -151,6 +151,10 @@ enum class RhsDestOp { True = true };
 #  define RABALDR_PIN_INSTANCE
 #endif
 
+#ifdef JS_CODEGEN_PPC64
+#  define RABALDR_PIN_INSTANCE
+#endif
+
 // Max number of pushes onto the value stack for any opcode or emitter that
 // does not push a variable, unbounded amount (anything with multiple
 // results).  This includes also intermediate pushes such as values pushed as

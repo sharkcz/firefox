@@ -1017,7 +1017,7 @@ class Assembler : public AssemblerShared {
         printer(nullptr),
 #endif
         isFinished(false),
-        scratch_register_list_((1 << Registers::r12)) {
+        scratch_register_list_((1 << Registers::r11) | (1 << Registers::r12)) {
   }
 
   void setUnlimitedBuffer() { m_buffer.setUnlimited(); }
