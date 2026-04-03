@@ -18,478 +18,781 @@ namespace jit {
 // Move instructions
 
 void MacroAssembler::move64(Register64 src, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  movePtr(src.reg, dest.reg);
 }
 
 void MacroAssembler::move64(Imm64 imm, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  movePtr(ImmWord(imm.value), dest.reg);
 }
 
 void MacroAssembler::moveDoubleToGPR64(FloatRegister src, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_mfvsrd(dest.reg, src);
 }
 
 void MacroAssembler::moveGPR64ToDouble(Register64 src, FloatRegister dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_mtvsrd(dest, src.reg);
 }
 
 void MacroAssembler::moveLowDoubleToGPR(FloatRegister src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_CRASH("Not supported for this target");
 }
 
 void MacroAssembler::move64To32(Register64 src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  // Truncate to 32 bits (zero-extend in 64-bit register).
+  as_rlwinm(dest, src.reg, 0, 0, 31);
 }
 
 void MacroAssembler::move32To64ZeroExtend(Register src, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  // clrldi dest, src, 32 — clear upper 32 bits.
+  as_rldicl(dest.reg, src, 0, 32);
 }
 
 void MacroAssembler::move8To64SignExtend(Register src, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_extsb(dest.reg, src);
 }
 
 void MacroAssembler::move16To64SignExtend(Register src, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_extsh(dest.reg, src);
 }
 
 void MacroAssembler::move32To64SignExtend(Register src, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_extsw(dest.reg, src);
 }
 
 void MacroAssembler::moveFloat32ToGPR(FloatRegister src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  // mfvsrd gets 64 bits. Single float is in upper 32 bits of the FPR.
+  // Shift right 32 to get the float bits into the low 32.
+  as_mfvsrd(dest, src);
+  x_srdi(dest, dest, 32);
 }
 
 void MacroAssembler::moveGPRToFloat32(Register src, FloatRegister dest) {
-  MOZ_CRASH("PPC64: NYI");
+  // mtvsrwz puts word in bits 32:63 of VSR, but we want upper 32 for single.
+  // Use mtvsrws which splats the word to both halves, making FPR single
+  // correct.
+  as_mtvsrws(dest, src);
 }
 
 void MacroAssembler::moveFloat16ToGPR(FloatRegister src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_CRASH("Not supported for this target");
 }
 
 void MacroAssembler::moveGPRToFloat16(Register src, FloatRegister dest) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_CRASH("Not supported for this target");
 }
 
 void MacroAssembler::move8ZeroExtend(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  // rlwinm dest, src, 0, 24, 31 — mask to low 8 bits.
+  as_rlwinm(dest, src, 0, 24, 31);
 }
 
 void MacroAssembler::move8SignExtend(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_extsb(dest, src);
 }
 
 void MacroAssembler::move16SignExtend(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_extsh(dest, src);
 }
 
 void MacroAssembler::move8SignExtendToPtr(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_extsb(dest, src);
 }
 
 void MacroAssembler::move16SignExtendToPtr(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_extsh(dest, src);
 }
 
 void MacroAssembler::move32SignExtendToPtr(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_extsw(dest, src);
 }
 
 void MacroAssembler::move32ZeroExtendToPtr(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_rldicl(dest, src, 0, 32);
 }
 
 // ===============================================================
 // Load instructions
 
 void MacroAssembler::load32SignExtendToPtr(const Address& src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  load32(src, dest);
+  as_extsw(dest, dest);
 }
 
-void MacroAssembler::loadAbiReturnAddress(Register dest) {
-  MOZ_CRASH("PPC64: NYI");
-}
+void MacroAssembler::loadAbiReturnAddress(Register dest) { xs_mflr(dest); }
 
 // ===============================================================
 // Logical instructions
 
-void MacroAssembler::not32(Register reg) { MOZ_CRASH("PPC64: NYI"); }
+void MacroAssembler::not32(Register reg) {
+  x_not(reg, reg);
+  // Clear upper 32 bits.
+  as_rldicl(reg, reg, 0, 32);
+}
 
-void MacroAssembler::notPtr(Register reg) { MOZ_CRASH("PPC64: NYI"); }
+void MacroAssembler::notPtr(Register reg) { x_not(reg, reg); }
 
 void MacroAssembler::andPtr(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_and_(dest, dest, src);
 }
 
 void MacroAssembler::andPtr(Imm32 imm, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  movePtr(ImmWord(uint32_t(imm.value)), scratch);
+  as_and_(dest, dest, scratch);
 }
 
 void MacroAssembler::andPtr(Imm32 imm, Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  if (src != dest) {
+    xs_mr(dest, src);
+  }
+  andPtr(imm, dest);
 }
 
 void MacroAssembler::and64(Imm64 imm, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  movePtr(ImmWord(imm.value), scratch);
+  as_and_(dest.reg, dest.reg, scratch);
 }
 
 void MacroAssembler::and64(Register64 src, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_and_(dest.reg, dest.reg, src.reg);
 }
 
 void MacroAssembler::and32(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_and_(dest, dest, src);
 }
 
 void MacroAssembler::and32(Imm32 imm, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  uint32_t uimm = uint32_t(imm.value);
+  if (is_uintN(uimm, 16)) {
+    as_andi_rc(dest, dest, uimm);
+  } else {
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    move32(imm, scratch);
+    as_and_(dest, dest, scratch);
+  }
 }
 
 void MacroAssembler::and32(Imm32 imm, Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  if (src != dest) {
+    xs_mr(dest, src);
+  }
+  and32(imm, dest);
 }
 
 void MacroAssembler::and32(Imm32 imm, const Address& dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  load32(dest, scratch);
+  and32(imm, scratch);
+  store32(scratch, dest);
 }
 
 void MacroAssembler::and32(const Address& src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  load32(src, scratch);
+  as_and_(dest, dest, scratch);
 }
 
 void MacroAssembler::or64(Imm64 imm, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  movePtr(ImmWord(imm.value), scratch);
+  as_or_(dest.reg, dest.reg, scratch);
 }
 
 void MacroAssembler::or32(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_or_(dest, dest, src);
 }
 
-void MacroAssembler::or32(Imm32 imm, Register dest) { MOZ_CRASH("PPC64: NYI"); }
+void MacroAssembler::or32(Imm32 imm, Register dest) {
+  uint32_t uimm = uint32_t(imm.value);
+  uint16_t lo = uimm & 0xFFFF;
+  uint16_t hi = (uimm >> 16) & 0xFFFF;
+  if (hi == 0) {
+    as_ori(dest, dest, lo);
+  } else if (lo == 0) {
+    as_oris(dest, dest, hi);
+  } else {
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    move32(imm, scratch);
+    as_or_(dest, dest, scratch);
+  }
+}
 
 void MacroAssembler::or32(Imm32 imm, Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  if (src != dest) {
+    xs_mr(dest, src);
+  }
+  or32(imm, dest);
 }
 
 void MacroAssembler::or32(Imm32 imm, const Address& dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  load32(dest, scratch);
+  or32(imm, scratch);
+  store32(scratch, dest);
 }
 
 void MacroAssembler::xor64(Imm64 imm, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  movePtr(ImmWord(imm.value), scratch);
+  as_xor_(dest.reg, dest.reg, scratch);
 }
 
 void MacroAssembler::orPtr(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_or_(dest, dest, src);
 }
 
 void MacroAssembler::orPtr(Imm32 imm, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  uint32_t uimm = uint32_t(imm.value);
+  uint16_t lo = uimm & 0xFFFF;
+  uint16_t hi = (uimm >> 16) & 0xFFFF;
+  if (hi == 0) {
+    as_ori(dest, dest, lo);
+  } else if (lo == 0) {
+    as_oris(dest, dest, hi);
+  } else {
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    movePtr(ImmWord(uimm), scratch);
+    as_or_(dest, dest, scratch);
+  }
 }
 
 void MacroAssembler::orPtr(Imm32 imm, Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  if (src != dest) {
+    xs_mr(dest, src);
+  }
+  orPtr(imm, dest);
 }
 
 void MacroAssembler::or64(Register64 src, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_or_(dest.reg, dest.reg, src.reg);
 }
 
 void MacroAssembler::xor64(Register64 src, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_xor_(dest.reg, dest.reg, src.reg);
 }
 
 void MacroAssembler::xorPtr(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_xor_(dest, dest, src);
 }
 
 void MacroAssembler::xorPtr(Imm32 imm, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  uint32_t uimm = uint32_t(imm.value);
+  uint16_t lo = uimm & 0xFFFF;
+  uint16_t hi = (uimm >> 16) & 0xFFFF;
+  if (hi == 0) {
+    as_xori(dest, dest, lo);
+  } else if (lo == 0) {
+    // No xoris that helps here; use scratch.
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    movePtr(ImmWord(uimm), scratch);
+    as_xor_(dest, dest, scratch);
+  } else {
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    movePtr(ImmWord(uimm), scratch);
+    as_xor_(dest, dest, scratch);
+  }
 }
 
 void MacroAssembler::xorPtr(Imm32 imm, Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  if (src != dest) {
+    xs_mr(dest, src);
+  }
+  xorPtr(imm, dest);
 }
 
 void MacroAssembler::xor32(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_xor_(dest, dest, src);
 }
 
 void MacroAssembler::xor32(Imm32 imm, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  uint32_t uimm = uint32_t(imm.value);
+  if (is_uintN(uimm, 16)) {
+    as_xori(dest, dest, uimm);
+  } else {
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    move32(imm, scratch);
+    as_xor_(dest, dest, scratch);
+  }
 }
 
 void MacroAssembler::xor32(Imm32 imm, Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  if (src != dest) {
+    xs_mr(dest, src);
+  }
+  xor32(imm, dest);
 }
 
 void MacroAssembler::xor32(Imm32 imm, const Address& dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  load32(dest, scratch);
+  xor32(imm, scratch);
+  store32(scratch, dest);
 }
 
 void MacroAssembler::xor32(const Address& src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  load32(src, scratch);
+  xor32(scratch, dest);
 }
 
 // ===============================================================
 // Swap instructions
 
 void MacroAssembler::byteSwap16SignExtend(Register reg) {
-  MOZ_CRASH("PPC64: NYI");
+  // Byte-reverse low 16 bits via sthbrx/lhbrx pattern, or use rotate+mask.
+  // rlwinm tmp, reg, 8, 16, 23 — shift left byte within halfword
+  // But simplest: use load/store byte-reverse. Since we have the value in reg,
+  // rotate and mask approach:
+  // Swap bytes: (reg << 8) | (reg >> 8), masked to 16 bits, then sign-extend.
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  as_rlwinm(scratch, reg, 8, 16, 23);  // scratch = (reg<<8) & 0xFF00
+  as_rlwinm(reg, reg, 24, 24, 31);     // reg = (reg>>8) & 0xFF
+  as_or_(reg, reg, scratch);
+  as_extsh(reg, reg);
 }
 
 void MacroAssembler::byteSwap16ZeroExtend(Register reg) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  as_rlwinm(scratch, reg, 8, 16, 23);
+  as_rlwinm(reg, reg, 24, 24, 31);
+  as_or_(reg, reg, scratch);
+  // Already masked to 16 bits by rlwinm, but ensure clean.
+  as_rldicl(reg, reg, 0, 48);
 }
 
-void MacroAssembler::byteSwap32(Register reg) { MOZ_CRASH("PPC64: NYI"); }
+void MacroAssembler::byteSwap32(Register reg) {
+  // Use stwbrx/lwbrx via stack, or synthesize.
+  // Four-byte reverse: rotate approach.
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  // scratch = rotate reg left 8, mask bytes 0,3
+  as_rlwinm(scratch, reg, 8, 0, 31);    // rotl32 by 8
+  as_rlwimi(scratch, reg, 24, 0, 7);    // insert byte 0
+  as_rlwimi(scratch, reg, 24, 16, 23);  // insert byte 2
+  // Sign-extend to 64 bits (as 32-bit value).
+  as_extsw(reg, scratch);
+}
 
-void MacroAssembler::byteSwap64(Register64 reg64) { MOZ_CRASH("PPC64: NYI"); }
+void MacroAssembler::byteSwap64(Register64 reg64) {
+  // Use addi to make stack space, stwbrx pairs, or synthesize.
+  // PPC64 ISA 3.0+ has xxbrd.
+  as_mtvsrd(ScratchDoubleReg, reg64.reg);
+  as_xxbrd(ScratchDoubleReg, ScratchDoubleReg);
+  as_mfvsrd(reg64.reg, ScratchDoubleReg);
+}
 
 // ===============================================================
 // Arithmetic functions
 
 void MacroAssembler::addPtr(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_add(dest, dest, src);
 }
 
 void MacroAssembler::addPtr(Imm32 imm, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  int32_t val = imm.value;
+  if (is_intN(val, 16)) {
+    as_addi(dest, dest, val);
+  } else {
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    movePtr(ImmWord(int64_t(val)), scratch);
+    as_add(dest, dest, scratch);
+  }
 }
 
 void MacroAssembler::addPtr(ImmWord imm, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  if (is_intN(int64_t(imm.value), 16)) {
+    as_addi(dest, dest, int16_t(imm.value));
+  } else {
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    movePtr(imm, scratch);
+    as_add(dest, dest, scratch);
+  }
 }
 
 void MacroAssembler::add64(Register64 src, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_add(dest.reg, dest.reg, src.reg);
 }
 
 void MacroAssembler::add64(Imm32 imm, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  addPtr(Imm32(imm.value), dest.reg);
 }
 
 void MacroAssembler::add64(Imm64 imm, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  if (is_intN(int64_t(imm.value), 16)) {
+    as_addi(dest.reg, dest.reg, int16_t(imm.value));
+  } else {
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    MOZ_ASSERT(dest.reg != scratch);
+    movePtr(ImmWord(imm.value), scratch);
+    as_add(dest.reg, dest.reg, scratch);
+  }
 }
 
 void MacroAssembler::add32(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_add(dest, dest, src);
 }
 
 void MacroAssembler::add32(Imm32 imm, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  if (is_intN(imm.value, 16)) {
+    as_addi(dest, dest, imm.value);
+  } else {
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    move32(imm, scratch);
+    as_add(dest, dest, scratch);
+  }
 }
 
 void MacroAssembler::add32(Imm32 imm, Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  if (src != dest) {
+    xs_mr(dest, src);
+  }
+  add32(imm, dest);
 }
 
 void MacroAssembler::add32(Imm32 imm, const Address& dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  load32(dest, scratch);
+  add32(imm, scratch);
+  store32(scratch, dest);
 }
 
 void MacroAssembler::add32(const Address& src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  load32(src, scratch);
+  as_add(dest, dest, scratch);
 }
 
 void MacroAssembler::addPtr(Imm32 imm, const Address& dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  loadPtr(dest, scratch);
+  addPtr(imm, scratch);
+  storePtr(scratch, dest);
 }
 
 void MacroAssembler::addPtr(const Address& src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  loadPtr(src, scratch);
+  addPtr(scratch, dest);
 }
 
 void MacroAssembler::addDouble(FloatRegister src, FloatRegister dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_fadd(dest, dest, src);
 }
 
 void MacroAssembler::addFloat32(FloatRegister src, FloatRegister dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_fadds(dest, dest, src);
 }
 
 CodeOffset MacroAssembler::sub32FromStackPtrWithPatch(Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  CodeOffset offset = CodeOffset(currentOffset());
+  // Emit 5-instruction load of 0 into dest; will be patched later.
+  movePtr(ImmWord(0), dest);
+  as_subf(dest, dest, StackPointer);
+  return offset;
 }
 
 void MacroAssembler::patchSub32FromStackPtr(CodeOffset offset, Imm32 imm) {
-  MOZ_CRASH("PPC64: NYI");
+  Instruction* inst = (Instruction*)editSrc(BufferOffset(offset.offset()));
+  WriteLoad64Instructions(inst, InvalidReg, uint64_t(int64_t(imm.value)));
 }
 
 void MacroAssembler::subPtr(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_subf(dest, src, dest);
 }
 
 void MacroAssembler::subPtr(Imm32 imm, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  if (is_intN(-int64_t(imm.value), 16)) {
+    as_addi(dest, dest, -imm.value);
+  } else {
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    movePtr(ImmWord(int64_t(imm.value)), scratch);
+    as_subf(dest, scratch, dest);
+  }
 }
 
 void MacroAssembler::sub64(Register64 src, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_subf(dest.reg, src.reg, dest.reg);
 }
 
 void MacroAssembler::sub64(Imm64 imm, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  if (is_intN(-int64_t(imm.value), 16)) {
+    as_addi(dest.reg, dest.reg, int16_t(-int64_t(imm.value)));
+  } else {
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    MOZ_ASSERT(dest.reg != scratch);
+    movePtr(ImmWord(imm.value), scratch);
+    as_subf(dest.reg, scratch, dest.reg);
+  }
 }
 
 void MacroAssembler::sub32(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_subf(dest, src, dest);
 }
 
 void MacroAssembler::sub32(Imm32 imm, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  if (is_intN(-int64_t(imm.value), 16)) {
+    as_addi(dest, dest, -imm.value);
+  } else {
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    move32(imm, scratch);
+    as_subf(dest, scratch, dest);
+  }
 }
 
 void MacroAssembler::sub32(const Address& src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  load32(src, scratch);
+  as_subf(dest, scratch, dest);
 }
 
 void MacroAssembler::subPtr(Register src, const Address& dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  loadPtr(dest, scratch);
+  as_subf(scratch, src, scratch);
+  storePtr(scratch, dest);
 }
 
 void MacroAssembler::subPtr(const Address& addr, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  loadPtr(addr, scratch);
+  as_subf(dest, scratch, dest);
 }
 
 void MacroAssembler::subDouble(FloatRegister src, FloatRegister dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_fsub(dest, dest, src);
 }
 
 void MacroAssembler::subFloat32(FloatRegister src, FloatRegister dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_fsubs(dest, dest, src);
 }
 
 void MacroAssembler::mul64(const Register64& rhs, const Register64& srcDest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_mulld(srcDest.reg, srcDest.reg, rhs.reg);
 }
 
 void MacroAssembler::mul64(Imm64 imm, const Register64& dest) {
-  MOZ_CRASH("PPC64: NYI");
+  if (is_intN(int64_t(imm.value), 16)) {
+    as_mulli(dest.reg, dest.reg, int16_t(imm.value));
+  } else {
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    MOZ_ASSERT(dest.reg != scratch);
+    movePtr(ImmWord(imm.value), scratch);
+    as_mulld(dest.reg, dest.reg, scratch);
+  }
 }
 
 void MacroAssembler::mul64(Imm64 imm, const Register64& dest,
                            const Register temp) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(temp == Register::Invalid());
+  mul64(imm, dest);
 }
 
 void MacroAssembler::mul64(const Register64& src, const Register64& dest,
                            const Register temp) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(temp == Register::Invalid());
+  as_mulld(dest.reg, dest.reg, src.reg);
 }
 
 void MacroAssembler::mulPtr(Register rhs, Register srcDest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_mulld(srcDest, srcDest, rhs);
 }
 
 void MacroAssembler::mulPtr(ImmWord rhs, Register srcDest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  MOZ_ASSERT(srcDest != scratch);
+  movePtr(rhs, scratch);
+  mulPtr(scratch, srcDest);
 }
 
 void MacroAssembler::mulBy3(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  MOZ_ASSERT(src != scratch);
+  as_add(scratch, src, src);
+  as_add(dest, scratch, src);
 }
 
 void MacroAssembler::mul32(Register rhs, Register srcDest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_mullw(srcDest, srcDest, rhs);
 }
 
 void MacroAssembler::mul32(Imm32 imm, Register srcDest) {
-  MOZ_CRASH("PPC64: NYI");
+  if (is_intN(imm.value, 16)) {
+    as_mulli(srcDest, srcDest, imm.value);
+  } else {
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    move32(imm, scratch);
+    as_mullw(srcDest, srcDest, scratch);
+  }
 }
 
 void MacroAssembler::mulHighUnsigned32(Imm32 imm, Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  MOZ_ASSERT(src != scratch);
+  move32(imm, scratch);
+  as_mulhwu(dest, src, scratch);
 }
 
 void MacroAssembler::mulFloat32(FloatRegister src, FloatRegister dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_fmuls(dest, dest, src);
 }
 
 void MacroAssembler::mulDouble(FloatRegister src, FloatRegister dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_fmul(dest, dest, src);
 }
 
 void MacroAssembler::mulDoublePtr(ImmPtr imm, Register temp,
                                   FloatRegister dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  movePtr(imm, scratch);
+  as_lfd(ScratchDoubleReg, scratch, 0);
+  as_fmul(dest, dest, ScratchDoubleReg);
 }
 
-void MacroAssembler::inc64(AbsoluteAddress dest) { MOZ_CRASH("PPC64: NYI"); }
+void MacroAssembler::inc64(AbsoluteAddress dest) {
+  UseScratchRegisterScope temps(asMasm());
+  Register addrReg = temps.Acquire();
+  movePtr(ImmWord(uintptr_t(dest.addr)), addrReg);
+  Register scratch = SecondScratchReg;
+  as_ld(scratch, addrReg, 0);
+  as_addi(scratch, scratch, 1);
+  as_std(scratch, addrReg, 0);
+}
 
 void MacroAssembler::divFloat32(FloatRegister src, FloatRegister dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_fdivs(dest, dest, src);
 }
 
 void MacroAssembler::divDouble(FloatRegister src, FloatRegister dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_fdiv(dest, dest, src);
 }
 
-void MacroAssembler::neg64(Register64 reg) { MOZ_CRASH("PPC64: NYI"); }
+void MacroAssembler::neg64(Register64 reg) { as_neg(reg.reg, reg.reg); }
 
-void MacroAssembler::negPtr(Register reg) { MOZ_CRASH("PPC64: NYI"); }
+void MacroAssembler::negPtr(Register reg) { as_neg(reg, reg); }
 
-void MacroAssembler::neg32(Register reg) { MOZ_CRASH("PPC64: NYI"); }
-
-void MacroAssembler::negateDouble(FloatRegister reg) {
-  MOZ_CRASH("PPC64: NYI");
+void MacroAssembler::neg32(Register reg) {
+  as_neg(reg, reg);
+  as_extsw(reg, reg);
 }
 
-void MacroAssembler::negateFloat(FloatRegister reg) { MOZ_CRASH("PPC64: NYI"); }
+void MacroAssembler::negateDouble(FloatRegister reg) { as_fneg(reg, reg); }
+
+void MacroAssembler::negateFloat(FloatRegister reg) { as_fneg(reg, reg); }
 
 void MacroAssembler::abs32(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  as_srawi(scratch, src, 31);
+  as_xor_(dest, src, scratch);
+  as_subf(dest, scratch, dest);
 }
 
 void MacroAssembler::absFloat32(FloatRegister src, FloatRegister dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_fabs(dest, src);
 }
 
 void MacroAssembler::absDouble(FloatRegister src, FloatRegister dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_fabs(dest, src);
 }
 
 void MacroAssembler::sqrtFloat32(FloatRegister src, FloatRegister dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_fsqrts(dest, src);
 }
 
 void MacroAssembler::sqrtDouble(FloatRegister src, FloatRegister dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_fsqrt(dest, src);
 }
 
 void MacroAssembler::min32(Register lhs, Register rhs, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_cmpw(lhs, rhs);
+  // If lhs <= rhs, pick lhs; else pick rhs.
+  as_isel(dest, lhs, rhs, 0, cr0);  // BI=0 => LT bit
+  // But we want min: if lhs < rhs => lhs, else rhs. Use LT.
+  // isel rt, ra, rb, BI: rt = (CR[BI]==1) ? ra : rb
+  // CR0 LT set if lhs < rhs (signed). So isel dest, lhs, rhs, 0 gives
+  // dest = (lhs<rhs) ? lhs : rhs = min.
 }
 
 void MacroAssembler::min32(Register lhs, Imm32 rhs, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  move32(rhs, scratch);
+  min32(lhs, scratch, dest);
 }
 
 void MacroAssembler::max32(Register lhs, Register rhs, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_cmpw(lhs, rhs);
+  // GT bit is CR0 bit 1. If lhs > rhs => lhs, else rhs.
+  as_isel(dest, lhs, rhs, 1, cr0);
 }
 
 void MacroAssembler::max32(Register lhs, Imm32 rhs, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  move32(rhs, scratch);
+  max32(lhs, scratch, dest);
 }
 
 void MacroAssembler::minPtr(Register lhs, Register rhs, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_cmpd(lhs, rhs);
+  as_isel(dest, lhs, rhs, 0, cr0);
 }
 
 void MacroAssembler::minPtr(Register lhs, ImmWord rhs, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  movePtr(rhs, scratch);
+  minPtr(lhs, scratch, dest);
 }
 
 void MacroAssembler::maxPtr(Register lhs, Register rhs, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_cmpd(lhs, rhs);
+  as_isel(dest, lhs, rhs, 1, cr0);
 }
 
 void MacroAssembler::maxPtr(Register lhs, ImmWord rhs, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  movePtr(rhs, scratch);
+  maxPtr(lhs, scratch, dest);
 }
 
 void MacroAssembler::minFloat32(FloatRegister other, FloatRegister srcDest,
@@ -516,194 +819,217 @@ void MacroAssembler::maxDouble(FloatRegister other, FloatRegister srcDest,
 // Shift functions
 
 void MacroAssembler::lshift32(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_slw(dest, dest, src);
 }
 
 void MacroAssembler::lshift32(Imm32 imm, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  lshift32(imm, dest, dest);
 }
 
 void MacroAssembler::lshift32(Imm32 imm, Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  x_slwi(dest, src, imm.value & 0x1f);
 }
 
 void MacroAssembler::flexibleLshift32(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  lshift32(src, dest);
 }
 
 void MacroAssembler::lshift64(Register shift, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_sld(dest.reg, dest.reg, shift);
 }
 
 void MacroAssembler::lshift64(Imm32 imm, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(0 <= imm.value && imm.value < 64);
+  x_sldi(dest.reg, dest.reg, imm.value);
 }
 
 void MacroAssembler::lshiftPtr(Register shift, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_sld(dest, dest, shift);
 }
 
 void MacroAssembler::lshiftPtr(Imm32 imm, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  lshiftPtr(imm, dest, dest);
 }
 
 void MacroAssembler::lshiftPtr(Imm32 imm, Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(0 <= imm.value && imm.value < 64);
+  x_sldi(dest, src, imm.value);
 }
 
 void MacroAssembler::flexibleLshiftPtr(Register shift, Register srcDest) {
-  MOZ_CRASH("PPC64: NYI");
+  lshiftPtr(shift, srcDest);
 }
 
 void MacroAssembler::rshift32(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_srw(dest, dest, src);
 }
 
 void MacroAssembler::rshift32(Imm32 imm, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  rshift32(imm, dest, dest);
 }
 
 void MacroAssembler::rshift32(Imm32 imm, Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  x_srwi(dest, src, imm.value & 0x1f);
 }
 
 void MacroAssembler::flexibleRshift32(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  rshift32(src, dest);
 }
 
 void MacroAssembler::rshift32Arithmetic(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_sraw(dest, dest, src);
 }
 
 void MacroAssembler::rshift32Arithmetic(Imm32 imm, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  rshift32Arithmetic(imm, dest, dest);
 }
 
 void MacroAssembler::rshift32Arithmetic(Imm32 imm, Register src,
                                         Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_srawi(dest, src, imm.value & 0x1f);
 }
 
 void MacroAssembler::flexibleRshift32Arithmetic(Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  rshift32Arithmetic(src, dest);
 }
 
 void MacroAssembler::rshift64(Register shift, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_srd(dest.reg, dest.reg, shift);
 }
 
 void MacroAssembler::rshift64(Imm32 imm, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(0 <= imm.value && imm.value < 64);
+  x_srdi(dest.reg, dest.reg, imm.value);
 }
 
 void MacroAssembler::rshift64Arithmetic(Imm32 imm, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(0 <= imm.value && imm.value < 64);
+  as_sradi(dest.reg, dest.reg, imm.value);
 }
 
 void MacroAssembler::rshift64Arithmetic(Register shift, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_srad(dest.reg, dest.reg, shift);
 }
 
 void MacroAssembler::rshiftPtr(Register shift, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_srd(dest, dest, shift);
 }
 
 void MacroAssembler::rshiftPtr(Imm32 imm, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  rshiftPtr(imm, dest, dest);
 }
 
 void MacroAssembler::rshiftPtr(Imm32 imm, Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(0 <= imm.value && imm.value < 64);
+  x_srdi(dest, src, imm.value);
 }
 
 void MacroAssembler::flexibleRshiftPtr(Register shift, Register srcDest) {
-  MOZ_CRASH("PPC64: NYI");
+  rshiftPtr(shift, srcDest);
 }
 
 void MacroAssembler::rshiftPtrArithmetic(Imm32 imm, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  rshiftPtrArithmetic(imm, dest, dest);
 }
 
 void MacroAssembler::rshiftPtrArithmetic(Imm32 imm, Register src,
                                          Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(0 <= imm.value && imm.value < 64);
+  as_sradi(dest, src, imm.value);
 }
 
 void MacroAssembler::rshiftPtrArithmetic(Register shift, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_srad(dest, dest, shift);
 }
 
 void MacroAssembler::flexibleRshiftPtrArithmetic(Register shift,
                                                  Register srcDest) {
-  MOZ_CRASH("PPC64: NYI");
+  rshiftPtrArithmetic(shift, srcDest);
 }
 
 // ===============================================================
 // Rotation functions
 
 void MacroAssembler::rotateLeft(Register count, Register input, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  // PPC rotlw is rlwnm with full mask: rlwnm dest, input, count, 0, 31
+  as_rlwnm(dest, input, count, 0, 31);
 }
 
 void MacroAssembler::rotateLeft(Imm32 count, Register input, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_rlwinm(dest, input, count.value & 31, 0, 31);
 }
 
 void MacroAssembler::rotateLeft64(Register count, Register64 src,
                                   Register64 dest, Register temp) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(temp == Register::Invalid());
+  // rldcl dest, src, count, 0 — rotate left doubleword then clear left 0 bits.
+  as_rldcl(dest.reg, src.reg, count, 0);
 }
 
 void MacroAssembler::rotateLeft64(Imm32 count, Register64 src, Register64 dest,
                                   Register temp) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(temp == Register::Invalid());
+  // rldicl dest, src, count, 0 — rotate left doubleword immediate then clear.
+  as_rldicl(dest.reg, src.reg, count.value & 63, 0);
 }
 
 void MacroAssembler::rotateRight(Register count, Register input,
                                  Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  // rotateRight(n) = rotateLeft(32-n). Negate count mod 32.
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  as_subfic(scratch, count, 32);
+  as_rlwnm(dest, input, scratch, 0, 31);
 }
 
 void MacroAssembler::rotateRight(Imm32 count, Register input, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  rotateLeft(Imm32((32 - count.value) & 31), input, dest);
 }
 
 void MacroAssembler::rotateRight64(Register count, Register64 src,
                                    Register64 dest, Register temp) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(temp == Register::Invalid());
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  as_subfic(scratch, count, 64);
+  as_rldcl(dest.reg, src.reg, scratch, 0);
 }
 
 void MacroAssembler::rotateRight64(Imm32 count, Register64 src, Register64 dest,
                                    Register temp) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(temp == Register::Invalid());
+  rotateLeft64(Imm32((64 - count.value) & 63), src, dest, temp);
 }
 
 // ===============================================================
 // Bit counting functions
 
 void MacroAssembler::clz64(Register64 src, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_cntlzd(dest.reg, src.reg);
 }
 
 void MacroAssembler::ctz64(Register64 src, Register64 dest) {
-  MOZ_CRASH("PPC64: NYI");
+  as_cnttzd(dest.reg, src.reg);
 }
 
 void MacroAssembler::popcnt64(Register64 input, Register64 output,
                               Register tmp) {
-  MOZ_CRASH("PPC64: NYI");
+  as_popcntd(output.reg, input.reg);
 }
 
 void MacroAssembler::clz32(Register src, Register dest, bool knownNotZero) {
-  MOZ_CRASH("PPC64: NYI");
+  as_cntlzw(dest, src);
 }
 
 void MacroAssembler::ctz32(Register src, Register dest, bool knownNotZero) {
-  MOZ_CRASH("PPC64: NYI");
+  as_cnttzw(dest, src);
 }
 
 void MacroAssembler::popcnt32(Register input, Register output, Register tmp) {
-  MOZ_CRASH("PPC64: NYI");
+  as_popcntw(output, input);
+  // popcntw gives per-word results; on 64-bit the low word count is in
+  // bits 32:63, so just mask to 32 bits.
+  as_rlwinm(output, output, 0, 0, 31);
 }
 
 // ===============================================================
@@ -1495,37 +1821,64 @@ void MacroAssembler::spectreBoundsCheckPtr(Register index,
 
 FaultingCodeOffset MacroAssembler::storeFloat32(FloatRegister src,
                                                 const Address& addr) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(addr.base != ScratchRegister);
+  if (is_intN(addr.offset, 16)) {
+    return FaultingCodeOffset(as_stfs(src, addr.base, addr.offset).getOffset());
+  }
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  movePtr(ImmWord(addr.offset), scratch);
+  return FaultingCodeOffset(as_stfsx(src, addr.base, scratch).getOffset());
 }
 
 FaultingCodeOffset MacroAssembler::storeFloat32(FloatRegister src,
                                                 const BaseIndex& addr) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  computeEffectiveAddress(addr, scratch);
+  return FaultingCodeOffset(as_stfs(src, scratch, 0).getOffset());
 }
 
 FaultingCodeOffset MacroAssembler::storeDouble(FloatRegister src,
                                                const Address& addr) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(addr.base != ScratchRegister);
+  if (is_intN(addr.offset, 16)) {
+    return FaultingCodeOffset(as_stfd(src, addr.base, addr.offset).getOffset());
+  }
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  movePtr(ImmWord(addr.offset), scratch);
+  return FaultingCodeOffset(as_stfdx(src, addr.base, scratch).getOffset());
 }
 
 FaultingCodeOffset MacroAssembler::storeDouble(FloatRegister src,
                                                const BaseIndex& addr) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  computeEffectiveAddress(addr, scratch);
+  return FaultingCodeOffset(as_stfd(src, scratch, 0).getOffset());
 }
 
 FaultingCodeOffset MacroAssembler::storeFloat16(FloatRegister src,
                                                 const Address& dest, Register) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_CRASH("PPC64: float16 not supported");
 }
 
 FaultingCodeOffset MacroAssembler::storeFloat16(FloatRegister src,
                                                 const BaseIndex& dest,
                                                 Register) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_CRASH("PPC64: float16 not supported");
 }
 
 void MacroAssembler::memoryBarrier(MemoryBarrier barrier) {
-  MOZ_CRASH("PPC64: NYI");
+  if (barrier.isNone()) {
+    return;
+  }
+  if (barrier.hasStoreLoad() || barrier.hasSync()) {
+    as_sync();
+  } else {
+    as_lwsync();
+  }
 }
 
 // ===============================================================
