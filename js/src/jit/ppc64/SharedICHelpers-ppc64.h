@@ -1,4 +1,4 @@
-/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*-
+/* -*- Mode: C++; tab-width: 8; indent-style: nil; c-basic-offset: 2 -*-
  * vim: set ts=8 sts=2 et sw=2 tw=80:
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -27,33 +27,67 @@ struct BaselineStubFrame {
 };
 
 inline void EmitRestoreTailCallReg(MacroAssembler& masm) {
-  // No-op; LR is always the return address on PPC64.
+  // On PPC64, LR is not a GPR. ICTailCallReg (r8) shadows it.
+  // Save LR into ICTailCallReg so callers can access the return address.
+  masm.xs_mflr(ICTailCallReg);
 }
 
 inline void EmitRepushTailCallReg(MacroAssembler& masm) {
-  // No-op; LR is always the return address on PPC64.
+  // Restore LR from ICTailCallReg.
+  masm.xs_mtlr(ICTailCallReg);
 }
 
 inline void EmitCallIC(MacroAssembler& masm, CodeOffset* callOffset) {
-  MOZ_CRASH("PPC64 SharedICHelpers stub");
+  // The stub pointer must already be in ICStubReg.
+  // Load stubcode pointer from the ICStub.
+  // R2 won't be active when we call ICs, so we can use it as scratch.
+  masm.loadPtr(Address(ICStubReg, ICStub::offsetOfStubCode()), R2.scratchReg());
+
+  // Call the stubcode. On PPC64 call() will use blrl which sets LR.
+  masm.call(R2.scratchReg());
+  *callOffset = CodeOffset(masm.currentOffset());
 }
 
 inline void EmitReturnFromIC(MacroAssembler& masm) {
-  MOZ_CRASH("PPC64 SharedICHelpers stub");
+  // ICTailCallReg holds the return address. Branch through it.
+  masm.branch(ICTailCallReg);
 }
 
 inline void EmitBaselineLeaveStubFrame(MacroAssembler& masm) {
-  MOZ_CRASH("PPC64 SharedICHelpers stub");
+  masm.loadPtr(
+      Address(FramePointer, BaselineStubFrameLayout::ICStubOffsetFromFP),
+      ICStubReg);
+
+  masm.movePtr(FramePointer, StackPointer);
+  masm.Pop(FramePointer);
+
+  // Load the return address.
+  masm.Pop(ICTailCallReg);
+
+  // Discard the frame descriptor.
+  {
+    UseScratchRegisterScope temps(masm);
+    Register scratch = temps.Acquire();
+    masm.Pop(scratch);
+  }
 }
 
 template <typename AddrType>
 inline void EmitPreBarrier(MacroAssembler& masm, const AddrType& addr,
                            MIRType type) {
-  MOZ_CRASH("PPC64 SharedICHelpers stub");
+  // On PPC64, LR is clobbered by guardedCallPreBarrier. Save it first.
+  masm.push(ICTailCallReg);
+  masm.guardedCallPreBarrier(addr, type);
+  masm.pop(ICTailCallReg);
 }
 
 inline void EmitStubGuardFailure(MacroAssembler& masm) {
-  MOZ_CRASH("PPC64 SharedICHelpers stub");
+  // Load next stub into ICStubReg.
+  masm.loadPtr(Address(ICStubReg, ICCacheIRStub::offsetOfNext()), ICStubReg);
+
+  // Return address is already in ICTailCallReg, just jump to the next
+  // stubcode.
+  masm.jump(Address(ICStubReg, ICStub::offsetOfStubCode()));
 }
 
 }  // namespace jit

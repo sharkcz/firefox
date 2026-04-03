@@ -1445,16 +1445,25 @@ void MacroAssembler::branchAdd32(Condition cond, T src, Register dest,
       Register scratch = temps.Acquire();
       move32(dest, scratch);
       add32(src, dest);
-      // Check 32-bit overflow: sign-extend both and compare.
-      as_extsw(scratch, scratch);
       as_extsw(SecondScratchReg, dest);
-      // If adding caused different sign from expected, overflow.
-      // Simple check: re-do the add from the original operand and check
-      // if sign-extending the result gives a different value.
       as_cmpd(dest, SecondScratchReg);
       ma_b(NotEqual, overflow);
       break;
     }
+    case NonZero:
+    case Zero:
+      add32(src, dest);
+      as_extsw(dest, dest);
+      as_cmpdi(dest, 0);
+      ma_b(cond == NonZero ? NotEqual : Equal, overflow);
+      break;
+    case Signed:
+    case NotSigned:
+      add32(src, dest);
+      as_extsw(dest, dest);
+      as_cmpdi(dest, 0);
+      ma_b(cond == Signed ? LessThan : GreaterThanOrEqual, overflow);
+      break;
     default:
       MOZ_CRASH("NYI");
   }
@@ -1480,6 +1489,13 @@ void MacroAssembler::branchSub32(Condition cond, T src, Register dest,
       as_extsw(dest, dest);
       as_cmpdi(dest, 0);
       ma_b(cond == NonZero ? NotEqual : Equal, overflow);
+      break;
+    case Signed:
+    case NotSigned:
+      sub32(src, dest);
+      as_extsw(dest, dest);
+      as_cmpdi(dest, 0);
+      ma_b(cond == Signed ? LessThan : GreaterThanOrEqual, overflow);
       break;
     default:
       MOZ_CRASH("NYI");

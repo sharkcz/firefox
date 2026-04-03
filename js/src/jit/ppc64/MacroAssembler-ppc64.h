@@ -1080,7 +1080,8 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   }
 
   FaultingCodeOffset loadPtr(const Address& address, Register dest) {
-    if (is_intN(address.offset, 16)) {
+    // as_ld (DS-form) requires 4-byte aligned offset.
+    if (is_intN(address.offset, 16) && !(address.offset & 0x3)) {
       return FaultingCodeOffset(
           as_ld(dest, address.base, address.offset).getOffset());
     }
@@ -1094,7 +1095,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     UseScratchRegisterScope temps(*this);
     Register scratch = temps.Acquire();
     computeScaledAddress(src, scratch);
-    if (is_intN(src.offset, 16)) {
+    if (is_intN(src.offset, 16) && !(src.offset & 0x3)) {
       return FaultingCodeOffset(as_ld(dest, scratch, src.offset).getOffset());
     }
     MOZ_ASSERT(scratch != dest);
@@ -1184,8 +1185,12 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   }
   [[nodiscard]] Register extractTag(const BaseIndex& address,
                                     Register scratch) {
-    computeScaledAddress(address, scratch);
-    loadPtr(Address(scratch, address.offset), scratch);
+    // Must use a scratch from the pool for the intermediate base address,
+    // because 'scratch' may be r0 which cannot be a base register.
+    UseScratchRegisterScope temps(*this);
+    Register base = temps.Acquire();
+    computeScaledAddress(address, base);
+    loadPtr(Address(base, address.offset), scratch);
     x_srdi(scratch, scratch, JSVAL_TAG_SHIFT);
     return scratch;
   }
@@ -1451,7 +1456,8 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     as_std(src, scratch, 0);
   }
   FaultingCodeOffset storePtr(Register src, const Address& address) {
-    if (is_intN(address.offset, 16)) {
+    // as_std (DS-form) requires 4-byte aligned offset.
+    if (is_intN(address.offset, 16) && !(address.offset & 0x3)) {
       return FaultingCodeOffset(
           as_std(src, address.base, address.offset).getOffset());
     }
@@ -1464,7 +1470,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     UseScratchRegisterScope temps(*this);
     Register scratch = temps.Acquire();
     computeScaledAddress(address, scratch);
-    if (is_intN(address.offset, 16)) {
+    if (is_intN(address.offset, 16) && !(address.offset & 0x3)) {
       return FaultingCodeOffset(
           as_std(src, scratch, address.offset).getOffset());
     }
