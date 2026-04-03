@@ -28,6 +28,7 @@ using namespace js;
 using namespace js::jit;
 
 using JS::GenericNaN;
+using mozilla::NegativeInfinity;
 
 namespace js {
 namespace jit {
@@ -38,7 +39,13 @@ CodeGeneratorPPC64::CodeGeneratorPPC64(MIRGenerator* gen, LIRGraph* graph,
     : CodeGeneratorShared(gen, graph, masm, codeMeta) {}
 
 Operand CodeGeneratorPPC64::ToOperand(const LAllocation& a) {
-  MOZ_CRASH("PPC64 CodeGenerator stub");
+  if (a.isGeneralReg()) {
+    return Operand(a.toGeneralReg()->reg());
+  }
+  if (a.isFloatReg()) {
+    return Operand(a.toFloatReg()->reg());
+  }
+  return Operand(ToAddress(a));
 }
 
 Operand CodeGeneratorPPC64::ToOperand(const LAllocation* a) {
@@ -46,173 +53,1469 @@ Operand CodeGeneratorPPC64::ToOperand(const LAllocation* a) {
 }
 
 MoveOperand CodeGeneratorPPC64::toMoveOperand(LAllocation a) const {
-  MOZ_CRASH("PPC64 CodeGenerator stub");
-}
-
-void CodeGeneratorPPC64::bailoutIfFalseBool(Register lhs, LSnapshot* snapshot) {
-  MOZ_CRASH("PPC64 CodeGenerator stub");
+  if (a.isGeneralReg()) {
+    return MoveOperand(ToRegister(a));
+  }
+  if (a.isFloatReg()) {
+    return MoveOperand(ToFloatRegister(a));
+  }
+  MoveOperand::Kind kind = a.isStackArea() ? MoveOperand::Kind::EffectiveAddress
+                                           : MoveOperand::Kind::Memory;
+  Address address = ToAddress(a);
+  MOZ_ASSERT((address.offset & 3) == 0);
+  return MoveOperand(address, kind);
 }
 
 void CodeGeneratorPPC64::bailoutFrom(Label* label, LSnapshot* snapshot) {
-  MOZ_CRASH("PPC64 CodeGenerator stub");
+  MOZ_ASSERT_IF(!masm.oom(), label->used());
+  MOZ_ASSERT_IF(!masm.oom(), !label->bound());
+
+  encode(snapshot);
+
+  InlineScriptTree* tree = snapshot->mir()->block()->trackedTree();
+  auto* ool = new (alloc()) LambdaOutOfLineCode([=, this](OutOfLineCode& ool) {
+    // Push snapshotOffset and make sure stack is aligned.
+    masm.subPtr(Imm32(sizeof(Value)), StackPointer);
+    masm.storePtr(ImmWord(snapshot->snapshotOffset()),
+                  Address(StackPointer, 0));
+    masm.jump(&deoptLabel_);
+  });
+  addOutOfLineCode(ool,
+                   new (alloc()) BytecodeSite(tree, tree->script()->code()));
+
+  masm.retarget(label, ool->entry());
 }
 
 void CodeGeneratorPPC64::bailout(LSnapshot* snapshot) {
-  MOZ_CRASH("PPC64 CodeGenerator stub");
+  Label label;
+  masm.jump(&label);
+  bailoutFrom(&label, snapshot);
+}
+
+void CodeGeneratorPPC64::bailoutIfFalseBool(Register lhs, LSnapshot* snapshot) {
+  Label bail;
+  masm.branchTest32(Assembler::Zero, lhs, Imm32(0xFF), &bail);
+  bailoutFrom(&bail, snapshot);
 }
 
 bool CodeGeneratorPPC64::generateOutOfLineCode() {
-  MOZ_CRASH("PPC64 CodeGenerator stub");
+  if (!CodeGeneratorShared::generateOutOfLineCode()) {
+    return false;
+  }
+
+  if (deoptLabel_.used()) {
+    masm.bind(&deoptLabel_);
+
+    // Frame size is stored in LR and pushed by GenerateBailoutThunk
+    // (via PushBailoutFrame -> pushReturnAddress -> mflr).
+    masm.movePtr(ImmWord(frameSize()), ScratchRegister);
+    masm.xs_mtlr(ScratchRegister);
+
+    TrampolinePtr handler = gen->jitRuntime()->getGenericBailoutHandler();
+    masm.jump(handler);
+  }
+
+  return !masm.oom();
 }
 
 void CodeGeneratorPPC64::branchToBlock(MBasicBlock* block) {
-  MOZ_CRASH("PPC64 CodeGenerator stub");
+  Label* label = skipTrivialBlocks(block)->lir()->label();
+  masm.jump(label);
 }
+
+class OutOfLineTableSwitch : public OutOfLineCodeBase<CodeGeneratorPPC64> {
+  MTableSwitch* mir_;
+  CodeLabel jumpLabel_;
+
+  void accept(CodeGeneratorPPC64* codegen) {
+    codegen->visitOutOfLineTableSwitch(this);
+  }
+
+ public:
+  explicit OutOfLineTableSwitch(MTableSwitch* mir) : mir_(mir) {}
+
+  MTableSwitch* mir() const { return mir_; }
+  CodeLabel* jumpLabel() { return &jumpLabel_; }
+};
 
 void CodeGeneratorPPC64::emitTableSwitchDispatch(MTableSwitch* mir,
                                                  Register index,
                                                  Register base) {
-  MOZ_CRASH("PPC64 CodeGenerator stub");
+  Label* defaultcase = skipTrivialBlocks(mir->getDefault())->lir()->label();
+
+  if (mir->low() != 0) {
+    masm.subPtr(Imm32(mir->low()), index);
+  }
+
+  int32_t cases = mir->numCases();
+  masm.branchPtr(Assembler::AboveOrEqual, index, ImmWord(cases), defaultcase);
+
+  OutOfLineTableSwitch* ool = new (alloc()) OutOfLineTableSwitch(mir);
+  addOutOfLineCode(ool, mir);
+
+  masm.mov(ool->jumpLabel(), base);
+
+  BaseIndex pointer(base, index, ScalePointer);
+  masm.branchToComputedAddress(pointer);
 }
 
 void CodeGeneratorPPC64::generateInvalidateEpilogue() {
-  MOZ_CRASH("PPC64 CodeGenerator stub");
+  for (size_t i = 0; i < sizeof(void*); i += Assembler::NopSize()) {
+    masm.nop();
+  }
+
+  masm.bind(&invalidate_);
+
+  // Push the return address (LR) onto the stack.
+  masm.pushReturnAddress();
+
+  invalidateEpilogueData_ = masm.pushWithPatch(ImmWord(uintptr_t(-1)));
+
+  TrampolinePtr thunk = gen->jitRuntime()->getInvalidationThunk();
+  masm.jump(thunk);
 }
 
 void CodeGeneratorPPC64::visitOutOfLineTableSwitch(OutOfLineTableSwitch* ool) {
-  MOZ_CRASH("PPC64 CodeGenerator stub");
+  MTableSwitch* mir = ool->mir();
+
+  masm.haltingAlign(sizeof(void*));
+  masm.bind(ool->jumpLabel());
+  masm.addCodeLabel(*ool->jumpLabel());
+
+  for (size_t i = 0; i < mir->numCases(); i++) {
+    LBlock* caseblock = skipTrivialBlocks(mir->getCase(i))->lir();
+    Label* caseheader = caseblock->label();
+    uint32_t caseoffset = caseheader->offset();
+
+    CodeLabel cl;
+    masm.writeCodePointer(&cl);
+    cl.target()->bind(caseoffset);
+    masm.addCodeLabel(cl);
+  }
 }
 
 void CodeGeneratorPPC64::visitOutOfLineWasmTruncateCheck(
     OutOfLineWasmTruncateCheck* ool) {
-  MOZ_CRASH("PPC64 CodeGenerator stub");
+  MOZ_CRASH("NYI - wasm truncate check");
 }
 
 void CodeGeneratorPPC64::emitBigIntPtrDiv(LBigIntPtrDiv* ins, Register dividend,
                                           Register divisor, Register output) {
-  MOZ_CRASH("PPC64 CodeGenerator stub");
+  masm.as_divd(output, dividend, divisor);
 }
 
 void CodeGeneratorPPC64::emitBigIntPtrMod(LBigIntPtrMod* ins, Register dividend,
                                           Register divisor, Register output) {
-  MOZ_CRASH("PPC64 CodeGenerator stub");
+  // PPC64 has no mod instruction. Synthesize: output = dividend -
+  // (dividend/divisor)*divisor
+  masm.as_divd(output, dividend, divisor);
+  masm.as_mulld(output, output, divisor);
+  masm.as_subf(output, output, dividend);  // subf: output = dividend - output
 }
 
 // ===============================================================
-// CodeGenerator::visit* stubs
+// Visitors: Box/Unbox
 
-void CodeGenerator::visitBox(LBox* box) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitUnbox(LUnbox* unbox) { MOZ_CRASH("PPC64: NYI"); }
+void CodeGenerator::visitBox(LBox* box) {
+  const LAllocation* in = box->getOperand(0);
+  ValueOperand result = ToOutValue(box);
 
-void CodeGenerator::visitAddI(LAddI* ins) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitAddIntPtr(LAddIntPtr* ins) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitAddI64(LAddI64* lir) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitSubI(LSubI* ins) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitSubIntPtr(LSubIntPtr* ins) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitSubI64(LSubI64* lir) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitMulI(LMulI* ins) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitMulIntPtr(LMulIntPtr* ins) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitMulI64(LMulI64* lir) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitDivI(LDivI* ins) { MOZ_CRASH("PPC64: NYI"); }
+  masm.moveValue(TypedOrValueRegister(box->type(), ToAnyRegister(in)), result);
+}
+
+void CodeGenerator::visitUnbox(LUnbox* unbox) {
+  MUnbox* mir = unbox->mir();
+
+  Register result = ToRegister(unbox->output());
+
+  if (mir->fallible()) {
+    ValueOperand value = ToValue(unbox->input());
+    Label bail;
+    switch (mir->type()) {
+      case MIRType::Int32:
+        masm.fallibleUnboxInt32(value, result, &bail);
+        break;
+      case MIRType::Boolean:
+        masm.fallibleUnboxBoolean(value, result, &bail);
+        break;
+      case MIRType::Object:
+        masm.fallibleUnboxObject(value, result, &bail);
+        break;
+      case MIRType::String:
+        masm.fallibleUnboxString(value, result, &bail);
+        break;
+      case MIRType::Symbol:
+        masm.fallibleUnboxSymbol(value, result, &bail);
+        break;
+      case MIRType::BigInt:
+        masm.fallibleUnboxBigInt(value, result, &bail);
+        break;
+      default:
+        MOZ_CRASH("Given MIRType cannot be unboxed.");
+    }
+    bailoutFrom(&bail, unbox->snapshot());
+    return;
+  }
+
+  LAllocation* input = unbox->getOperand(LUnbox::Input);
+  if (input->isGeneralReg()) {
+    Register inputReg = ToRegister(input);
+    switch (mir->type()) {
+      case MIRType::Int32:
+        masm.unboxInt32(ValueOperand(inputReg), result);
+        break;
+      case MIRType::Boolean:
+        masm.unboxBoolean(ValueOperand(inputReg), result);
+        break;
+      case MIRType::Object:
+        masm.unboxObject(ValueOperand(inputReg), result);
+        break;
+      case MIRType::String:
+        masm.unboxString(ValueOperand(inputReg), result);
+        break;
+      case MIRType::Symbol:
+        masm.unboxSymbol(ValueOperand(inputReg), result);
+        break;
+      case MIRType::BigInt:
+        masm.unboxBigInt(ValueOperand(inputReg), result);
+        break;
+      default:
+        MOZ_CRASH("Given MIRType cannot be unboxed.");
+    }
+    return;
+  }
+
+  Address inputAddr = ToAddress(input);
+  switch (mir->type()) {
+    case MIRType::Int32:
+      masm.unboxInt32(inputAddr, result);
+      break;
+    case MIRType::Boolean:
+      masm.unboxBoolean(inputAddr, result);
+      break;
+    case MIRType::Object:
+      masm.unboxObject(inputAddr, result);
+      break;
+    case MIRType::String:
+      masm.unboxString(inputAddr, result);
+      break;
+    case MIRType::Symbol:
+      masm.unboxSymbol(inputAddr, result);
+      break;
+    case MIRType::BigInt:
+      masm.unboxBigInt(inputAddr, result);
+      break;
+    default:
+      MOZ_CRASH("Given MIRType cannot be unboxed.");
+  }
+}
+
+// ===============================================================
+// Visitors: Integer Arithmetic
+
+void CodeGenerator::visitAddI(LAddI* ins) {
+  LAllocation* lhs = ins->getOperand(0);
+  LAllocation* rhs = ins->getOperand(1);
+  Register dest = ToRegister(ins->getDef(0));
+
+  if (rhs->isConstant()) {
+    Imm32 imm(ToInt32(rhs));
+    if (ins->snapshot()) {
+      masm.move32(ToRegister(lhs), dest);
+      Label overflow;
+      masm.branchAdd32(Assembler::Overflow, imm, dest, &overflow);
+      bailoutFrom(&overflow, ins->snapshot());
+    } else {
+      masm.add32(imm, ToRegister(lhs), dest);
+    }
+  } else {
+    if (ins->snapshot()) {
+      masm.move32(ToRegister(lhs), dest);
+      Label overflow;
+      masm.branchAdd32(Assembler::Overflow, ToRegister(rhs), dest, &overflow);
+      bailoutFrom(&overflow, ins->snapshot());
+    } else {
+      masm.move32(ToRegister(lhs), dest);
+      masm.add32(ToRegister(rhs), dest);
+    }
+  }
+}
+
+void CodeGenerator::visitAddIntPtr(LAddIntPtr* ins) {
+  Register dest = ToRegister(ins->getDef(0));
+  Register lhs = ToRegister(ins->getOperand(0));
+  const LAllocation* rhs = ins->getOperand(1);
+
+  if (rhs->isConstant()) {
+    if (lhs != dest) {
+      masm.movePtr(lhs, dest);
+    }
+    masm.addPtr(ImmWord(ToInt64(rhs)), dest);
+  } else {
+    if (lhs != dest) {
+      masm.movePtr(lhs, dest);
+    }
+    masm.addPtr(ToRegister(rhs), dest);
+  }
+}
+
+void CodeGenerator::visitAddI64(LAddI64* lir) {
+  Register dest = ToRegister(lir->getDef(0));
+  Register lhs = ToRegister(lir->getOperand(0));
+  const LAllocation* rhs = lir->getOperand(1);
+
+  if (rhs->isConstant()) {
+    if (lhs != dest) {
+      masm.movePtr(lhs, dest);
+    }
+    masm.addPtr(ImmWord(ToInt64(rhs)), dest);
+  } else {
+    if (lhs != dest) {
+      masm.movePtr(lhs, dest);
+    }
+    masm.addPtr(ToRegister(rhs), dest);
+  }
+}
+
+void CodeGenerator::visitSubI(LSubI* ins) {
+  LAllocation* lhs = ins->getOperand(0);
+  LAllocation* rhs = ins->getOperand(1);
+  Register dest = ToRegister(ins->getDef(0));
+
+  if (rhs->isConstant()) {
+    Imm32 imm(ToInt32(rhs));
+    if (ins->snapshot()) {
+      masm.move32(ToRegister(lhs), dest);
+      Label overflow;
+      masm.branchSub32(Assembler::Overflow, imm, dest, &overflow);
+      bailoutFrom(&overflow, ins->snapshot());
+    } else {
+      masm.move32(ToRegister(lhs), dest);
+      masm.sub32(imm, dest);
+    }
+  } else {
+    if (ins->snapshot()) {
+      masm.move32(ToRegister(lhs), dest);
+      Label overflow;
+      masm.branchSub32(Assembler::Overflow, ToRegister(rhs), dest, &overflow);
+      bailoutFrom(&overflow, ins->snapshot());
+    } else {
+      // sub32(src, dest): dest = dest - src. Need lhs - rhs.
+      if (ToRegister(lhs) != dest) {
+        masm.move32(ToRegister(lhs), dest);
+      }
+      masm.sub32(ToRegister(rhs), dest);
+    }
+  }
+}
+
+void CodeGenerator::visitSubIntPtr(LSubIntPtr* ins) {
+  Register dest = ToRegister(ins->getDef(0));
+  Register lhs = ToRegister(ins->getOperand(0));
+  const LAllocation* rhs = ins->getOperand(1);
+
+  if (lhs != dest) {
+    masm.movePtr(lhs, dest);
+  }
+
+  if (rhs->isConstant()) {
+    masm.subPtr(Imm32(ToInt64(rhs)), dest);
+  } else {
+    masm.subPtr(ToRegister(rhs), dest);
+  }
+}
+
+void CodeGenerator::visitSubI64(LSubI64* lir) {
+  Register dest = ToRegister(lir->getDef(0));
+  Register lhs = ToRegister(lir->getOperand(0));
+  const LAllocation* rhs = lir->getOperand(1);
+
+  if (lhs != dest) {
+    masm.movePtr(lhs, dest);
+  }
+
+  if (rhs->isConstant()) {
+    masm.subPtr(Imm32(ToInt64(rhs)), dest);
+  } else {
+    masm.subPtr(ToRegister(rhs), dest);
+  }
+}
+
+void CodeGenerator::visitMulI(LMulI* ins) {
+  Register dest = ToRegister(ins->getDef(0));
+  Register lhs = ToRegister(ins->getOperand(0));
+  const LAllocation* rhs = ins->getOperand(1);
+  MMul* mul = ins->mir();
+
+  if (rhs->isConstant()) {
+    int32_t constant = ToInt32(rhs);
+    Register src = lhs;
+
+    switch (constant) {
+      case -1:
+        if (mul->canOverflow()) {
+          Label ok;
+          masm.branchPtr(Assembler::NotEqual, lhs, ImmWord(INT32_MIN), &ok);
+          bailout(ins->snapshot());
+          masm.bind(&ok);
+        }
+        masm.as_neg(dest, src);
+        masm.as_extsw(dest, dest);
+        return;
+      case 0:
+        if (mul->canBeNegativeZero()) {
+          Label ok;
+          masm.branchPtr(Assembler::NotSigned, src, src, &ok);
+          bailout(ins->snapshot());
+          masm.bind(&ok);
+        }
+        masm.move32(Imm32(0), dest);
+        return;
+      case 1:
+        masm.move32(src, dest);
+        return;
+      case 2:
+        if (mul->canOverflow()) {
+          masm.move32(src, dest);
+          Label overflow;
+          masm.branchAdd32(Assembler::Overflow, dest, dest, &overflow);
+          bailoutFrom(&overflow, ins->snapshot());
+        } else {
+          masm.move32(src, dest);
+          masm.add32(dest, dest);
+        }
+        return;
+      default:
+        break;
+    }
+
+    // Check for power of 2 (positive).
+    uint32_t absCst = mozilla::Abs(constant);
+    if (absCst > 0 && (absCst & (absCst - 1)) == 0 && !mul->canOverflow()) {
+      uint32_t shift = mozilla::FloorLog2(absCst);
+      masm.x_slwi(dest, src, shift);
+      if (constant < 0) {
+        masm.as_neg(dest, dest);
+      }
+      masm.as_extsw(dest, dest);
+      return;
+    }
+
+    // General case.
+    if (mul->canOverflow()) {
+      masm.move32(src, dest);
+      Label overflow;
+      masm.branchMul32(Assembler::Overflow, Imm32(constant), dest, &overflow);
+      bailoutFrom(&overflow, ins->snapshot());
+    } else {
+      masm.move32(src, dest);
+      masm.mul32(Imm32(constant), dest);
+    }
+
+    // Check for negative zero.
+    if (mul->canBeNegativeZero() && constant <= 0) {
+      if (constant == 0) {
+        // Already handled above.
+      } else {
+        Label ok;
+        masm.branchPtr(Assembler::NotEqual, dest, ImmWord(0), &ok);
+        // dest is 0, check if lhs was negative.
+        bailoutCmp32(Assembler::Signed, src, src, ins->snapshot());
+        masm.bind(&ok);
+      }
+    }
+    return;
+  }
+
+  Register rhsReg = ToRegister(rhs);
+
+  if (mul->canOverflow()) {
+    masm.move32(lhs, dest);
+    Label overflow;
+    masm.branchMul32(Assembler::Overflow, rhsReg, dest, &overflow);
+    bailoutFrom(&overflow, ins->snapshot());
+  } else {
+    masm.move32(lhs, dest);
+    masm.mul32(rhsReg, dest);
+  }
+
+  if (mul->canBeNegativeZero()) {
+    Label done;
+    masm.branchPtr(Assembler::NotEqual, dest, ImmWord(0), &done);
+    // Result is 0. Check if lhs|rhs was negative.
+    masm.as_or_(ScratchRegister, lhs, rhsReg);
+    bailoutCmp32(Assembler::Signed, ScratchRegister, ScratchRegister,
+                 ins->snapshot());
+    masm.bind(&done);
+  }
+}
+
+void CodeGenerator::visitMulIntPtr(LMulIntPtr* ins) {
+  Register dest = ToRegister(ins->getDef(0));
+  Register lhs = ToRegister(ins->getOperand(0));
+  const LAllocation* rhs = ins->getOperand(1);
+
+  if (lhs != dest) {
+    masm.movePtr(lhs, dest);
+  }
+
+  if (rhs->isConstant()) {
+    masm.mulPtr(ImmWord(ToInt64(rhs)), dest);
+  } else {
+    masm.mulPtr(ToRegister(rhs), dest);
+  }
+}
+
+void CodeGenerator::visitMulI64(LMulI64* lir) {
+  Register dest = ToRegister(lir->getDef(0));
+  Register lhs = ToRegister(lir->getOperand(0));
+  const LAllocation* rhs = lir->getOperand(1);
+
+  if (lhs != dest) {
+    masm.movePtr(lhs, dest);
+  }
+
+  if (rhs->isConstant()) {
+    masm.mulPtr(ImmWord(ToInt64(rhs)), dest);
+  } else {
+    masm.mulPtr(ToRegister(rhs), dest);
+  }
+}
+
+void CodeGenerator::visitDivI(LDivI* ins) {
+  Register lhs = ToRegister(ins->lhs());
+  Register rhs = ToRegister(ins->rhs());
+  Register dest = ToRegister(ins->output());
+  Register temp = ToRegister(ins->temp0());
+  MDiv* mir = ins->mir();
+
+  Label done;
+
+  // Handle divide by zero.
+  if (mir->canBeDivideByZero()) {
+    if (mir->trapOnError()) {
+      Label nonZero;
+      masm.branchPtr(Assembler::NotEqual, rhs, ImmWord(0), &nonZero);
+      masm.wasmTrap(wasm::Trap::IntegerDivideByZero, mir->trapSiteDesc());
+      masm.bind(&nonZero);
+    } else if (mir->canTruncateInfinities()) {
+      Label nonZero;
+      masm.branchPtr(Assembler::NotEqual, rhs, ImmWord(0), &nonZero);
+      masm.move32(Imm32(0), dest);
+      masm.jump(&done);
+      masm.bind(&nonZero);
+    } else {
+      MOZ_ASSERT(mir->fallible());
+      bailoutCmp32(Assembler::Equal, rhs, Imm32(0), ins->snapshot());
+    }
+  }
+
+  // Handle INT32_MIN / -1 overflow.
+  if (mir->canBeNegativeOverflow()) {
+    Label notMinInt;
+    masm.branchPtr(Assembler::NotEqual, lhs, ImmWord(INT32_MIN), &notMinInt);
+    masm.branchPtr(Assembler::NotEqual, rhs, ImmWord(-1), &notMinInt);
+
+    if (mir->trapOnError()) {
+      masm.wasmTrap(wasm::Trap::IntegerOverflow, mir->trapSiteDesc());
+    } else if (mir->canTruncateOverflow()) {
+      masm.move32(Imm32(INT32_MIN), dest);
+      masm.jump(&done);
+    } else {
+      MOZ_ASSERT(mir->fallible());
+      bailout(ins->snapshot());
+    }
+    masm.bind(&notMinInt);
+  }
+
+  // Handle negative zero.
+  if (!mir->canTruncateNegativeZero() && mir->canBeNegativeZero()) {
+    Label ok;
+    masm.branchPtr(Assembler::NotEqual, lhs, ImmWord(0), &ok);
+    bailoutCmp32(Assembler::LessThan, rhs, Imm32(0), ins->snapshot());
+    masm.bind(&ok);
+  }
+
+  // Perform the division.
+  masm.as_divw(dest, lhs, rhs);
+  masm.as_extsw(dest, dest);
+
+  // Check remainder if not truncatable.
+  if (!mir->canTruncateRemainder()) {
+    // Compute remainder: temp = lhs - (dest * rhs)
+    masm.as_mullw(temp, dest, rhs);
+    masm.as_subf(temp, temp, lhs);  // temp = lhs - temp
+    bailoutCmp32(Assembler::NotEqual, temp, Imm32(0), ins->snapshot());
+  }
+
+  masm.bind(&done);
+}
+
 void CodeGenerator::visitDivPowTwoI(LDivPowTwoI* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  Register lhs = ToRegister(ins->numerator());
+  Register dest = ToRegister(ins->output());
+  Register tmp = ScratchRegister;
+  int32_t shift = ins->shift();
+
+  if (shift != 0) {
+    MDiv* mir = ins->mir();
+
+    if (!mir->isTruncated()) {
+      // If remainder != 0, bailout (check lower 'shift' bits).
+      masm.x_slwi(tmp, lhs, 32 - shift);
+      bailoutCmp32(Assembler::NotEqual, tmp, Imm32(0), ins->snapshot());
+    }
+
+    if (!mir->canBeNegativeDividend()) {
+      // Non-negative dividend: simple right shift.
+      masm.as_srawi(dest, lhs, shift);
+    } else {
+      // Need rounding adjustment for negative numbers.
+      // Add (1 << shift) - 1 if lhs is negative.
+      if (shift > 1) {
+        masm.as_srawi(tmp, lhs, 31);
+        masm.as_rlwinm(tmp, tmp, 0, 32 - shift, 31);
+      } else {
+        // shift == 1: extract sign bit into bit 31
+        masm.as_rlwinm(tmp, lhs, 1, 31, 31);
+      }
+      masm.add32(lhs, tmp);
+      masm.as_srawi(dest, tmp, shift);
+    }
+  } else {
+    masm.move32(lhs, dest);
+  }
 }
-void CodeGenerator::visitModI(LModI* ins) { MOZ_CRASH("PPC64: NYI"); }
+
+void CodeGenerator::visitModI(LModI* ins) {
+  Register lhs = ToRegister(ins->lhs());
+  Register rhs = ToRegister(ins->rhs());
+  Register dest = ToRegister(ins->output());
+  Register temp = ScratchRegister;
+  MMod* mir = ins->mir();
+  Label done;
+
+  // Handle divide by zero.
+  if (mir->canBeDivideByZero()) {
+    if (mir->isTruncated()) {
+      if (mir->trapOnError()) {
+        Label nonZero;
+        masm.branchPtr(Assembler::NotEqual, rhs, ImmWord(0), &nonZero);
+        masm.wasmTrap(wasm::Trap::IntegerDivideByZero, mir->trapSiteDesc());
+        masm.bind(&nonZero);
+      } else {
+        // Truncated division by zero yields integer zero.
+        masm.move32(rhs, dest);
+        Label nonZero;
+        masm.branchPtr(Assembler::NotEqual, rhs, ImmWord(0), &nonZero);
+        masm.jump(&done);
+        masm.bind(&nonZero);
+      }
+    } else {
+      MOZ_ASSERT(mir->fallible());
+      bailoutCmp32(Assembler::Equal, rhs, Imm32(0), ins->snapshot());
+    }
+  }
+
+  // Synthesize: dest = lhs - (lhs/rhs)*rhs
+  masm.as_divw(temp, lhs, rhs);
+  masm.as_mullw(temp, temp, rhs);
+  masm.as_subf(dest, temp, lhs);  // dest = lhs - temp
+
+  // If X%Y == 0 and X < 0, the result is -0, and we need to bail out.
+  if (mir->canBeNegativeDividend() && !mir->isTruncated()) {
+    MOZ_ASSERT(mir->fallible());
+    Label ok;
+    masm.branchPtr(Assembler::NotEqual, dest, ImmWord(0), &ok);
+    bailoutCmp32(Assembler::Signed, lhs, Imm32(0), ins->snapshot());
+    masm.bind(&ok);
+  }
+
+  masm.bind(&done);
+}
+
 void CodeGenerator::visitModPowTwoI(LModPowTwoI* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  Register in = ToRegister(ins->getOperand(0));
+  Register out = ToRegister(ins->getDef(0));
+  MMod* mir = ins->mir();
+  int32_t shift = ins->shift();
+  uint32_t mask = (uint32_t(1) << shift) - 1;
+
+  if (mir->canBeNegativeDividend() && !mir->isTruncated()) {
+    Label nonNeg;
+    masm.branchPtr(Assembler::NotEqual, in, ImmWord(0), &nonNeg);
+    // in == 0: mod is 0, check for negative zero.
+    bailoutCmp32(Assembler::Signed, in, in, ins->snapshot());
+    masm.bind(&nonNeg);
+  }
+
+  Label negative, done;
+  masm.branchPtr(Assembler::Signed, in, in, &negative);
+
+  // Positive case: just mask.
+  masm.and32(Imm32(mask), in, out);
+  masm.jump(&done);
+
+  // Negative case: negate, mask, negate back.
+  masm.bind(&negative);
+  masm.as_neg(out, in);
+  masm.and32(Imm32(mask), out);
+  masm.as_neg(out, out);
+  masm.as_extsw(out, out);
+
+  if (!mir->isTruncated() && mir->canBeNegativeDividend()) {
+    Label ok;
+    masm.branchPtr(Assembler::NotEqual, out, ImmWord(0), &ok);
+    bailout(ins->snapshot());
+    masm.bind(&ok);
+  }
+
+  masm.bind(&done);
 }
-void CodeGenerator::visitModMaskI(LModMaskI* ins) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitNegI(LNegI* ins) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitNegI64(LNegI64* ins) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitUDivOrMod(LUDivOrMod* ins) { MOZ_CRASH("PPC64: NYI"); }
+
+void CodeGenerator::visitModMaskI(LModMaskI* ins) {
+  MOZ_CRASH("PPC64: NYI: visitModMaskI");
+}
+
+void CodeGenerator::visitNegI(LNegI* ins) {
+  Register input = ToRegister(ins->input());
+  Register output = ToRegister(ins->output());
+  masm.as_neg(output, input);
+  masm.as_extsw(output, output);
+}
+
+void CodeGenerator::visitNegI64(LNegI64* ins) {
+  Register input = ToRegister64(ins->input()).reg;
+  Register output = ToOutRegister64(ins).reg;
+  masm.as_neg(output, input);
+}
+
+void CodeGenerator::visitUDivOrMod(LUDivOrMod* ins) {
+  Register lhs = ToRegister(ins->lhs());
+  Register rhs = ToRegister(ins->rhs());
+  Register output = ToRegister(ins->output());
+  Register temp = ScratchRegister;
+
+  // Division by zero check.
+  if (ins->canBeDivideByZero()) {
+    bailoutCmp32(Assembler::Equal, rhs, Imm32(0), ins->snapshot());
+  }
+
+  // Zero-extend both operands to 64 bits for unsigned divide.
+  masm.move32To64ZeroExtend(lhs, Register64(lhs));
+  masm.move32To64ZeroExtend(rhs, Register64(rhs));
+
+  if (ins->mir()->isDiv()) {
+    masm.as_divwu(output, lhs, rhs);
+  } else {
+    // Mod: output = lhs - (lhs/rhs)*rhs
+    masm.as_divwu(temp, lhs, rhs);
+    masm.as_mullw(temp, temp, rhs);
+    masm.as_subf(output, temp, lhs);  // output = lhs - temp
+  }
+
+  masm.as_extsw(output, output);
+
+  // Unsigned division can't produce negative zero, but
+  // check for negative zero if needed.
+  if (!ins->mir()->isTruncated()) {
+    Label ok;
+    masm.branchPtr(Assembler::NotEqual, output, ImmWord(0), &ok);
+    bailout(ins->snapshot());
+    masm.bind(&ok);
+  }
+}
+
 void CodeGenerator::visitDivOrModI64(LDivOrModI64* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  Register lhs = ToRegister(lir->getOperand(0));
+  Register rhs = ToRegister(lir->getOperand(1));
+  Register output = ToRegister(lir->output());
+
+  Label done;
+
+  // Division by zero trap.
+  if (lir->canBeDivideByZero()) {
+    Label nonZero;
+    masm.branchPtr(Assembler::NotEqual, rhs, ImmWord(0), &nonZero);
+    masm.wasmTrap(wasm::Trap::IntegerDivideByZero, lir->trapSiteDesc());
+    masm.bind(&nonZero);
+  }
+
+  // INT64_MIN / -1 overflow trap (for div only).
+  if (lir->canBeNegativeOverflow()) {
+    Label notMinInt;
+    masm.branchPtr(Assembler::NotEqual, lhs, ImmWord(INT64_MIN), &notMinInt);
+    masm.branchPtr(Assembler::NotEqual, rhs, ImmWord(-1), &notMinInt);
+    if (lir->mir()->isDiv()) {
+      masm.wasmTrap(wasm::Trap::IntegerOverflow, lir->trapSiteDesc());
+    } else {
+      masm.movePtr(ImmWord(0), output);
+      masm.jump(&done);
+    }
+    masm.bind(&notMinInt);
+  }
+
+  if (lir->mir()->isDiv()) {
+    masm.as_divd(output, lhs, rhs);
+  } else {
+    // Mod: output = lhs - (lhs/rhs)*rhs
+    masm.as_divd(output, lhs, rhs);
+    masm.as_mulld(output, output, rhs);
+    masm.as_subf(output, output, lhs);  // output = lhs - output
+  }
+
+  masm.bind(&done);
 }
+
 void CodeGenerator::visitUDivOrModI64(LUDivOrModI64* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  Register lhs = ToRegister(lir->getOperand(0));
+  Register rhs = ToRegister(lir->getOperand(1));
+  Register output = ToRegister(lir->output());
+
+  // Division by zero trap.
+  if (lir->canBeDivideByZero()) {
+    Label nonZero;
+    masm.branchPtr(Assembler::NotEqual, rhs, ImmWord(0), &nonZero);
+    masm.wasmTrap(wasm::Trap::IntegerDivideByZero, lir->trapSiteDesc());
+    masm.bind(&nonZero);
+  }
+
+  if (lir->mir()->isDiv()) {
+    masm.as_divdu(output, lhs, rhs);
+  } else {
+    // Mod: output = lhs - (lhs/rhs)*rhs
+    masm.as_divdu(output, lhs, rhs);
+    masm.as_mulld(output, output, rhs);
+    masm.as_subf(output, output, lhs);  // output = lhs - output
+  }
 }
 
-void CodeGenerator::visitBitNotI(LBitNotI* ins) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitBitNotI64(LBitNotI64* ins) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitBitOpI(LBitOpI* ins) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitBitOpI64(LBitOpI64* lir) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitShiftI(LShiftI* ins) { MOZ_CRASH("PPC64: NYI"); }
+// ===============================================================
+// Visitors: Bitwise
+
+void CodeGenerator::visitBitNotI(LBitNotI* ins) {
+  Register input = ToRegister(ins->input());
+  Register dest = ToRegister(ins->output());
+  masm.as_nor(dest, input, input);
+  masm.as_extsw(dest, dest);
+}
+
+void CodeGenerator::visitBitNotI64(LBitNotI64* ins) {
+  Register input = ToRegister64(ins->input()).reg;
+  Register dest = ToOutRegister64(ins).reg;
+  masm.as_nor(dest, input, input);
+}
+
+void CodeGenerator::visitBitOpI(LBitOpI* ins) {
+  Register dest = ToRegister(ins->getDef(0));
+  Register lhs = ToRegister(ins->getOperand(0));
+  const LAllocation* rhs = ins->getOperand(1);
+
+  switch (ins->bitop()) {
+    case JSOp::BitOr:
+      if (rhs->isConstant()) {
+        masm.or32(Imm32(ToInt32(rhs)), lhs, dest);
+      } else {
+        if (lhs != dest) {
+          masm.move32(lhs, dest);
+        }
+        masm.or32(ToRegister(rhs), dest);
+      }
+      break;
+    case JSOp::BitXor:
+      if (rhs->isConstant()) {
+        masm.xor32(Imm32(ToInt32(rhs)), lhs, dest);
+      } else {
+        if (lhs != dest) {
+          masm.move32(lhs, dest);
+        }
+        masm.xor32(ToRegister(rhs), dest);
+      }
+      break;
+    case JSOp::BitAnd:
+      if (rhs->isConstant()) {
+        masm.and32(Imm32(ToInt32(rhs)), lhs, dest);
+      } else {
+        if (lhs != dest) {
+          masm.move32(lhs, dest);
+        }
+        masm.and32(ToRegister(rhs), dest);
+      }
+      break;
+    default:
+      MOZ_CRASH("unexpected binary opcode");
+  }
+}
+
+void CodeGenerator::visitBitOpI64(LBitOpI64* lir) {
+  Register dest = ToRegister(lir->getDef(0));
+  Register lhs = ToRegister(lir->getOperand(0));
+  const LAllocation* rhs = lir->getOperand(1);
+
+  if (lhs != dest) {
+    masm.movePtr(Register(lhs), Register(dest));
+  }
+  switch (lir->bitop()) {
+    case JSOp::BitOr:
+      if (rhs->isConstant()) {
+        masm.or64(Imm64(ToInt64(rhs)), Register64(dest));
+      } else {
+        masm.or64(Register64(ToRegister(rhs)), Register64(dest));
+      }
+      break;
+    case JSOp::BitXor:
+      if (rhs->isConstant()) {
+        masm.xor64(Imm64(ToInt64(rhs)), Register64(dest));
+      } else {
+        masm.xor64(Register64(ToRegister(rhs)), Register64(dest));
+      }
+      break;
+    case JSOp::BitAnd:
+      if (rhs->isConstant()) {
+        masm.and64(Imm64(ToInt64(rhs)), Register64(dest));
+      } else {
+        masm.and64(Register64(ToRegister(rhs)), Register64(dest));
+      }
+      break;
+    default:
+      MOZ_CRASH("unexpected binary opcode");
+  }
+}
+
+void CodeGenerator::visitShiftI(LShiftI* ins) {
+  Register lhs = ToRegister(ins->lhs());
+  const LAllocation* rhs = ins->rhs();
+  Register dest = ToRegister(ins->output());
+
+  if (rhs->isConstant()) {
+    int32_t shift = ToInt32(rhs) & 0x1f;
+    switch (ins->bitop()) {
+      case JSOp::Lsh:
+        if (shift) {
+          masm.lshift32(Imm32(shift), lhs, dest);
+        } else {
+          masm.move32(lhs, dest);
+        }
+        break;
+      case JSOp::Rsh:
+        if (shift) {
+          masm.rshift32Arithmetic(Imm32(shift), lhs, dest);
+        } else {
+          masm.move32(lhs, dest);
+        }
+        break;
+      case JSOp::Ursh:
+        if (shift) {
+          masm.rshift32(Imm32(shift), lhs, dest);
+        } else {
+          // x >>> 0 can produce values that need to be treated as unsigned.
+          masm.move32(lhs, dest);
+        }
+        if (ins->mir()->toUrsh()->fallible()) {
+          // x >>> 0 can produce values that don't fit in signed int32.
+          bailoutCmp32(Assembler::LessThan, dest, Imm32(0), ins->snapshot());
+        }
+        break;
+      default:
+        MOZ_CRASH("unexpected shift opcode");
+    }
+  } else {
+    Register shiftReg = ToRegister(rhs);
+    if (lhs != dest) {
+      masm.move32(lhs, dest);
+    }
+    switch (ins->bitop()) {
+      case JSOp::Lsh:
+        masm.lshift32(shiftReg, dest);
+        break;
+      case JSOp::Rsh:
+        masm.rshift32Arithmetic(shiftReg, dest);
+        break;
+      case JSOp::Ursh:
+        masm.rshift32(shiftReg, dest);
+        if (ins->mir()->toUrsh()->fallible()) {
+          bailoutCmp32(Assembler::LessThan, dest, Imm32(0), ins->snapshot());
+        }
+        break;
+      default:
+        MOZ_CRASH("unexpected shift opcode");
+    }
+  }
+}
+
 void CodeGenerator::visitShiftIntPtr(LShiftIntPtr* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  Register lhs = ToRegister(ins->lhs());
+  Register dest = ToRegister(ins->output());
+
+  if (ins->rhs()->isConstant()) {
+    int32_t shift = int32_t(ins->rhs()->toConstant()->toInt64()) & 0x3f;
+    switch (ins->bitop()) {
+      case JSOp::Lsh:
+        if (shift) {
+          masm.lshiftPtr(Imm32(shift), lhs, dest);
+        } else {
+          masm.movePtr(lhs, dest);
+        }
+        break;
+      case JSOp::Rsh:
+        if (shift) {
+          masm.rshiftPtrArithmetic(Imm32(shift), lhs, dest);
+        } else {
+          masm.movePtr(lhs, dest);
+        }
+        break;
+      case JSOp::Ursh:
+        if (shift) {
+          masm.rshiftPtr(Imm32(shift), lhs, dest);
+        } else {
+          masm.movePtr(lhs, dest);
+        }
+        break;
+      default:
+        MOZ_CRASH("unexpected shift opcode");
+    }
+  } else {
+    Register shiftReg = ToRegister(ins->rhs());
+    if (lhs != dest) {
+      masm.movePtr(lhs, dest);
+    }
+    switch (ins->bitop()) {
+      case JSOp::Lsh:
+        masm.lshiftPtr(shiftReg, dest);
+        break;
+      case JSOp::Rsh:
+        masm.rshiftPtrArithmetic(shiftReg, dest);
+        break;
+      case JSOp::Ursh:
+        masm.rshiftPtr(shiftReg, dest);
+        break;
+      default:
+        MOZ_CRASH("unexpected shift opcode");
+    }
+  }
 }
-void CodeGenerator::visitShiftI64(LShiftI64* lir) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitUrshD(LUrshD* ins) { MOZ_CRASH("PPC64: NYI"); }
 
-void CodeGenerator::visitMathD(LMathD* math) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitMathF(LMathF* math) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitMinMaxD(LMinMaxD* ins) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitMinMaxF(LMinMaxF* ins) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitNegD(LNegD* ins) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitNegF(LNegF* ins) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitPowHalfD(LPowHalfD* ins) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitNotD(LNotD* ins) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitNotF(LNotF* ins) { MOZ_CRASH("PPC64: NYI"); }
+void CodeGenerator::visitShiftI64(LShiftI64* lir) {
+  Register lhs = ToRegister(lir->getOperand(0));
+  Register dest = ToRegister(lir->getDef(0));
+  const LAllocation* rhs = lir->getOperand(1);
 
-void CodeGenerator::visitCompareD(LCompareD* comp) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitCompareF(LCompareF* comp) { MOZ_CRASH("PPC64: NYI"); }
+  if (rhs->isConstant()) {
+    int32_t shift = int32_t(rhs->toConstant()->toInt64()) & 0x3f;
+    switch (lir->bitop()) {
+      case JSOp::Lsh:
+        if (shift) {
+          masm.lshiftPtr(Imm32(shift), lhs, dest);
+        } else {
+          masm.movePtr(lhs, dest);
+        }
+        break;
+      case JSOp::Rsh:
+        if (shift) {
+          masm.rshiftPtrArithmetic(Imm32(shift), lhs, dest);
+        } else {
+          masm.movePtr(lhs, dest);
+        }
+        break;
+      case JSOp::Ursh:
+        if (shift) {
+          masm.rshiftPtr(Imm32(shift), lhs, dest);
+        } else {
+          masm.movePtr(lhs, dest);
+        }
+        break;
+      default:
+        MOZ_CRASH("unexpected shift opcode");
+    }
+  } else {
+    Register shiftReg = ToRegister(rhs);
+    if (lhs != dest) {
+      masm.movePtr(lhs, dest);
+    }
+    switch (lir->bitop()) {
+      case JSOp::Lsh:
+        masm.lshiftPtr(shiftReg, dest);
+        break;
+      case JSOp::Rsh:
+        masm.rshiftPtrArithmetic(shiftReg, dest);
+        break;
+      case JSOp::Ursh:
+        masm.rshiftPtr(shiftReg, dest);
+        break;
+      default:
+        MOZ_CRASH("unexpected shift opcode");
+    }
+  }
+}
+
+void CodeGenerator::visitUrshD(LUrshD* ins) {
+  Register lhs = ToRegister(ins->lhs());
+  const LAllocation* rhs = ins->rhs();
+  FloatRegister dest = ToFloatRegister(ins->output());
+
+  Register temp = ToRegister(ins->temp0());
+
+  if (rhs->isConstant()) {
+    int32_t shift = ToInt32(rhs) & 0x1f;
+    if (shift) {
+      masm.rshift32(Imm32(shift), lhs, temp);
+    } else {
+      masm.move32(lhs, temp);
+    }
+  } else {
+    masm.move32(lhs, temp);
+    masm.rshift32(ToRegister(rhs), temp);
+  }
+
+  masm.convertUInt32ToDouble(temp, dest);
+}
+
+// ===============================================================
+// Visitors: Floating-point arithmetic
+
+void CodeGenerator::visitMathD(LMathD* math) {
+  FloatRegister lhs = ToFloatRegister(math->lhs());
+  FloatRegister rhs = ToFloatRegister(math->rhs());
+  FloatRegister dest = ToFloatRegister(math->output());
+
+  switch (math->jsop()) {
+    case JSOp::Add:
+      masm.as_fadd(dest, lhs, rhs);
+      break;
+    case JSOp::Sub:
+      masm.as_fsub(dest, lhs, rhs);
+      break;
+    case JSOp::Mul:
+      masm.as_fmul(dest, lhs, rhs);
+      break;
+    case JSOp::Div:
+      masm.as_fdiv(dest, lhs, rhs);
+      break;
+    default:
+      MOZ_CRASH("unexpected double opcode");
+  }
+}
+
+void CodeGenerator::visitMathF(LMathF* math) {
+  FloatRegister lhs = ToFloatRegister(math->lhs());
+  FloatRegister rhs = ToFloatRegister(math->rhs());
+  FloatRegister dest = ToFloatRegister(math->output());
+
+  switch (math->jsop()) {
+    case JSOp::Add:
+      masm.as_fadds(dest, lhs, rhs);
+      break;
+    case JSOp::Sub:
+      masm.as_fsubs(dest, lhs, rhs);
+      break;
+    case JSOp::Mul:
+      masm.as_fmuls(dest, lhs, rhs);
+      break;
+    case JSOp::Div:
+      masm.as_fdivs(dest, lhs, rhs);
+      break;
+    default:
+      MOZ_CRASH("unexpected float32 opcode");
+  }
+}
+
+void CodeGenerator::visitMinMaxD(LMinMaxD* ins) {
+  FloatRegister first = ToFloatRegister(ins->first());
+  FloatRegister second = ToFloatRegister(ins->second());
+  FloatRegister output = ToFloatRegister(ins->output());
+
+  MOZ_ASSERT(first == output);
+  if (ins->mir()->isMax()) {
+    masm.maxDouble(second, first, /* handleNaN = */ true);
+  } else {
+    masm.minDouble(second, first, /* handleNaN = */ true);
+  }
+}
+
+void CodeGenerator::visitMinMaxF(LMinMaxF* ins) {
+  FloatRegister first = ToFloatRegister(ins->first());
+  FloatRegister second = ToFloatRegister(ins->second());
+  FloatRegister output = ToFloatRegister(ins->output());
+
+  MOZ_ASSERT(first == output);
+  if (ins->mir()->isMax()) {
+    masm.maxFloat32(second, first, /* handleNaN = */ true);
+  } else {
+    masm.minFloat32(second, first, /* handleNaN = */ true);
+  }
+}
+
+void CodeGenerator::visitNegD(LNegD* ins) {
+  FloatRegister input = ToFloatRegister(ins->input());
+  FloatRegister output = ToFloatRegister(ins->output());
+  masm.as_fneg(output, input);
+}
+
+void CodeGenerator::visitNegF(LNegF* ins) {
+  FloatRegister input = ToFloatRegister(ins->input());
+  FloatRegister output = ToFloatRegister(ins->output());
+  masm.as_fneg(output, input);
+}
+
+void CodeGenerator::visitPowHalfD(LPowHalfD* ins) {
+  FloatRegister input = ToFloatRegister(ins->input());
+  FloatRegister output = ToFloatRegister(ins->output());
+
+  Label done, skip;
+
+  // Check for -Infinity.
+  masm.loadConstantDouble(NegativeInfinity<double>(), ScratchDoubleReg);
+  masm.branchDouble(Assembler::DoubleNotEqualOrUnordered, input,
+                    ScratchDoubleReg, &skip);
+  masm.loadConstantDouble(std::numeric_limits<double>::infinity(), output);
+  masm.jump(&done);
+
+  masm.bind(&skip);
+  // Add 0.0 to handle -0.
+  masm.loadConstantDouble(0.0, ScratchDoubleReg);
+  masm.as_fadd(output, input, ScratchDoubleReg);
+  masm.as_fsqrt(output, output);
+
+  masm.bind(&done);
+}
+
+void CodeGenerator::visitNotD(LNotD* ins) {
+  FloatRegister input = ToFloatRegister(ins->input());
+  Register dest = ToRegister(ins->output());
+
+  masm.loadConstantDouble(0.0, ScratchDoubleReg);
+  masm.as_fcmpu(input, ScratchDoubleReg);
+  masm.ma_cmp_set_dbl(dest, Assembler::DoubleEqualOrUnordered);
+}
+
+void CodeGenerator::visitNotF(LNotF* ins) {
+  FloatRegister input = ToFloatRegister(ins->input());
+  Register dest = ToRegister(ins->output());
+
+  masm.loadConstantFloat32(0.0f, ScratchFloat32Reg);
+  masm.as_fcmpu(input, ScratchFloat32Reg);
+  masm.ma_cmp_set_dbl(dest, Assembler::DoubleEqualOrUnordered);
+}
+
+// ===============================================================
+// Visitors: FP comparisons and branches
+
+void CodeGenerator::visitCompareD(LCompareD* comp) {
+  FloatRegister lhs = ToFloatRegister(comp->left());
+  FloatRegister rhs = ToFloatRegister(comp->right());
+  Register dest = ToRegister(comp->output());
+  Assembler::DoubleCondition cond =
+      comp->mir()->jsop() == JSOp::StrictEq ? Assembler::DoubleEqual
+      : comp->mir()->jsop() == JSOp::StrictNe
+          ? Assembler::DoubleNotEqualOrUnordered
+          : JSOpToDoubleCondition(comp->mir()->jsop());
+
+  masm.as_fcmpu(lhs, rhs);
+  masm.ma_cmp_set_dbl(dest, cond);
+}
+
+void CodeGenerator::visitCompareF(LCompareF* comp) {
+  FloatRegister lhs = ToFloatRegister(comp->left());
+  FloatRegister rhs = ToFloatRegister(comp->right());
+  Register dest = ToRegister(comp->output());
+  Assembler::DoubleCondition cond =
+      comp->mir()->jsop() == JSOp::StrictEq ? Assembler::DoubleEqual
+      : comp->mir()->jsop() == JSOp::StrictNe
+          ? Assembler::DoubleNotEqualOrUnordered
+          : JSOpToDoubleCondition(comp->mir()->jsop());
+
+  masm.as_fcmpu(lhs, rhs);
+  masm.ma_cmp_set_dbl(dest, cond);
+}
+
 void CodeGenerator::visitCompareDAndBranch(LCompareDAndBranch* comp) {
-  MOZ_CRASH("PPC64: NYI");
+  FloatRegister lhs = ToFloatRegister(comp->left());
+  FloatRegister rhs = ToFloatRegister(comp->right());
+
+  Assembler::DoubleCondition cond =
+      JSOpToDoubleCondition(comp->cmpMir()->jsop());
+  MBasicBlock* ifTrue = comp->ifTrue();
+  MBasicBlock* ifFalse = comp->ifFalse();
+
+  if (isNextBlock(ifFalse->lir())) {
+    branchToBlock(Assembler::DoubleFloat, cond, lhs, rhs, ifTrue);
+  } else {
+    branchToBlock(Assembler::DoubleFloat, Assembler::InvertCondition(cond), lhs,
+                  rhs, ifFalse);
+    jumpToBlock(ifTrue);
+  }
 }
+
 void CodeGenerator::visitCompareFAndBranch(LCompareFAndBranch* comp) {
-  MOZ_CRASH("PPC64: NYI");
+  FloatRegister lhs = ToFloatRegister(comp->left());
+  FloatRegister rhs = ToFloatRegister(comp->right());
+
+  Assembler::DoubleCondition cond =
+      JSOpToDoubleCondition(comp->cmpMir()->jsop());
+  MBasicBlock* ifTrue = comp->ifTrue();
+  MBasicBlock* ifFalse = comp->ifFalse();
+
+  if (isNextBlock(ifFalse->lir())) {
+    branchToBlock(Assembler::SingleFloat, cond, lhs, rhs, ifTrue);
+  } else {
+    branchToBlock(Assembler::SingleFloat, Assembler::InvertCondition(cond), lhs,
+                  rhs, ifFalse);
+    jumpToBlock(ifTrue);
+  }
 }
+
 void CodeGenerator::visitTestDAndBranch(LTestDAndBranch* test) {
-  MOZ_CRASH("PPC64: NYI");
+  FloatRegister input = ToFloatRegister(test->input());
+
+  MBasicBlock* ifTrue = test->ifTrue();
+  MBasicBlock* ifFalse = test->ifFalse();
+
+  masm.loadConstantDouble(0.0, ScratchDoubleReg);
+
+  if (isNextBlock(ifFalse->lir())) {
+    branchToBlock(Assembler::DoubleFloat, Assembler::DoubleNotEqual, input,
+                  ScratchDoubleReg, ifTrue);
+  } else {
+    branchToBlock(Assembler::DoubleFloat, Assembler::DoubleEqualOrUnordered,
+                  input, ScratchDoubleReg, ifFalse);
+    jumpToBlock(ifTrue);
+  }
 }
+
 void CodeGenerator::visitTestFAndBranch(LTestFAndBranch* test) {
-  MOZ_CRASH("PPC64: NYI");
+  FloatRegister input = ToFloatRegister(test->input());
+
+  MBasicBlock* ifTrue = test->ifTrue();
+  MBasicBlock* ifFalse = test->ifFalse();
+
+  masm.loadConstantFloat32(0.0f, ScratchFloat32Reg);
+
+  if (isNextBlock(ifFalse->lir())) {
+    branchToBlock(Assembler::SingleFloat, Assembler::DoubleNotEqual, input,
+                  ScratchFloat32Reg, ifTrue);
+  } else {
+    branchToBlock(Assembler::SingleFloat, Assembler::DoubleEqualOrUnordered,
+                  input, ScratchFloat32Reg, ifFalse);
+    jumpToBlock(ifTrue);
+  }
 }
+
+// ===============================================================
+// Visitors: Truncation
 
 void CodeGenerator::visitTruncateDToInt32(LTruncateDToInt32* ins) {
-  MOZ_CRASH("PPC64: NYI");
-}
-void CodeGenerator::visitTruncateFToInt32(LTruncateFToInt32* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  emitTruncateDouble(ToFloatRegister(ins->input()), ToRegister(ins->output()),
+                     ins->mir());
 }
 
+void CodeGenerator::visitTruncateFToInt32(LTruncateFToInt32* ins) {
+  emitTruncateFloat32(ToFloatRegister(ins->input()), ToRegister(ins->output()),
+                      ins->mir());
+}
+
+// ===============================================================
+// Visitors: Int64 / Wasm type conversions
+
 void CodeGenerator::visitExtendInt32ToInt64(LExtendInt32ToInt64* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  Register input = ToRegister(lir->input());
+  Register output = ToRegister(lir->output());
+
+  if (lir->mir()->isUnsigned()) {
+    masm.move32To64ZeroExtend(input, Register64(output));
+  } else {
+    masm.as_extsw(output, input);
+  }
 }
+
 void CodeGenerator::visitWrapInt64ToInt32(LWrapInt64ToInt32* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  const LInt64Allocation input = lir->input();
+  Register output = ToRegister(lir->output());
+
+  if (lir->mir()->bottomHalf()) {
+    if (input.value().isMemory()) {
+      masm.load32(ToAddress(input), output);
+    } else {
+      masm.move64To32(ToRegister64(input), output);
+    }
+  } else {
+    MOZ_CRASH("PPC64: Not implemented - topHalf");
+  }
 }
+
 void CodeGenerator::visitSignExtendInt64(LSignExtendInt64* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  Register64 input = ToRegister64(lir->input());
+  Register64 output = ToOutRegister64(lir);
+
+  switch (lir->mir()->mode()) {
+    case MSignExtendInt64::Byte:
+      masm.as_extsb(output.reg, input.reg);
+      break;
+    case MSignExtendInt64::Half:
+      masm.as_extsh(output.reg, input.reg);
+      break;
+    case MSignExtendInt64::Word:
+      masm.as_extsw(output.reg, input.reg);
+      break;
+  }
 }
+
 void CodeGenerator::visitWasmExtendU32Index(LWasmExtendU32Index* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  Register input = ToRegister(lir->input());
+  Register output = ToRegister(lir->output());
+  masm.move32To64ZeroExtend(input, Register64(output));
 }
+
 void CodeGenerator::visitWasmWrapU32Index(LWasmWrapU32Index* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  Register input = ToRegister(lir->input());
+  Register output = ToRegister(lir->output());
+  masm.move32(input, output);
 }
+
 void CodeGenerator::visitWasmTruncateToInt32(LWasmTruncateToInt32* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_CRASH("PPC64: NYI - wasm truncate to int32");
 }
+
 void CodeGenerator::visitWasmTruncateToInt64(LWasmTruncateToInt64* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_CRASH("PPC64: NYI - wasm truncate to int64");
 }
+
 void CodeGenerator::visitInt64ToFloatingPoint(LInt64ToFloatingPoint* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  Register64 input = ToRegister64(lir->input());
+  FloatRegister output = ToFloatRegister(lir->output());
+  MIRType outputType = lir->mir()->type();
+
+  masm.convertInt64ToDouble(input, output);
+  if (outputType == MIRType::Float32) {
+    masm.convertDoubleToFloat32(output, output);
+  }
 }
+
 void CodeGenerator::visitWasmUint32ToDouble(LWasmUint32ToDouble* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  Register input = ToRegister(lir->input());
+  FloatRegister output = ToFloatRegister(lir->output());
+  masm.convertUInt32ToDouble(input, output);
 }
+
 void CodeGenerator::visitWasmUint32ToFloat32(LWasmUint32ToFloat32* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  Register input = ToRegister(lir->input());
+  FloatRegister output = ToFloatRegister(lir->output());
+  masm.convertUInt32ToFloat32(input, output);
 }
+
 void CodeGenerator::visitWasmBuiltinTruncateDToInt32(
     LWasmBuiltinTruncateDToInt32* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  emitTruncateDouble(ToFloatRegister(lir->getOperand(0)),
+                     ToRegister(lir->getDef(0)), lir->mir());
 }
+
 void CodeGenerator::visitWasmBuiltinTruncateFToInt32(
     LWasmBuiltinTruncateFToInt32* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  emitTruncateFloat32(ToFloatRegister(lir->getOperand(0)),
+                      ToRegister(lir->getDef(0)), lir->mir());
 }
+
+// ===============================================================
+// Visitors: Wasm load/store (stubs for now)
 
 void CodeGenerator::visitWasmLoad(LWasmLoad* lir) { MOZ_CRASH("PPC64: NYI"); }
 void CodeGenerator::visitWasmStore(LWasmStore* lir) { MOZ_CRASH("PPC64: NYI"); }
@@ -252,55 +1555,112 @@ void CodeGenerator::visitWasmAddOffset64(LWasmAddOffset64* lir) {
   MOZ_CRASH("PPC64: NYI");
 }
 
+// ===============================================================
+// Visitors: Effective Address
+
 void CodeGenerator::visitEffectiveAddress2(LEffectiveAddress2* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  const MEffectiveAddress2* mir = ins->mir();
+  Register output = ToRegister(ins->output());
+
+  // EA = index * scale + displacement (no base register)
+  masm.movePtr(ImmWord(0), output);
+  BaseIndex addr(output, ToRegister(ins->index()), mir->scale(),
+                 mir->displacement());
+  masm.computeEffectiveAddress(addr, output);
+  // Sign-extend to 32-bit
+  masm.as_extsw(output, output);
 }
+
 void CodeGenerator::visitEffectiveAddress3(LEffectiveAddress3* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  const MEffectiveAddress3* mir = ins->mir();
+  Register output = ToRegister(ins->output());
+
+  BaseIndex addr(ToRegister(ins->base()), ToRegister(ins->index()),
+                 mir->scale(), mir->displacement());
+  masm.computeEffectiveAddress(addr, output);
+  // Sign-extend to 32-bit
+  masm.as_extsw(output, output);
 }
 
 void CodeGenerator::visitWasmMulI64WideHI64(LWasmMulI64WideHI64* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  Register lhs = ToRegister(ins->lhs());
+  Register rhs = ToRegister(ins->rhs());
+  Register output = ToRegister(ins->output());
+
+  if (ins->isSigned()) {
+    masm.as_mulhd(output, lhs, rhs);
+  } else {
+    masm.as_mulhdu(output, lhs, rhs);
+  }
 }
 
-// Typed Array Atomics
+// ===============================================================
+// Visitors: Typed Array Atomics
+
 void CodeGenerator::visitCompareExchangeTypedArrayElement(
     LCompareExchangeTypedArrayElement* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_CRASH("PPC64: NYI - typed array atomics");
 }
+
 void CodeGenerator::visitAtomicExchangeTypedArrayElement(
     LAtomicExchangeTypedArrayElement* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_CRASH("PPC64: NYI - typed array atomics");
 }
+
 void CodeGenerator::visitAtomicTypedArrayElementBinop(
     LAtomicTypedArrayElementBinop* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_CRASH("PPC64: NYI - typed array atomics");
 }
+
 void CodeGenerator::visitAtomicTypedArrayElementBinopForEffect(
     LAtomicTypedArrayElementBinopForEffect* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_CRASH("PPC64: NYI - typed array atomics");
 }
+
 void CodeGenerator::visitCompareExchangeTypedArrayElement64(
     LCompareExchangeTypedArrayElement64* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_CRASH("PPC64: NYI - typed array atomics64");
 }
+
 void CodeGenerator::visitAtomicExchangeTypedArrayElement64(
     LAtomicExchangeTypedArrayElement64* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_CRASH("PPC64: NYI - typed array atomics64");
 }
+
 void CodeGenerator::visitAtomicTypedArrayElementBinop64(
     LAtomicTypedArrayElementBinop64* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_CRASH("PPC64: NYI - typed array atomics64");
 }
+
 void CodeGenerator::visitAtomicTypedArrayElementBinopForEffect64(
     LAtomicTypedArrayElementBinopForEffect64* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_CRASH("PPC64: NYI - typed array atomics64");
 }
+
 void CodeGenerator::visitAtomicLoad64(LAtomicLoad64* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  Register elements = ToRegister(lir->elements());
+  Register64 out = ToOutRegister64(lir);
+  Scalar::Type storageType = lir->mir()->storageType();
+
+  auto source = ToAddressOrBaseIndex(elements, lir->index(), storageType);
+
+  auto sync = Synchronization::Load();
+  masm.memoryBarrierBefore(sync);
+  source.match([&](const auto& source) { masm.load64(source, out); });
+  masm.memoryBarrierAfter(sync);
 }
+
 void CodeGenerator::visitAtomicStore64(LAtomicStore64* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  Register elements = ToRegister(lir->elements());
+  Register64 value = ToRegister64(lir->value());
+  Scalar::Type writeType = lir->mir()->writeType();
+
+  auto dest = ToAddressOrBaseIndex(elements, lir->index(), writeType);
+
+  auto sync = Synchronization::Store();
+  masm.memoryBarrierBefore(sync);
+  dest.match([&](const auto& dest) { masm.store64(value, dest); });
+  masm.memoryBarrierAfter(sync);
 }
 
 // Wasm Atomics

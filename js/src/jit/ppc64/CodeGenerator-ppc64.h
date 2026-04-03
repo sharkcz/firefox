@@ -64,11 +64,23 @@ class CodeGeneratorPPC64 : public CodeGeneratorShared {
   template <typename T>
   void branchToBlock(Assembler::Condition cond, Register lhs, T rhs,
                      MBasicBlock* mir) {
-    MOZ_CRASH("PPC64: NYI");
+    Label* label = skipTrivialBlocks(mir)->lir()->label();
+    masm.branch32(cond, lhs, rhs, label);
   }
   void branchToBlock(Assembler::DoubleCondition cond, FloatRegister lhs,
                      FloatRegister rhs, MBasicBlock* mir) {
-    MOZ_CRASH("PPC64: NYI");
+    Label* label = skipTrivialBlocks(mir)->lir()->label();
+    masm.branchDouble(cond, lhs, rhs, label);
+  }
+  void branchToBlock(Assembler::FloatFormat fmt,
+                     Assembler::DoubleCondition cond, FloatRegister lhs,
+                     FloatRegister rhs, MBasicBlock* mir) {
+    Label* label = skipTrivialBlocks(mir)->lir()->label();
+    if (fmt == Assembler::DoubleFloat) {
+      masm.branchDouble(cond, lhs, rhs, label);
+    } else {
+      masm.branchFloat(cond, lhs, rhs, label);
+    }
   }
 
   void emitTableSwitchDispatch(MTableSwitch* mir, Register index,

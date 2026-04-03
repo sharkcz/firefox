@@ -1452,9 +1452,7 @@ template void MacroAssembler::storeUnboxedValue(
 
 void MacroAssembler::comment(const char* msg) {}
 
-void MacroAssembler::speculationBarrier() {
-  MOZ_CRASH("speculationBarrier NYI");
-}
+void MacroAssembler::speculationBarrier() { MOZ_CRASH(); }
 
 void MacroAssembler::atomicPause() { nop(); }
 

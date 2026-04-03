@@ -794,22 +794,76 @@ void MacroAssembler::maxPtr(Register lhs, ImmWord rhs, Register dest) {
 
 void MacroAssembler::minFloat32(FloatRegister other, FloatRegister srcDest,
                                 bool handleNaN) {
-  MOZ_CRASH("PPC64: NYI");
+  Label done, nan, selectOther;
+  as_fcmpu(srcDest, other);
+  if (handleNaN) {
+    ma_b(Assembler::DoubleUnordered, &nan);
+  }
+  // srcDest <= other: keep srcDest. srcDest > other: select other.
+  ma_b(Assembler::DoubleLessThanOrEqual, &done);
+  as_fmr(srcDest, other);
+  jump(&done);
+
+  if (handleNaN) {
+    bind(&nan);
+    // Canonicalize NaN: 0 - 0 = +0, then add both to propagate NaN.
+    as_fadds(srcDest, srcDest, other);
+  }
+  bind(&done);
 }
 
 void MacroAssembler::minDouble(FloatRegister other, FloatRegister srcDest,
                                bool handleNaN) {
-  MOZ_CRASH("PPC64: NYI");
+  Label done, nan;
+  as_fcmpu(srcDest, other);
+  if (handleNaN) {
+    ma_b(Assembler::DoubleUnordered, &nan);
+  }
+  ma_b(Assembler::DoubleLessThanOrEqual, &done);
+  as_fmr(srcDest, other);
+  jump(&done);
+
+  if (handleNaN) {
+    bind(&nan);
+    as_fadd(srcDest, srcDest, other);
+  }
+  bind(&done);
 }
 
 void MacroAssembler::maxFloat32(FloatRegister other, FloatRegister srcDest,
                                 bool handleNaN) {
-  MOZ_CRASH("PPC64: NYI");
+  Label done, nan;
+  as_fcmpu(srcDest, other);
+  if (handleNaN) {
+    ma_b(Assembler::DoubleUnordered, &nan);
+  }
+  ma_b(Assembler::DoubleGreaterThanOrEqual, &done);
+  as_fmr(srcDest, other);
+  jump(&done);
+
+  if (handleNaN) {
+    bind(&nan);
+    as_fadds(srcDest, srcDest, other);
+  }
+  bind(&done);
 }
 
 void MacroAssembler::maxDouble(FloatRegister other, FloatRegister srcDest,
                                bool handleNaN) {
-  MOZ_CRASH("PPC64: NYI");
+  Label done, nan;
+  as_fcmpu(srcDest, other);
+  if (handleNaN) {
+    ma_b(Assembler::DoubleUnordered, &nan);
+  }
+  ma_b(Assembler::DoubleGreaterThanOrEqual, &done);
+  as_fmr(srcDest, other);
+  jump(&done);
+
+  if (handleNaN) {
+    bind(&nan);
+    as_fadd(srcDest, srcDest, other);
+  }
+  bind(&done);
 }
 
 // ===============================================================
@@ -1402,12 +1456,18 @@ void MacroAssembler::branchFloat(DoubleCondition cond, FloatRegister lhs,
 void MacroAssembler::branchTruncateFloat32MaybeModUint32(FloatRegister src,
                                                          Register dest,
                                                          Label* fail) {
-  MOZ_CRASH("PPC64: NYI");
+  // Convert float32 to int64 (truncating toward zero), fail on NaN/overflow.
+  as_fctidz(ScratchDoubleReg, src);
+  as_mfvsrd(dest, ScratchDoubleReg);
+  // fctidz saturates to INT64_MIN on NaN/overflow. Detect that.
+  asMasm().branchPtr(Assembler::Equal, dest, ImmWord(int64_t(INT64_MIN)), fail);
+  // Truncate to uint32 (keep low 32 bits).
+  as_rldicl(dest, dest, 0, 32);
 }
 
 void MacroAssembler::branchTruncateFloat32ToInt32(FloatRegister src,
                                                   Register dest, Label* fail) {
-  MOZ_CRASH("PPC64: NYI");
+  convertFloat32ToInt32(src, dest, fail, false);
 }
 
 void MacroAssembler::branchDouble(DoubleCondition cond, FloatRegister lhs,
@@ -1419,12 +1479,18 @@ void MacroAssembler::branchDouble(DoubleCondition cond, FloatRegister lhs,
 void MacroAssembler::branchTruncateDoubleMaybeModUint32(FloatRegister src,
                                                         Register dest,
                                                         Label* fail) {
-  MOZ_CRASH("PPC64: NYI");
+  // Convert double to int64 (truncating toward zero), fail on NaN/overflow.
+  as_fctidz(ScratchDoubleReg, src);
+  as_mfvsrd(dest, ScratchDoubleReg);
+  // fctidz saturates to INT64_MIN on NaN/overflow. Detect that.
+  asMasm().branchPtr(Assembler::Equal, dest, ImmWord(int64_t(INT64_MIN)), fail);
+  // Truncate to uint32 (keep low 32 bits).
+  as_rldicl(dest, dest, 0, 32);
 }
 
 void MacroAssembler::branchTruncateDoubleToInt32(FloatRegister src,
                                                  Register dest, Label* fail) {
-  MOZ_CRASH("PPC64: NYI");
+  convertDoubleToInt32(src, dest, fail, false);
 }
 
 void MacroAssembler::branchInt64NotInPtrRange(Register64 src, Label* label) {
@@ -1539,14 +1605,16 @@ void MacroAssembler::branchAddPtr(Condition cond, T src, Register dest,
   if (cond == Overflow) {
     UseScratchRegisterScope temps(asMasm());
     Register scratch = temps.Acquire();
-    movePtr(dest, scratch);
-    addPtr(src, dest);
-    // 64-bit overflow detection: check if signs of operands are same
-    // but sign of result differs. For now, use a simpler approach.
-    as_xor_(SecondScratchReg, dest, scratch);
-    // This is approximate; real overflow detection for 64-bit add
-    // is more complex. For now, crash on actual overflow.
-    MOZ_CRASH("PPC64: branchAddPtr(Overflow) NYI");
+    movePtr(dest, scratch);  // scratch = old_dest
+    addPtr(src, dest);       // dest = result = old_dest + src
+    as_xor_(SecondScratchReg, dest,
+            scratch);                 // SecondScratch = result ^ old_dest
+    as_subf(scratch, scratch, dest);  // scratch = result - old_dest = src_value
+    as_xor_(scratch, scratch, dest);  // scratch = src_value ^ result
+    as_and_(scratch, scratch, SecondScratchReg);
+    // (old_dest ^ result) & (src_value ^ result): bit 63 set iff overflow
+    as_cmpdi(scratch, 0);
+    ma_b(LessThan, label);
   } else {
     addPtr(src, dest);
     as_cmpdi(dest, 0);
@@ -1565,11 +1633,15 @@ void MacroAssembler::branchSubPtr(Condition cond, T src, Register dest,
 
 void MacroAssembler::branchMulPtr(Condition cond, Register src, Register dest,
                                   Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Assembler::Overflow);
+  as_mulldo(dest, dest, src);
+  ma_b(Overflow, label);
 }
 
 void MacroAssembler::branchNegPtr(Condition cond, Register reg, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Overflow);
+  negPtr(reg);
+  branchPtr(Assembler::Equal, reg, ImmWord(intptr_t(INTPTR_MIN)), label);
 }
 
 void MacroAssembler::decBranchPtr(Condition cond, Register lhs, Imm32 rhs,
@@ -2455,7 +2527,18 @@ void MacroAssembler::fallibleUnboxPtr(const BaseIndex& src, Register dest,
 void MacroAssembler::wasmAddSubI128HI64(Register lhsLo, Register lhsHi,
                                         Register rhsLo, Register rhsHi,
                                         Register output, bool isAdd) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_RELEASE_ASSERT(output != lhsLo && output != lhsHi && output != rhsLo &&
+                     output != rhsHi);
+  if (isAdd) {
+    // addc sets CA (carry), adde uses it.
+    as_addc(output, lhsLo, rhsLo);  // output = lhsLo + rhsLo, CA = carry
+    as_adde(output, lhsHi, rhsHi);  // output = lhsHi + rhsHi + CA
+  } else {
+    // subfc: rd = rb - ra, sets CA (borrow complement).
+    // subfe: rd = rb + ~ra + CA.
+    as_subfc(output, rhsLo, lhsLo);  // output = lhsLo - rhsLo, CA = ~borrow
+    as_subfe(output, rhsHi, lhsHi);  // output = lhsHi - rhsHi - borrow
+  }
 }
 
 //}}} check_macroassembler_style

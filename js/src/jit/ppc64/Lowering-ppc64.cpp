@@ -6,6 +6,8 @@
 
 #include "jit/ppc64/Lowering-ppc64.h"
 
+#include "mozilla/MathAlgorithms.h"
+
 #include "jit/Lowering.h"
 #include "jit/MIR-wasm.h"
 #include "jit/MIR.h"
@@ -15,28 +17,37 @@
 using namespace js;
 using namespace js::jit;
 
+using mozilla::FloorLog2;
+
 namespace js {
 namespace jit {
 
 LTableSwitch* LIRGeneratorPPC64::newLTableSwitch(const LAllocation& in,
                                                  const LDefinition& inputCopy) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  return new (alloc()) LTableSwitch(in, inputCopy, temp());
 }
 
 LTableSwitchV* LIRGeneratorPPC64::newLTableSwitchV(const LBoxAllocation& in) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  return new (alloc()) LTableSwitchV(in, temp(), tempDouble(), temp());
 }
 
 void LIRGeneratorPPC64::lowerForShift(LInstructionHelper<1, 2, 0>* ins,
                                       MDefinition* mir, MDefinition* lhs,
                                       MDefinition* rhs) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  lowerForALU(ins, mir, lhs, rhs);
 }
 
 template <class LInstr>
 void LIRGeneratorPPC64::lowerForShiftInt64(LInstr* ins, MDefinition* mir,
                                            MDefinition* lhs, MDefinition* rhs) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  if constexpr (std::is_same_v<LInstr, LShiftI64>) {
+    ins->setLhs(useInt64RegisterAtStart(lhs));
+    ins->setRhs(useRegisterOrConstantAtStart(rhs));
+  } else {
+    ins->setInput(useInt64RegisterAtStart(lhs));
+    ins->setCount(useRegisterOrConstantAtStart(rhs));
+  }
+  defineInt64(ins, mir);
 }
 
 template void LIRGeneratorPPC64::lowerForShiftInt64(LShiftI64* ins,
@@ -50,46 +61,58 @@ template void LIRGeneratorPPC64::lowerForShiftInt64(LRotateI64* ins,
 
 void LIRGeneratorPPC64::lowerForALU(LInstructionHelper<1, 1, 0>* ins,
                                     MDefinition* mir, MDefinition* input) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  ins->setOperand(0, useRegisterAtStart(input));
+  define(ins, mir);
 }
 
 void LIRGeneratorPPC64::lowerForALU(LInstructionHelper<1, 2, 0>* ins,
                                     MDefinition* mir, MDefinition* lhs,
                                     MDefinition* rhs) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  ins->setOperand(0, useRegisterAtStart(lhs));
+  ins->setOperand(1, useRegisterOrConstantAtStart(rhs));
+  define(ins, mir);
 }
 
 void LIRGeneratorPPC64::lowerForALUInt64(
     LInstructionHelper<INT64_PIECES, INT64_PIECES, 0>* ins, MDefinition* mir,
     MDefinition* input) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  ins->setInt64Operand(0, useInt64RegisterAtStart(input));
+  defineInt64(ins, mir);
 }
 
 void LIRGeneratorPPC64::lowerForALUInt64(
     LInstructionHelper<INT64_PIECES, 2 * INT64_PIECES, 0>* ins,
     MDefinition* mir, MDefinition* lhs, MDefinition* rhs) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  ins->setInt64Operand(0, useInt64RegisterAtStart(lhs));
+  ins->setInt64Operand(INT64_PIECES, useInt64RegisterOrConstantAtStart(rhs));
+  defineInt64(ins, mir);
 }
 
 void LIRGeneratorPPC64::lowerForMulInt64(LMulI64* ins, MMul* mir,
                                          MDefinition* lhs, MDefinition* rhs) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  lowerForALUInt64(ins, mir, lhs, rhs);
 }
 
 void LIRGeneratorPPC64::lowerForFPU(LInstructionHelper<1, 1, 0>* ins,
                                     MDefinition* mir, MDefinition* input) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  ins->setOperand(0, useRegisterAtStart(input));
+  define(ins, mir);
 }
 
 void LIRGeneratorPPC64::lowerForFPU(LInstructionHelper<1, 2, 0>* ins,
                                     MDefinition* mir, MDefinition* lhs,
                                     MDefinition* rhs) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  ins->setOperand(0, useRegisterAtStart(lhs));
+  ins->setOperand(1, useRegisterAtStart(rhs));
+  define(ins, mir);
 }
 
 LBoxAllocation LIRGeneratorPPC64::useBoxFixed(MDefinition* mir, Register reg1,
                                               Register reg2, bool useAtStart) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  MOZ_ASSERT(mir->type() == MIRType::Value);
+
+  ensureDefined(mir);
+  return LBoxAllocation(LUse(reg1, mir->virtualRegister(), useAtStart));
 }
 
 LAllocation LIRGeneratorPPC64::useByteOpRegister(MDefinition* mir) {
@@ -111,85 +134,193 @@ LDefinition LIRGeneratorPPC64::tempToUnbox() { return temp(); }
 
 void LIRGeneratorPPC64::lowerUntypedPhiInput(MPhi* phi, uint32_t inputPosition,
                                              LBlock* block, size_t lirIndex) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  lowerTypedPhiInput(phi, inputPosition, block, lirIndex);
 }
 
 void LIRGeneratorPPC64::lowerInt64PhiInput(MPhi* phi, uint32_t inputPosition,
                                            LBlock* block, size_t lirIndex) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  lowerTypedPhiInput(phi, inputPosition, block, lirIndex);
 }
 
 void LIRGeneratorPPC64::defineInt64Phi(MPhi* phi, size_t lirIndex) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  defineTypedPhi(phi, lirIndex);
 }
 
 void LIRGeneratorPPC64::lowerMulI(MMul* mul, MDefinition* lhs,
                                   MDefinition* rhs) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  LMulI* lir = new (alloc()) LMulI;
+  if (mul->fallible()) {
+    assignSnapshot(lir, mul->bailoutKind());
+  }
+  if (mul->canBeNegativeZero() && !rhs->isConstant()) {
+    lir->setOperand(0, useRegister(lhs));
+    lir->setOperand(1, useRegister(rhs));
+    define(lir, mul);
+    return;
+  }
+  lowerForALU(lir, mul, lhs, rhs);
 }
 
 void LIRGeneratorPPC64::lowerDivI(MDiv* div) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  if (div->rhs()->isConstant()) {
+    int32_t rhs = div->rhs()->toConstant()->toInt32();
+    int32_t shift = FloorLog2(uint32_t(rhs));
+    if (rhs > 0 && 1 << shift == rhs) {
+      LDivPowTwoI* lir =
+          new (alloc()) LDivPowTwoI(useRegister(div->lhs()), shift);
+      if (div->fallible()) {
+        assignSnapshot(lir, div->bailoutKind());
+      }
+      define(lir, div);
+      return;
+    }
+  }
+  LDivI* lir = new (alloc())
+      LDivI(useRegister(div->lhs()), useRegister(div->rhs()), temp());
+  if (div->fallible()) {
+    assignSnapshot(lir, div->bailoutKind());
+  }
+  define(lir, div);
 }
 
 void LIRGeneratorPPC64::lowerDivI64(MDiv* div) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  auto* lir = new (alloc())
+      LDivOrModI64(useRegister(div->lhs()), useRegister(div->rhs()));
+  defineInt64(lir, div);
 }
 
 void LIRGeneratorPPC64::lowerModI(MMod* mod) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  if (mod->rhs()->isConstant()) {
+    int32_t rhs = mod->rhs()->toConstant()->toInt32();
+    int32_t shift = FloorLog2(uint32_t(rhs));
+    if (rhs > 0 && 1 << shift == rhs) {
+      LModPowTwoI* lir =
+          new (alloc()) LModPowTwoI(useRegister(mod->lhs()), shift);
+      if (mod->fallible()) {
+        assignSnapshot(lir, mod->bailoutKind());
+      }
+      define(lir, mod);
+      return;
+    } else if (shift < 31 && (1 << (shift + 1)) - 1 == rhs) {
+      LModMaskI* lir = new (alloc())
+          LModMaskI(useRegister(mod->lhs()), temp(), temp(), shift + 1);
+      if (mod->fallible()) {
+        assignSnapshot(lir, mod->bailoutKind());
+      }
+      define(lir, mod);
+      return;
+    }
+  }
+  auto* lir =
+      new (alloc()) LModI(useRegister(mod->lhs()), useRegister(mod->rhs()));
+  if (mod->fallible()) {
+    assignSnapshot(lir, mod->bailoutKind());
+  }
+  define(lir, mod);
 }
 
 void LIRGeneratorPPC64::lowerModI64(MMod* mod) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  auto* lir = new (alloc())
+      LDivOrModI64(useRegister(mod->lhs()), useRegister(mod->rhs()));
+  defineInt64(lir, mod);
 }
 
 void LIRGeneratorPPC64::lowerUDiv(MDiv* div) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  MDefinition* lhs = div->getOperand(0);
+  MDefinition* rhs = div->getOperand(1);
+  LUDivOrMod* lir = new (alloc()) LUDivOrMod;
+  lir->setOperand(0, useRegister(lhs));
+  lir->setOperand(1, useRegister(rhs));
+  if (div->fallible()) {
+    assignSnapshot(lir, div->bailoutKind());
+  }
+  define(lir, div);
 }
 
 void LIRGeneratorPPC64::lowerUDivI64(MDiv* div) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  auto* lir = new (alloc())
+      LUDivOrModI64(useRegister(div->lhs()), useRegister(div->rhs()));
+  defineInt64(lir, div);
 }
 
 void LIRGeneratorPPC64::lowerUMod(MMod* mod) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  MDefinition* lhs = mod->getOperand(0);
+  MDefinition* rhs = mod->getOperand(1);
+  LUDivOrMod* lir = new (alloc()) LUDivOrMod;
+  lir->setOperand(0, useRegister(lhs));
+  lir->setOperand(1, useRegister(rhs));
+  if (mod->fallible()) {
+    assignSnapshot(lir, mod->bailoutKind());
+  }
+  define(lir, mod);
 }
 
 void LIRGeneratorPPC64::lowerUModI64(MMod* mod) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  auto* lir = new (alloc())
+      LUDivOrModI64(useRegister(mod->lhs()), useRegister(mod->rhs()));
+  defineInt64(lir, mod);
 }
 
 void LIRGeneratorPPC64::lowerUrshD(MUrsh* mir) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  MDefinition* lhs = mir->lhs();
+  MDefinition* rhs = mir->rhs();
+  MOZ_ASSERT(lhs->type() == MIRType::Int32);
+  MOZ_ASSERT(rhs->type() == MIRType::Int32);
+  auto* lir = new (alloc()) LUrshD(useRegisterAtStart(lhs),
+                                   useRegisterOrConstantAtStart(rhs), temp());
+  define(lir, mir);
 }
 
 void LIRGeneratorPPC64::lowerPowOfTwoI(MPow* mir) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  int32_t base = mir->input()->toConstant()->toInt32();
+  MDefinition* power = mir->power();
+  auto* lir = new (alloc()) LPowOfTwoI(useRegister(power), base);
+  assignSnapshot(lir, mir->bailoutKind());
+  define(lir, mir);
 }
 
 void LIRGeneratorPPC64::lowerBigIntPtrDiv(MBigIntPtrDiv* ins) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  auto* lir = new (alloc())
+      LBigIntPtrDiv(useRegister(ins->lhs()), useRegister(ins->rhs()),
+                    LDefinition::BogusTemp(), LDefinition::BogusTemp());
+  assignSnapshot(lir, ins->bailoutKind());
+  define(lir, ins);
 }
 
 void LIRGeneratorPPC64::lowerBigIntPtrMod(MBigIntPtrMod* ins) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  auto* lir = new (alloc())
+      LBigIntPtrMod(useRegister(ins->lhs()), useRegister(ins->rhs()), temp(),
+                    LDefinition::BogusTemp());
+  if (ins->canBeDivideByZero()) {
+    assignSnapshot(lir, ins->bailoutKind());
+  }
+  define(lir, ins);
 }
 
 void LIRGeneratorPPC64::lowerBigIntPtrLsh(MBigIntPtrLsh* ins) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  auto* lir = new (alloc()) LBigIntPtrLsh(
+      useRegister(ins->lhs()), useRegister(ins->rhs()), temp(), temp());
+  assignSnapshot(lir, ins->bailoutKind());
+  define(lir, ins);
 }
 
 void LIRGeneratorPPC64::lowerBigIntPtrRsh(MBigIntPtrRsh* ins) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  auto* lir = new (alloc()) LBigIntPtrRsh(
+      useRegister(ins->lhs()), useRegister(ins->rhs()), temp(), temp());
+  assignSnapshot(lir, ins->bailoutKind());
+  define(lir, ins);
 }
 
 void LIRGeneratorPPC64::lowerTruncateDToInt32(MTruncateToInt32* ins) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  MDefinition* opd = ins->input();
+  MOZ_ASSERT(opd->type() == MIRType::Double);
+  define(new (alloc()) LTruncateDToInt32(useRegister(opd), tempDouble()), ins);
 }
 
 void LIRGeneratorPPC64::lowerTruncateFToInt32(MTruncateToInt32* ins) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  MDefinition* opd = ins->input();
+  MOZ_ASSERT(opd->type() == MIRType::Float32);
+  define(new (alloc()) LTruncateFToInt32(useRegister(opd), tempFloat32()), ins);
 }
 
 void LIRGeneratorPPC64::lowerBuiltinInt64ToFloatingPoint(
@@ -224,31 +355,111 @@ void LIRGeneratorPPC64::lowerWasmBuiltinModI64(MWasmBuiltinModI64* mod) {
 }
 
 void LIRGeneratorPPC64::lowerAtomicLoad64(MLoadUnboxedScalar* ins) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  const LUse elements = useRegister(ins->elements());
+  const LAllocation index =
+      useRegisterOrIndexConstant(ins->index(), ins->storageType());
+  auto* lir = new (alloc()) LAtomicLoad64(elements, index);
+  defineInt64(lir, ins);
 }
 
 void LIRGeneratorPPC64::lowerAtomicStore64(MStoreUnboxedScalar* ins) {
-  MOZ_CRASH("PPC64 Lowering stub");
+  LUse elements = useRegister(ins->elements());
+  LAllocation index =
+      useRegisterOrIndexConstant(ins->index(), ins->writeType());
+  LInt64Allocation value = useInt64Register(ins->value());
+  add(new (alloc()) LAtomicStore64(elements, index, value), ins);
 }
 
 // ===============================================================
 // LIRGenerator::visit* stubs
 
-void LIRGenerator::visitBox(MBox* box) { MOZ_CRASH("PPC64: NYI"); }
-void LIRGenerator::visitUnbox(MUnbox* unbox) { MOZ_CRASH("PPC64: NYI"); }
-void LIRGenerator::visitCopySign(MCopySign* ins) { MOZ_CRASH("PPC64: NYI"); }
+void LIRGenerator::visitBox(MBox* box) {
+  MDefinition* opd = box->getOperand(0);
+
+  if (opd->isConstant() && box->canEmitAtUses()) {
+    emitAtUses(box);
+    return;
+  }
+
+  if (opd->isConstant()) {
+    define(new (alloc()) LValue(opd->toConstant()->toJSValue()), box,
+           LDefinition(LDefinition::BOX));
+  } else {
+    LBox* ins = new (alloc()) LBox(useRegisterAtStart(opd), opd->type());
+    define(ins, box, LDefinition(LDefinition::BOX));
+  }
+}
+
+void LIRGenerator::visitUnbox(MUnbox* unbox) {
+  MDefinition* box = unbox->getOperand(0);
+  MOZ_ASSERT(box->type() == MIRType::Value);
+
+  LInstructionHelper<1, BOX_PIECES, 0>* lir;
+  if (IsFloatingPointType(unbox->type())) {
+    MOZ_ASSERT(unbox->type() == MIRType::Double);
+    lir = new (alloc()) LUnboxFloatingPoint(useBoxAtStart(box));
+  } else if (unbox->fallible()) {
+    lir = new (alloc()) LUnbox(useRegisterAtStart(box));
+  } else {
+    lir = new (alloc()) LUnbox(useAtStart(box));
+  }
+
+  if (unbox->fallible()) {
+    assignSnapshot(lir, unbox->bailoutKind());
+  }
+
+  define(lir, unbox);
+}
+
+void LIRGenerator::visitCopySign(MCopySign* ins) {
+  MDefinition* lhs = ins->lhs();
+  MDefinition* rhs = ins->rhs();
+
+  MOZ_ASSERT(IsFloatingPointType(lhs->type()));
+  MOZ_ASSERT(lhs->type() == rhs->type());
+  MOZ_ASSERT(lhs->type() == ins->type());
+
+  LInstructionHelper<1, 2, 0>* lir;
+  if (lhs->type() == MIRType::Double) {
+    lir = new (alloc()) LCopySignD();
+  } else {
+    lir = new (alloc()) LCopySignF();
+  }
+
+  lowerForFPU(lir, ins, lhs, rhs);
+}
+
 void LIRGenerator::visitExtendInt32ToInt64(MExtendInt32ToInt64* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  defineInt64(
+      new (alloc()) LExtendInt32ToInt64(useRegisterAtStart(ins->input())), ins);
 }
+
 void LIRGenerator::visitSignExtendInt64(MSignExtendInt64* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  defineInt64(new (alloc())
+                  LSignExtendInt64(useInt64RegisterAtStart(ins->input())),
+              ins);
 }
+
 void LIRGenerator::visitInt64ToFloatingPoint(MInt64ToFloatingPoint* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  MDefinition* opd = ins->input();
+  MOZ_ASSERT(opd->type() == MIRType::Int64);
+  MOZ_ASSERT(IsFloatingPointType(ins->type()));
+  define(new (alloc()) LInt64ToFloatingPoint(useInt64Register(opd)), ins);
 }
-void LIRGenerator::visitSubstr(MSubstr* ins) { MOZ_CRASH("PPC64: NYI"); }
+
+void LIRGenerator::visitSubstr(MSubstr* ins) {
+  LSubstr* lir = new (alloc())
+      LSubstr(useRegister(ins->string()), useRegister(ins->begin()),
+              useRegister(ins->length()), temp(), temp(), temp());
+  define(lir, ins);
+  assignSafepoint(lir, ins);
+}
+
 void LIRGenerator::visitReturnImpl(MDefinition* opd, bool isGenerator) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(opd->type() == MIRType::Value);
+  LReturn* ins = new (alloc()) LReturn(isGenerator);
+  ins->setOperand(0, useFixed(opd, JSReturnReg));
+  add(ins);
 }
 void LIRGenerator::visitCompareExchangeTypedArrayElement(
     MCompareExchangeTypedArrayElement* ins) {
