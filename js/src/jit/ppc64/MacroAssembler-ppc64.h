@@ -1509,10 +1509,8 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
 
   void abiret() { as_blr(); }
 
-  void profilerEnterFrame(Register framePtr, Register scratch) {
-    MOZ_CRASH("PPC64: NYI");
-  }
-  void profilerExitFrame() { MOZ_CRASH("PPC64: NYI"); }
+  void profilerEnterFrame(Register framePtr, Register scratch);
+  void profilerExitFrame();
 };
 
 typedef MacroAssemblerPPC64Compat MacroAssemblerSpecific;

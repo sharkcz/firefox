@@ -1393,5 +1393,19 @@ void MacroAssembler::wasmTruncateFloat32ToUInt32(FloatRegister input,
 
 //}}} check_macroassembler_style
 
+void MacroAssemblerPPC64Compat::profilerEnterFrame(Register framePtr,
+                                                   Register scratch) {
+  asMasm().loadJSContext(scratch);
+  loadPtr(Address(scratch, offsetof(JSContext, profilingActivation_)), scratch);
+  storePtr(framePtr,
+           Address(scratch, JitActivation::offsetOfLastProfilingFrame()));
+  storePtr(ImmPtr(nullptr),
+           Address(scratch, JitActivation::offsetOfLastProfilingCallSite()));
+}
+
+void MacroAssemblerPPC64Compat::profilerExitFrame() {
+  jump(asMasm().runtime()->jitRuntime()->getProfilerExitFrameTail());
+}
+
 }  // namespace jit
 }  // namespace js

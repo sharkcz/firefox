@@ -322,12 +322,12 @@ BufferOffset Assembler::as_b(int32_t off, BranchAddressType bat, LinkBit lb) {
 
 BufferOffset Assembler::as_blr(LinkBit lb) {
   spew("blr%s", lb ? "l" : "");
-  return writeInst(PPC_blr | lb);
+  return writeInst(uint32_t(PPC_blr) | uint32_t(lb));
 }
 
 BufferOffset Assembler::as_bctr(LinkBit lb) {
   spew("bctr%s", lb ? "l" : "");
-  return writeInst(PPC_bctr | lb);
+  return writeInst(uint32_t(PPC_bctr) | uint32_t(lb));
 }
 
 // Conditional branches.
@@ -369,7 +369,7 @@ uint16_t Assembler::computeConditionCode(DoubleCondition op, CRegisterID cr) {
   uint32_t newop = (uint32_t)op & 255;
 
   if (op & DoubleConditionUnordered) {
-    if ((op & BranchOptionMask) == BranchOnClear) {
+    if ((uint32_t(op) & BranchOptionMask) == BranchOnClear) {
       as_crorc(condBit, fuBit, condBit);
       newop |= BranchOnSet;
     } else {
@@ -378,7 +378,7 @@ uint16_t Assembler::computeConditionCode(DoubleCondition op, CRegisterID cr) {
       }
     }
   } else {
-    if ((op & BranchOptionMask) == BranchOnClear) {
+    if ((uint32_t(op) & BranchOptionMask) == BranchOnClear) {
       if (condBit != fuBit) {
         as_cror(condBit, fuBit, condBit);
       }
