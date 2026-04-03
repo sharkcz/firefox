@@ -27,14 +27,12 @@ struct BaselineStubFrame {
 };
 
 inline void EmitRestoreTailCallReg(MacroAssembler& masm) {
-  // On PPC64, LR is not a GPR. ICTailCallReg (r8) shadows it.
-  // Save LR into ICTailCallReg so callers can access the return address.
-  masm.xs_mflr(ICTailCallReg);
+  // On PPC64, LR always holds the return address after a bl/bctrl call.
+  // No-op: LR is the hardware link register, not a GPR on the stack.
 }
 
 inline void EmitRepushTailCallReg(MacroAssembler& masm) {
-  // Restore LR from ICTailCallReg.
-  masm.xs_mtlr(ICTailCallReg);
+  // No-op: LR already holds the return address.
 }
 
 inline void EmitCallIC(MacroAssembler& masm, CodeOffset* callOffset) {
@@ -49,8 +47,8 @@ inline void EmitCallIC(MacroAssembler& masm, CodeOffset* callOffset) {
 }
 
 inline void EmitReturnFromIC(MacroAssembler& masm) {
-  // ICTailCallReg holds the return address. Branch through it.
-  masm.branch(ICTailCallReg);
+  // Return via hardware LR (set by the original bl/bctrl call).
+  masm.as_blr();
 }
 
 inline void EmitBaselineLeaveStubFrame(MacroAssembler& masm) {
@@ -61,8 +59,9 @@ inline void EmitBaselineLeaveStubFrame(MacroAssembler& masm) {
   masm.movePtr(FramePointer, StackPointer);
   masm.Pop(FramePointer);
 
-  // Load the return address.
+  // Load the return address and restore it to LR.
   masm.Pop(ICTailCallReg);
+  masm.xs_mtlr(ICTailCallReg);
 
   // Discard the frame descriptor.
   {
@@ -76,17 +75,18 @@ template <typename AddrType>
 inline void EmitPreBarrier(MacroAssembler& masm, const AddrType& addr,
                            MIRType type) {
   // On PPC64, LR is clobbered by guardedCallPreBarrier. Save it first.
-  masm.push(ICTailCallReg);
+  masm.xs_mflr(ScratchRegister);
+  masm.push(ScratchRegister);
   masm.guardedCallPreBarrier(addr, type);
-  masm.pop(ICTailCallReg);
+  masm.pop(ScratchRegister);
+  masm.xs_mtlr(ScratchRegister);
 }
 
 inline void EmitStubGuardFailure(MacroAssembler& masm) {
   // Load next stub into ICStubReg.
   masm.loadPtr(Address(ICStubReg, ICCacheIRStub::offsetOfNext()), ICStubReg);
 
-  // Return address is already in ICTailCallReg, just jump to the next
-  // stubcode.
+  // Return address is in LR. Jump to the next stubcode.
   masm.jump(Address(ICStubReg, ICStub::offsetOfStubCode()));
 }
 

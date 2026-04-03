@@ -35,10 +35,8 @@ inline void EmitBaselineTailCallVM(TrampolinePtr target, MacroAssembler& masm,
   // Push frame descriptor and perform the tail call.
   masm.push(FrameDescriptor(FrameType::BaselineJS));
 
-  // The return address will be pushed by the VM wrapper, for compatibility
-  // with direct calls. Refer to the top of generateVMWrapper().
-  // ICTailCallReg (r8) already contains the return address (as we keep
-  // it there through the stub calls via mflr).
+  // The return address is in LR (set by the original bl/bctrl call).
+  // The VMWrapper code will push it via pushReturnAddress().
 
   masm.jump(target);
 }
@@ -65,7 +63,9 @@ inline void EmitBaselineEnterStubFrame(MacroAssembler& masm, Register scratch) {
   // BaselineStubFrame if needed.
 
   // Push frame descriptor and return address.
+  // LR holds the return address; read it into ICTailCallReg to push.
   masm.Push(FrameDescriptor(FrameType::BaselineJS));
+  masm.xs_mflr(ICTailCallReg);
   masm.Push(ICTailCallReg);
 
   // Save old frame pointer, stack pointer and stub reg.
