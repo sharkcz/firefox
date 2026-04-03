@@ -426,200 +426,394 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   // ===============================================================
   // Tag/unbox operations
 
-  void splitTag(Register src, Register dest) { MOZ_CRASH("PPC64: NYI"); }
+  void splitTag(Register src, Register dest) {
+    x_srdi(dest, src, JSVAL_TAG_SHIFT);
+  }
   void splitTag(const ValueOperand& operand, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    splitTag(operand.valueReg(), dest);
   }
   void splitTagForTest(const ValueOperand& value, ScratchTagScope& tag) {
-    MOZ_CRASH("PPC64: NYI");
+    splitTag(value, tag);
   }
 
   void unboxNonDouble(const ValueOperand& operand, Register dest,
                       JSValueType type) {
-    MOZ_CRASH("PPC64: NYI");
+    unboxNonDouble(operand.valueReg(), dest, type);
   }
   template <typename T>
   void unboxNonDouble(T src, Register dest, JSValueType type) {
-    MOZ_CRASH("PPC64: NYI");
+    MOZ_ASSERT(type != JSVAL_TYPE_DOUBLE);
+    if (type == JSVAL_TYPE_INT32 || type == JSVAL_TYPE_BOOLEAN) {
+      load32(src, dest);
+      return;
+    }
+    loadPtr(src, dest);
+    unboxNonDouble(dest, dest, type);
   }
   void unboxNonDouble(Register src, Register dest, JSValueType type) {
-    MOZ_CRASH("PPC64: NYI");
+    MOZ_ASSERT(type != JSVAL_TYPE_DOUBLE);
+    if (type == JSVAL_TYPE_INT32 || type == JSVAL_TYPE_BOOLEAN) {
+      as_extsw(dest, src);
+      return;
+    }
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    MOZ_ASSERT(scratch != src);
+    movePtr(ImmShiftedTag(type), scratch);
+    as_xor_(dest, src, scratch);
   }
   void unboxGCThingForGCBarrier(const Address& src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    loadPtr(src, dest);
+    // Clear tag bits (top 17 bits on 64-bit).
+    as_rldicl(dest, dest, 0, 64 - JSVAL_TAG_SHIFT);
   }
   void unboxGCThingForGCBarrier(const ValueOperand& src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    as_rldicl(dest, src.valueReg(), 0, 64 - JSVAL_TAG_SHIFT);
   }
   void unboxWasmAnyRefGCThingForGCBarrier(const Address& src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    MOZ_ASSERT(scratch != dest);
+    movePtr(ImmWord(wasm::AnyRef::GCThingMask), scratch);
+    loadPtr(src, dest);
+    as_and_(dest, dest, scratch);
   }
   void getGCThingValueChunk(const Address& src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    MOZ_ASSERT(scratch != dest);
+    loadPtr(src, dest);
+    movePtr(ImmWord(JS::detail::ValueGCThingPayloadChunkMask), scratch);
+    as_and_(dest, dest, scratch);
   }
   void getGCThingValueChunk(const ValueOperand& src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    MOZ_ASSERT(src.valueReg() != dest);
+    movePtr(ImmWord(JS::detail::ValueGCThingPayloadChunkMask), dest);
+    as_and_(dest, dest, src.valueReg());
   }
 
   void boxDouble(FloatRegister src, const ValueOperand& dest, FloatRegister) {
-    MOZ_CRASH("PPC64: NYI");
+    as_mfvsrd(dest.valueReg(), src);
   }
   void boxNonDouble(JSValueType type, Register src, const ValueOperand& dest) {
-    MOZ_CRASH("PPC64: NYI");
+    boxValue(type, src, dest.valueReg());
   }
   void boxNonDouble(Register type, Register src, const ValueOperand& dest) {
-    MOZ_CRASH("PPC64: NYI");
+    boxValue(type, src, dest.valueReg());
   }
   void unboxInt32(const ValueOperand& operand, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    as_extsw(dest, operand.valueReg());
   }
-  void unboxInt32(const Address& src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
-  }
-  void unboxInt32(const BaseIndex& src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
-  }
+  void unboxInt32(const Address& src, Register dest) { load32(src, dest); }
+  void unboxInt32(const BaseIndex& src, Register dest) { load32(src, dest); }
   void unboxBoolean(const ValueOperand& operand, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    as_extsw(dest, operand.valueReg());
   }
-  void unboxBoolean(const Address& src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
-  }
-  void unboxBoolean(const BaseIndex& src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
-  }
+  void unboxBoolean(const Address& src, Register dest) { load32(src, dest); }
+  void unboxBoolean(const BaseIndex& src, Register dest) { load32(src, dest); }
   void unboxDouble(const ValueOperand& operand, FloatRegister dest) {
-    MOZ_CRASH("PPC64: NYI");
+    as_mtvsrd(dest, operand.valueReg());
   }
   void unboxDouble(const Address& src, FloatRegister dest) {
-    MOZ_CRASH("PPC64: NYI");
+    loadDouble(src, dest);
   }
   void unboxDouble(const BaseIndex& src, FloatRegister dest) {
-    MOZ_CRASH("PPC64: NYI");
+    loadDouble(src, dest);
   }
   void unboxString(const ValueOperand& operand, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    unboxNonDouble(operand, dest, JSVAL_TYPE_STRING);
   }
   void unboxString(const Address& src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    unboxNonDouble(src, dest, JSVAL_TYPE_STRING);
   }
   void unboxSymbol(const ValueOperand& operand, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    unboxNonDouble(operand, dest, JSVAL_TYPE_SYMBOL);
   }
   void unboxSymbol(const Address& src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    unboxNonDouble(src, dest, JSVAL_TYPE_SYMBOL);
   }
   void unboxBigInt(const ValueOperand& operand, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    unboxNonDouble(operand, dest, JSVAL_TYPE_BIGINT);
   }
   void unboxBigInt(const Address& src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    unboxNonDouble(src, dest, JSVAL_TYPE_BIGINT);
   }
   void unboxObject(const ValueOperand& src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    unboxNonDouble(src, dest, JSVAL_TYPE_OBJECT);
   }
   void unboxObject(const Address& src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    unboxNonDouble(src, dest, JSVAL_TYPE_OBJECT);
   }
   void unboxObject(const BaseIndex& src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    unboxNonDouble(src, dest, JSVAL_TYPE_OBJECT);
   }
   void unboxValue(const ValueOperand& src, AnyRegister dest, JSValueType type) {
-    MOZ_CRASH("PPC64: NYI");
+    if (dest.isFloat()) {
+      unboxDouble(src, dest.fpu());
+    } else {
+      unboxNonDouble(src, dest.gpr(), type);
+    }
   }
   void unboxObjectOrNull(const Address& src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    loadPtr(src, dest);
+    // Object pointers have the object tag in high bits; null has a different
+    // tag. Clear the top bits to get either a valid pointer or zero.
+    as_rldicl(dest, dest, 0, 64 - JSVAL_TAG_SHIFT);
   }
 
   void tagValue(JSValueType type, Register payload, ValueOperand dest) {
-    MOZ_CRASH("PPC64: NYI");
+    MOZ_ASSERT(type != JSVAL_TYPE_UNDEFINED && type != JSVAL_TYPE_NULL);
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    MOZ_ASSERT(scratch != payload && scratch != dest.valueReg());
+    movePtr(ImmShiftedTag(type), scratch);
+    if (payload != dest.valueReg()) {
+      movePtr(payload, dest.valueReg());
+    }
+    as_or_(dest.valueReg(), dest.valueReg(), scratch);
   }
   void boxValue(JSValueType type, Register src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    MOZ_ASSERT(src != dest);
+    MOZ_ASSERT(type != JSVAL_TYPE_UNDEFINED && type != JSVAL_TYPE_NULL);
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    MOZ_ASSERT(scratch != dest && scratch != src);
+    movePtr(ImmShiftedTag(type), scratch);
+    if (type == JSVAL_TYPE_INT32 || type == JSVAL_TYPE_BOOLEAN ||
+        type == JSVAL_TYPE_MAGIC) {
+      // Payload is 32-bit; insert into lower 32 bits of tagged value.
+      // Clear lower 32 bits of tag, then OR in the (zero-extended) payload.
+      as_rldicr(dest, scratch, 0, 31);  // scratch with bits 32-63 cleared
+      // Actually: tag is already in upper bits, lower bits are 0.
+      // Just OR the payload in.
+      as_extsw(dest, src);  // sign-extend payload to 64-bit
+      // Mask to 32 bits.
+      as_rldicl(dest, dest, 0, 32);  // clear upper 32 bits
+      as_or_(dest, dest, scratch);
+    } else {
+      // Pointer payload: OR tag with pointer.
+      xs_mr(dest, src);
+      as_or_(dest, dest, scratch);
+    }
   }
   void boxValue(Register type, Register src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    MOZ_ASSERT(src != dest);
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    MOZ_ASSERT(scratch != dest && scratch != src && scratch != type);
+    // Build tag: (type | JSVAL_TAG_MAX_DOUBLE) << JSVAL_TAG_SHIFT
+    move32(Imm32(JSVAL_TAG_MAX_DOUBLE), scratch);
+    as_or_(scratch, scratch, type);
+    x_sldi(scratch, scratch, JSVAL_TAG_SHIFT);
+    // Insert 32-bit payload (for int32/bool/magic types).
+    as_rldicl(dest, src, 0, 32);  // zero-extend to 32 bits
+    as_or_(dest, dest, scratch);
   }
 
   // ===============================================================
   // Value store/load/push/pop
 
   void storeValue(ValueOperand val, const Address& dest) {
-    MOZ_CRASH("PPC64: NYI");
+    storePtr(val.valueReg(), dest);
   }
   void storeValue(ValueOperand val, const BaseIndex& dest) {
-    MOZ_CRASH("PPC64: NYI");
+    storePtr(val.valueReg(), dest);
   }
   void storeValue(JSValueType type, Register reg, Address dest) {
-    MOZ_CRASH("PPC64: NYI");
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    MOZ_ASSERT(dest.base != scratch);
+    boxValue(type, reg, scratch);
+    storePtr(scratch, dest);
   }
   void storeValue(JSValueType type, Register reg, BaseIndex dest) {
-    MOZ_CRASH("PPC64: NYI");
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    MOZ_ASSERT(dest.base != scratch);
+    boxValue(type, reg, scratch);
+    storePtr(scratch, dest);
   }
-  void storeValue(const Value& val, Address dest) { MOZ_CRASH("PPC64: NYI"); }
-  void storeValue(const Value& val, BaseIndex dest) { MOZ_CRASH("PPC64: NYI"); }
+  void storeValue(const Value& val, Address dest) {
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    MOZ_ASSERT(dest.base != scratch);
+    if (val.isGCThing()) {
+      writeDataRelocation(val);
+    }
+    movePtr(ImmWord(val.asRawBits()), scratch);
+    storePtr(scratch, dest);
+  }
+  void storeValue(const Value& val, BaseIndex dest) {
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    MOZ_ASSERT(dest.base != scratch);
+    if (val.isGCThing()) {
+      writeDataRelocation(val);
+    }
+    movePtr(ImmWord(val.asRawBits()), scratch);
+    storePtr(scratch, dest);
+  }
   void storeValue(const Address& src, const Address& dest, Register temp) {
-    MOZ_CRASH("PPC64: NYI");
+    loadPtr(src, temp);
+    storePtr(temp, dest);
   }
 
   void storePrivateValue(Register src, const Address& dest) {
-    MOZ_CRASH("PPC64: NYI");
+    storePtr(src, dest);
   }
   void storePrivateValue(ImmGCPtr imm, const Address& dest) {
-    MOZ_CRASH("PPC64: NYI");
+    storePtr(imm, dest);
   }
 
-  void loadValue(Address src, ValueOperand val) { MOZ_CRASH("PPC64: NYI"); }
+  void loadValue(Address src, ValueOperand val) {
+    loadPtr(src, val.valueReg());
+  }
   void loadValue(const BaseIndex& src, ValueOperand val) {
-    MOZ_CRASH("PPC64: NYI");
+    loadPtr(src, val.valueReg());
   }
   void loadUnalignedValue(const Address& src, ValueOperand dest) {
-    MOZ_CRASH("PPC64: NYI");
+    loadPtr(src, dest.valueReg());
   }
 
-  void pushValue(ValueOperand val) { MOZ_CRASH("PPC64: NYI"); }
-  void popValue(ValueOperand val) { MOZ_CRASH("PPC64: NYI"); }
-  void pushValue(const Value& val) { MOZ_CRASH("PPC64: NYI"); }
-  void pushValue(JSValueType type, Register reg) { MOZ_CRASH("PPC64: NYI"); }
-  void pushValue(const Address& addr) { MOZ_CRASH("PPC64: NYI"); }
+  void pushValue(ValueOperand val) { push(val.valueReg()); }
+  void popValue(ValueOperand val) { pop(val.valueReg()); }
+  void pushValue(const Value& val) {
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    if (val.isGCThing()) {
+      writeDataRelocation(val);
+    }
+    movePtr(ImmWord(val.asRawBits()), scratch);
+    push(scratch);
+  }
+  void pushValue(JSValueType type, Register reg) {
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    boxValue(type, reg, scratch);
+    push(scratch);
+  }
+  void pushValue(const Address& addr) {
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    loadPtr(addr, scratch);
+    push(scratch);
+  }
   void pushValue(const BaseIndex& addr, Register scratch) {
-    MOZ_CRASH("PPC64: NYI");
+    loadPtr(addr, scratch);
+    push(scratch);
   }
 
   // ===============================================================
   // Load instructions
 
   FaultingCodeOffset load8SignExtend(const Address& address, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    FaultingCodeOffset fco;
+    if (is_intN(address.offset, 16)) {
+      fco = FaultingCodeOffset(
+          as_lbz(dest, address.base, address.offset).getOffset());
+    } else {
+      UseScratchRegisterScope temps(*this);
+      Register scratch = temps.Acquire();
+      MOZ_ASSERT(scratch != dest);
+      movePtr(ImmWord(address.offset), scratch);
+      fco =
+          FaultingCodeOffset(as_lbzx(dest, address.base, scratch).getOffset());
+    }
+    as_extsb(dest, dest);
+    return fco;
   }
   FaultingCodeOffset load8SignExtend(const BaseIndex& src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    computeScaledAddress(src, scratch);
+    FaultingCodeOffset fco;
+    if (is_intN(src.offset, 16)) {
+      fco = FaultingCodeOffset(as_lbz(dest, scratch, src.offset).getOffset());
+    } else {
+      MOZ_ASSERT(scratch != dest);
+      movePtr(ImmWord(src.offset), dest);
+      as_add(scratch, scratch, dest);
+      fco = FaultingCodeOffset(as_lbz(dest, scratch, 0).getOffset());
+    }
+    as_extsb(dest, dest);
+    return fco;
   }
   FaultingCodeOffset load8ZeroExtend(const Address& address, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    if (is_intN(address.offset, 16)) {
+      return FaultingCodeOffset(
+          as_lbz(dest, address.base, address.offset).getOffset());
+    }
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    MOZ_ASSERT(scratch != dest);
+    movePtr(ImmWord(address.offset), scratch);
+    return FaultingCodeOffset(as_lbzx(dest, address.base, scratch).getOffset());
   }
   FaultingCodeOffset load8ZeroExtend(const BaseIndex& src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    computeScaledAddress(src, scratch);
+    if (is_intN(src.offset, 16)) {
+      return FaultingCodeOffset(as_lbz(dest, scratch, src.offset).getOffset());
+    }
+    MOZ_ASSERT(scratch != dest);
+    movePtr(ImmWord(src.offset), dest);
+    as_add(scratch, scratch, dest);
+    return FaultingCodeOffset(as_lbz(dest, scratch, 0).getOffset());
   }
   FaultingCodeOffset load16SignExtend(const Address& address, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    if (is_intN(address.offset, 16)) {
+      return FaultingCodeOffset(
+          as_lha(dest, address.base, address.offset).getOffset());
+    }
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    MOZ_ASSERT(scratch != dest);
+    movePtr(ImmWord(address.offset), scratch);
+    return FaultingCodeOffset(as_lhax(dest, address.base, scratch).getOffset());
   }
   FaultingCodeOffset load16SignExtend(const BaseIndex& src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    computeScaledAddress(src, scratch);
+    if (is_intN(src.offset, 16)) {
+      return FaultingCodeOffset(as_lha(dest, scratch, src.offset).getOffset());
+    }
+    MOZ_ASSERT(scratch != dest);
+    movePtr(ImmWord(src.offset), dest);
+    as_add(scratch, scratch, dest);
+    return FaultingCodeOffset(as_lha(dest, scratch, 0).getOffset());
   }
   template <typename S>
   void load16UnalignedSignExtend(const S& src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    load16SignExtend(src, dest);
   }
   FaultingCodeOffset load16ZeroExtend(const Address& address, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    if (is_intN(address.offset, 16)) {
+      return FaultingCodeOffset(
+          as_lhz(dest, address.base, address.offset).getOffset());
+    }
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    MOZ_ASSERT(scratch != dest);
+    movePtr(ImmWord(address.offset), scratch);
+    return FaultingCodeOffset(as_lhzx(dest, address.base, scratch).getOffset());
   }
   FaultingCodeOffset load16ZeroExtend(const BaseIndex& src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    computeScaledAddress(src, scratch);
+    if (is_intN(src.offset, 16)) {
+      return FaultingCodeOffset(as_lhz(dest, scratch, src.offset).getOffset());
+    }
+    MOZ_ASSERT(scratch != dest);
+    movePtr(ImmWord(src.offset), dest);
+    as_add(scratch, scratch, dest);
+    return FaultingCodeOffset(as_lhz(dest, scratch, 0).getOffset());
   }
   template <typename S>
   void load16UnalignedZeroExtend(const S& src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    load16ZeroExtend(src, dest);
   }
 
   FaultingCodeOffset load32(const Address& address, Register dest) {
@@ -656,7 +850,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   }
   template <typename S>
   void load32Unaligned(const S& src, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    load32(src, dest);
   }
 
   FaultingCodeOffset load64(const Address& address, Register64 dest) {
@@ -667,7 +861,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   }
   template <typename S>
   void load64Unaligned(const S& src, Register64 dest) {
-    MOZ_CRASH("PPC64: NYI");
+    load64(src, dest);
   }
 
   FaultingCodeOffset loadPtr(const Address& address, Register dest) {
@@ -703,78 +897,145 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   }
 
   void loadPrivate(const Address& address, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    loadPtr(address, dest);
   }
 
   FaultingCodeOffset loadDouble(const Address& addr, FloatRegister dest) {
-    MOZ_CRASH("PPC64: NYI");
+    if (is_intN(addr.offset, 16)) {
+      return FaultingCodeOffset(
+          as_lfd(dest, addr.base, addr.offset).getOffset());
+    }
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    movePtr(ImmWord(addr.offset), scratch);
+    return FaultingCodeOffset(as_lfdx(dest, addr.base, scratch).getOffset());
   }
   FaultingCodeOffset loadDouble(const BaseIndex& src, FloatRegister dest) {
-    MOZ_CRASH("PPC64: NYI");
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    computeScaledAddress(src, scratch);
+    if (is_intN(src.offset, 16)) {
+      return FaultingCodeOffset(as_lfd(dest, scratch, src.offset).getOffset());
+    }
+    movePtr(ImmWord(src.offset), ScratchRegister);
+    as_add(scratch, scratch, ScratchRegister);
+    return FaultingCodeOffset(as_lfd(dest, scratch, 0).getOffset());
   }
   FaultingCodeOffset loadFloat32(const Address& addr, FloatRegister dest) {
-    MOZ_CRASH("PPC64: NYI");
+    if (is_intN(addr.offset, 16)) {
+      return FaultingCodeOffset(
+          as_lfs(dest, addr.base, addr.offset).getOffset());
+    }
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    movePtr(ImmWord(addr.offset), scratch);
+    return FaultingCodeOffset(as_lfsx(dest, addr.base, scratch).getOffset());
   }
   FaultingCodeOffset loadFloat32(const BaseIndex& src, FloatRegister dest) {
-    MOZ_CRASH("PPC64: NYI");
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    computeScaledAddress(src, scratch);
+    if (is_intN(src.offset, 16)) {
+      return FaultingCodeOffset(as_lfs(dest, scratch, src.offset).getOffset());
+    }
+    movePtr(ImmWord(src.offset), ScratchRegister);
+    as_add(scratch, scratch, ScratchRegister);
+    return FaultingCodeOffset(as_lfs(dest, scratch, 0).getOffset());
   }
   void loadConstantDouble(double dp, FloatRegister dest) {
-    MOZ_CRASH("PPC64: NYI");
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    union {
+      double d;
+      uint64_t u;
+    } u;
+    u.d = dp;
+    movePtr(ImmWord(u.u), scratch);
+    as_mtvsrd(dest, scratch);
   }
   void loadConstantFloat32(float f, FloatRegister dest) {
-    MOZ_CRASH("PPC64: NYI");
+    loadConstantDouble(double(f), dest);
+    as_frsp(dest, dest);
   }
 
-  void notBoolean(const ValueOperand& val) { MOZ_CRASH("PPC64: NYI"); }
+  void notBoolean(const ValueOperand& val) {
+    as_xori(val.valueReg(), val.valueReg(), 1);
+  }
 
   [[nodiscard]] Register extractTag(const Address& address, Register scratch) {
-    MOZ_CRASH("PPC64: NYI");
+    loadPtr(address, scratch);
+    x_srdi(scratch, scratch, JSVAL_TAG_SHIFT);
+    return scratch;
   }
   [[nodiscard]] Register extractTag(const BaseIndex& address,
                                     Register scratch) {
-    MOZ_CRASH("PPC64: NYI");
+    computeScaledAddress(address, scratch);
+    loadPtr(Address(scratch, address.offset), scratch);
+    x_srdi(scratch, scratch, JSVAL_TAG_SHIFT);
+    return scratch;
   }
   [[nodiscard]] Register extractTag(const ValueOperand& value,
                                     Register scratch) {
-    MOZ_CRASH("PPC64: NYI");
+    splitTag(value, scratch);
+    return scratch;
   }
 
   [[nodiscard]] Register extractObject(const Address& address,
                                        Register scratch) {
-    MOZ_CRASH("PPC64: NYI");
+    loadPtr(address, scratch);
+    as_rldicl(scratch, scratch, 0, 64 - JSVAL_TAG_SHIFT);
+    return scratch;
   }
   [[nodiscard]] Register extractObject(const ValueOperand& value,
                                        Register scratch) {
-    MOZ_CRASH("PPC64: NYI");
+    unboxObject(value, scratch);
+    return scratch;
   }
   [[nodiscard]] Register extractInt32(const ValueOperand& value,
                                       Register scratch) {
-    MOZ_CRASH("PPC64: NYI");
+    unboxInt32(value, scratch);
+    return scratch;
   }
   [[nodiscard]] Register extractString(const ValueOperand& value,
                                        Register scratch) {
-    MOZ_CRASH("PPC64: NYI");
+    unboxString(value, scratch);
+    return scratch;
   }
   [[nodiscard]] Register extractSymbol(const ValueOperand& value,
                                        Register scratch) {
-    MOZ_CRASH("PPC64: NYI");
+    unboxSymbol(value, scratch);
+    return scratch;
   }
   [[nodiscard]] Register extractBoolean(const ValueOperand& value,
                                         Register scratch) {
-    MOZ_CRASH("PPC64: NYI");
+    unboxBoolean(value, scratch);
+    return scratch;
   }
 
   void testObjectSet(Condition cond, const ValueOperand& value,
                      Register scratch) {
-    MOZ_CRASH("PPC64: NYI");
+    splitTag(value, scratch);
+    // Tags don't fit in 16-bit immediate, so use register compare.
+    UseScratchRegisterScope temps(*this);
+    Register scratch2 = temps.Acquire();
+    move32(Imm32(JSVAL_TAG_OBJECT), scratch2);
+    as_cmpd(scratch, scratch2);
   }
   void testUndefinedSet(Condition cond, const ValueOperand& value,
                         Register scratch) {
-    MOZ_CRASH("PPC64: NYI");
+    splitTag(value, scratch);
+    UseScratchRegisterScope temps(*this);
+    Register scratch2 = temps.Acquire();
+    move32(Imm32(JSVAL_TAG_UNDEFINED), scratch2);
+    as_cmpd(scratch, scratch2);
   }
   void testNullSet(Condition cond, const ValueOperand& value,
                    Register scratch) {
-    MOZ_CRASH("PPC64: NYI");
+    splitTag(value, scratch);
+    UseScratchRegisterScope temps(*this);
+    Register scratch2 = temps.Acquire();
+    move32(Imm32(JSVAL_TAG_NULL), scratch2);
+    as_cmpd(scratch, scratch2);
   }
 
   BufferOffset ret() {
@@ -788,7 +1049,9 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   void j(Label* dest) { jump(dest); }
 
   void getWasmAnyRefGCThingChunk(Register anyref, Register dest) {
-    MOZ_CRASH("PPC64: NYI");
+    MOZ_ASSERT(anyref != dest);
+    movePtr(ImmWord(wasm::AnyRef::GCThingChunkMask), dest);
+    as_and_(dest, dest, anyref);
   }
 
   template <typename T>
@@ -811,25 +1074,77 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   // Store instructions
 
   FaultingCodeOffset store8(Register src, const Address& address) {
-    MOZ_CRASH("PPC64: NYI");
+    if (is_intN(address.offset, 16)) {
+      return FaultingCodeOffset(
+          as_stb(src, address.base, address.offset).getOffset());
+    }
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    movePtr(ImmWord(address.offset), scratch);
+    return FaultingCodeOffset(as_stbx(src, address.base, scratch).getOffset());
   }
   FaultingCodeOffset store8(Register src, const BaseIndex& address) {
-    MOZ_CRASH("PPC64: NYI");
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    computeScaledAddress(address, scratch);
+    if (is_intN(address.offset, 16)) {
+      return FaultingCodeOffset(
+          as_stb(src, scratch, address.offset).getOffset());
+    }
+    movePtr(ImmWord(address.offset), ScratchRegister);
+    as_add(scratch, scratch, ScratchRegister);
+    return FaultingCodeOffset(as_stb(src, scratch, 0).getOffset());
   }
-  void store8(Imm32 imm, const Address& address) { MOZ_CRASH("PPC64: NYI"); }
-  void store8(Imm32 imm, const BaseIndex& address) { MOZ_CRASH("PPC64: NYI"); }
+  void store8(Imm32 imm, const Address& address) {
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    move32(imm, scratch);
+    store8(scratch, address);
+  }
+  void store8(Imm32 imm, const BaseIndex& address) {
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    move32(imm, scratch);
+    store8(scratch, address);
+  }
 
   FaultingCodeOffset store16(Register src, const Address& address) {
-    MOZ_CRASH("PPC64: NYI");
+    if (is_intN(address.offset, 16)) {
+      return FaultingCodeOffset(
+          as_sth(src, address.base, address.offset).getOffset());
+    }
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    movePtr(ImmWord(address.offset), scratch);
+    return FaultingCodeOffset(as_sthx(src, address.base, scratch).getOffset());
   }
   FaultingCodeOffset store16(Register src, const BaseIndex& address) {
-    MOZ_CRASH("PPC64: NYI");
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    computeScaledAddress(address, scratch);
+    if (is_intN(address.offset, 16)) {
+      return FaultingCodeOffset(
+          as_sth(src, scratch, address.offset).getOffset());
+    }
+    movePtr(ImmWord(address.offset), ScratchRegister);
+    as_add(scratch, scratch, ScratchRegister);
+    return FaultingCodeOffset(as_sth(src, scratch, 0).getOffset());
   }
-  void store16(Imm32 imm, const Address& address) { MOZ_CRASH("PPC64: NYI"); }
-  void store16(Imm32 imm, const BaseIndex& address) { MOZ_CRASH("PPC64: NYI"); }
+  void store16(Imm32 imm, const Address& address) {
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    move32(imm, scratch);
+    store16(scratch, address);
+  }
+  void store16(Imm32 imm, const BaseIndex& address) {
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    move32(imm, scratch);
+    store16(scratch, address);
+  }
   template <typename T>
   void store16Unaligned(Register src, const T& dest) {
-    MOZ_CRASH("PPC64: NYI");
+    store16(src, dest);
   }
 
   FaultingCodeOffset store32(Register src, const Address& address) {
@@ -874,7 +1189,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   }
   template <typename T>
   void store32Unaligned(Register src, const T& dest) {
-    MOZ_CRASH("PPC64: NYI");
+    store32(src, dest);
   }
 
   void store64(Imm64 imm, Address address) {
@@ -897,7 +1212,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   }
   template <typename T>
   void store64Unaligned(Register64 src, const T& dest) {
-    MOZ_CRASH("PPC64: NYI");
+    store64(src, dest);
   }
 
   template <typename T>
@@ -957,10 +1272,22 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
 
   inline void incrementInt32Value(const Address& addr);
 
-  void zeroDouble(FloatRegister reg) { MOZ_CRASH("PPC64: NYI"); }
+  void zeroDouble(FloatRegister reg) {
+    // Use xxlxor to zero a VSR (works for both FP and vector).
+    xs_li(ScratchRegister, 0);
+    as_mtvsrd(reg, ScratchRegister);
+  }
 
   void writeCodePointer(CodeLabel* label) { MOZ_CRASH("PPC64: NYI"); }
-  void writeDataRelocation(const Value& val) { MOZ_CRASH("PPC64: NYI"); }
+  void writeDataRelocation(const Value& val) {
+    if (val.isGCThing()) {
+      gc::Cell* cell = val.toGCThing();
+      if (cell && gc::IsInsideNursery(cell)) {
+        embedsNurseryPointers_ = true;
+      }
+      dataRelocations_.writeUnsigned(currentOffset());
+    }
+  }
 
   CodeOffset toggledJump(Label* label) { MOZ_CRASH("PPC64: NYI"); }
   CodeOffset toggledCall(JitCode* target, bool enabled) {
