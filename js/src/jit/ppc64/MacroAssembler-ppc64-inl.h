@@ -138,7 +138,7 @@ void MacroAssembler::andPtr(Register src, Register dest) {
 void MacroAssembler::andPtr(Imm32 imm, Register dest) {
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
-  movePtr(ImmWord(uint32_t(imm.value)), scratch);
+  movePtr(ImmWord(uintptr_t(intptr_t(imm.value))), scratch);
   as_and_(dest, dest, scratch);
 }
 
@@ -2465,11 +2465,15 @@ void MacroAssemblerPPC64Compat::incrementInt32Value(const Address& addr) {
 }
 
 void MacroAssemblerPPC64Compat::retn(Imm32 n) {
-  // Pop n bytes off stack and return.
+  // Load return address from [SP,0] first, then adjust SP, then return.
+  // Must load RA before adjusting SP (like loong64), since the RA is at
+  // the current top of stack, not at SP+n.
+  as_ld(ScratchRegister, StackPointer, 0);
   if (n.value != 0) {
     asMasm().addPtr(Imm32(n.value), StackPointer);
   }
-  asMasm().ret();
+  xs_mtlr(ScratchRegister);
+  as_blr();
 }
 
 // ===============================================================

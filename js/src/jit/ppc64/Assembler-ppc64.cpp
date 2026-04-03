@@ -429,12 +429,12 @@ BufferOffset Assembler::as_bcctr(uint16_t op, LikelyBit lkb, LinkBit lb) {
 // SPR operations.
 BufferOffset Assembler::as_mtspr(SPRegisterID spr, Register ra) {
   spew("mtspr\t%d,%3s", spr, ra.name());
-  return writeInst(PPC_mtspr | ra.code() << 21 | PPC_SPR(spr) << 11);
+  return writeInst(PPC_mtspr | ra.code() << 21 | PPC_SPR(spr));
 }
 
 BufferOffset Assembler::as_mfspr(Register rd, SPRegisterID spr) {
   spew("mfspr\t%3s,%d", rd.name(), spr);
-  return writeInst(PPC_mfspr | rd.code() << 21 | PPC_SPR(spr) << 11);
+  return writeInst(PPC_mfspr | rd.code() << 21 | PPC_SPR(spr));
 }
 
 // CR operations.
@@ -1611,11 +1611,11 @@ uint64_t Assembler::ExtractLoad64Value(Instruction* inst0) {
   InstImm* i3 = (InstImm*)i2->next();
   InstImm* i4 = (InstImm*)i3->next();
 
-  MOZ_ASSERT(i0->extractOpcode() == (uint32_t)PPC_addis);
-  MOZ_ASSERT(i1->extractOpcode() == (uint32_t)PPC_ori);
-  MOZ_ASSERT(i2->extractOpcode() == (uint32_t)PPC_rldicr);
-  MOZ_ASSERT(i3->extractOpcode() == (uint32_t)PPC_oris);
-  MOZ_ASSERT(i4->extractOpcode() == (uint32_t)PPC_ori);
+  MOZ_ASSERT(i0->isOpcode(PPC_addis));
+  MOZ_ASSERT(i1->isOpcode(PPC_ori));
+  MOZ_ASSERT(i2->isOpcode(PPC_rldicr));
+  MOZ_ASSERT(i3->isOpcode(PPC_oris));
+  MOZ_ASSERT(i4->isOpcode(PPC_ori));
 
   uint64_t hi16 = i0->extractImm16Value();
   uint64_t lo16 = i1->extractImm16Value();
@@ -1633,10 +1633,10 @@ void Assembler::UpdateLoad64Value(Instruction* inst0, uint64_t value) {
   InstImm* i3 = (InstImm*)((Instruction*)i1->next())->next();
   InstImm* i4 = (InstImm*)i3->next();
 
-  MOZ_ASSERT(i0->extractOpcode() == (uint32_t)PPC_addis);
-  MOZ_ASSERT(i1->extractOpcode() == (uint32_t)PPC_ori);
-  MOZ_ASSERT(i3->extractOpcode() == (uint32_t)PPC_oris);
-  MOZ_ASSERT(i4->extractOpcode() == (uint32_t)PPC_ori);
+  MOZ_ASSERT(i0->isOpcode(PPC_addis));
+  MOZ_ASSERT(i1->isOpcode(PPC_ori));
+  MOZ_ASSERT(i3->isOpcode(PPC_oris));
+  MOZ_ASSERT(i4->isOpcode(PPC_ori));
 
   i0->setImm16(Imm16::Upper(Imm32(value >> 32)).encode());
   i1->setImm16(Imm16::Lower(Imm32(value >> 32)).encode());
@@ -1690,9 +1690,8 @@ void Assembler::PatchDataWithValueCheck(CodeLocationLabel label,
 }
 
 // Toggle between oris 0,0,0 (nop-like, stanza enabled) and
-// b .+32 (skip 8-instruction stanza, disabled).
-// PPC_oris with all-zero operands = nop (passthrough).
-// PPC_b | 0x20 = b .+32 (skip stanza).
+// ToggleCall uses oris/b .+32 for toggling calls (fixed stanza size).
+// ToggleToJmp/ToggleToCmp use ori/b opcode swap for toggling jumps.
 
 /* static */
 void Assembler::ToggleCall(CodeLocationLabel inst_, bool enabled) {
@@ -1708,18 +1707,37 @@ void Assembler::ToggleCall(CodeLocationLabel inst_, bool enabled) {
   }
 }
 
+// toggledJump emits a trap stanza via jump(label). After binding, the first
+// instruction becomes "b offset" (short branch). We toggle between b and ori:
+//   b offset:       [010010][LI:24][0][0]
+//   ori r0,r0,imm:  [011000][00000][00000][UI:16]
+// For short forward jumps (offset < 64KB), bits 25:16 of LI are 0, so
+// swapping the opcode preserves the offset in the lower 16 bits.
+// ori r0,r0,X is effectively a nop (writes to ScratchRegister).
+
 /* static */
 void Assembler::ToggleToJmp(CodeLocationLabel inst_) {
   Instruction* inst = (Instruction*)inst_.raw();
-  MOZ_ASSERT(inst->encode() == ((uint32_t)PPC_b | 0x20));
-  inst->setData((uint32_t)PPC_oris);
+  MOZ_ASSERT(inst->isOpcode(PPC_ori));
+  // Verify RS=0 and RA=0 (r0).
+  MOZ_ASSERT((inst->encode() & 0x03E00000) == 0);
+  MOZ_ASSERT((inst->encode() & 0x001F0000) == 0);
+  // Swap opcode from ori (011000) to b (010010).
+  uint32_t encoding = inst->encode();
+  encoding = (encoding & 0x03FFFFFF) | (uint32_t)PPC_b;
+  inst->setData(encoding);
 }
 
 /* static */
 void Assembler::ToggleToCmp(CodeLocationLabel inst_) {
   Instruction* inst = (Instruction*)inst_.raw();
-  MOZ_ASSERT(inst->isOpcode(PPC_oris));
-  inst->setData((uint32_t)PPC_b | 0x20);
+  MOZ_ASSERT(inst->isOpcode(PPC_b));
+  // Verify short forward branch: upper LI bits (25:16) are 0, AA=0, LK=0.
+  MOZ_ASSERT((inst->encode() & 0x03FF0003) == 0);
+  // Swap opcode from b (010010) to ori (011000).
+  uint32_t encoding = inst->encode();
+  encoding = (encoding & 0x03FFFFFF) | (uint32_t)PPC_ori;
+  inst->setData(encoding);
 }
 
 // ========================================================================

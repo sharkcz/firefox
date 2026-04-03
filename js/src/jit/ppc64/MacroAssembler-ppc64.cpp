@@ -625,11 +625,21 @@ void MacroAssembler::moveValue(const Value& src, const ValueOperand& dest) {
 void MacroAssembler::branchTestValue(Condition cond, const ValueOperand& lhs,
                                      const Value& rhs, Label* label) {
   MOZ_ASSERT(cond == Equal || cond == NotEqual);
-  UseScratchRegisterScope temps(asMasm());
-  Register scratch = temps.Acquire();
-  MOZ_ASSERT(lhs.valueReg() != scratch);
-  movePtr(ImmWord(rhs.asRawBits()), scratch);
-  branchPtr(cond, lhs.valueReg(), scratch, label);
+  MOZ_ASSERT(!rhs.isNaN());
+
+  if (!rhs.isGCThing()) {
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    MOZ_ASSERT(lhs.valueReg() != scratch);
+    movePtr(ImmWord(rhs.asRawBits()), scratch);
+    branchPtr(cond, lhs.valueReg(), scratch, label);
+  } else {
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    MOZ_ASSERT(lhs.valueReg() != scratch);
+    moveValue(rhs, ValueOperand(scratch));
+    branchPtr(cond, lhs.valueReg(), scratch, label);
+  }
 }
 void MacroAssembler::branchTestNaNValue(Condition cond, const ValueOperand& val,
                                         Register temp, Label* label) {

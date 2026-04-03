@@ -258,7 +258,12 @@ class ABIArgGenerator : public ABIArgGeneratorShared {
       : ABIArgGeneratorShared(kind),
         intRegIndex_(0),
         floatRegIndex_(0),
-        current_() {}
+        current_() {
+    // PPC64 ELFv2 ABI: the callee saves LR, CR, TOC into the caller's
+    // frame (offsets 8, 16, 24 from caller SP). Reserve 32 bytes so that
+    // callWithABIPre always allocates enough space for this link area.
+    stackOffset_ += ShadowStackSpace;
+  }
 
   ABIArg next(MIRType argType);
   ABIArg& current() { return current_; }
@@ -605,7 +610,7 @@ class Instruction {
 
   void makeNop() { data = NopInst; }
   void makeOp_mtctr(Register r) {
-    data = PPC_mtspr | ((uint32_t)r.code()) << 21 | PPC_SPR(9) << 11;
+    data = PPC_mtspr | ((uint32_t)r.code()) << 21 | PPC_SPR(9);
   }
   void makeOp_bctr(uint32_t linkBit = 0) { data = PPC_bctr | linkBit; }
 

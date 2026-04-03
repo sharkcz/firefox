@@ -854,8 +854,10 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     MOZ_ASSERT(dest.base != scratch);
     if (val.isGCThing()) {
       writeDataRelocation(val);
+      movWithPatch(ImmWord(val.asRawBits()), scratch);
+    } else {
+      movePtr(ImmWord(val.asRawBits()), scratch);
     }
-    movePtr(ImmWord(val.asRawBits()), scratch);
     storePtr(scratch, dest);
   }
   void storeValue(const Value& val, BaseIndex dest) {
@@ -864,8 +866,10 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     MOZ_ASSERT(dest.base != scratch);
     if (val.isGCThing()) {
       writeDataRelocation(val);
+      movWithPatch(ImmWord(val.asRawBits()), scratch);
+    } else {
+      movePtr(ImmWord(val.asRawBits()), scratch);
     }
-    movePtr(ImmWord(val.asRawBits()), scratch);
     storePtr(scratch, dest);
   }
   void storeValue(const Address& src, const Address& dest, Register temp) {
@@ -897,8 +901,10 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     Register scratch = temps.Acquire();
     if (val.isGCThing()) {
       writeDataRelocation(val);
+      movWithPatch(ImmWord(val.asRawBits()), scratch);
+    } else {
+      movePtr(ImmWord(val.asRawBits()), scratch);
     }
-    movePtr(ImmWord(val.asRawBits()), scratch);
     push(scratch);
   }
   void pushValue(JSValueType type, Register reg) {

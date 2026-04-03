@@ -286,7 +286,10 @@ static const uint32_t SpillSlotSize =
     std::max(sizeof(Registers::RegisterContent),
              sizeof(FloatRegisters::RegisterContent));
 
-static constexpr uint32_t ShadowStackSpace = 0;
+// PPC64 ELFv2 ABI: the callee saves LR at [caller_SP+16], CR at
+// [caller_SP+8], and may save TOC at [caller_SP+24]. Reserve 32 bytes
+// (the minimum ELFv2 stack frame) as a shadow area for every ABI call.
+static constexpr uint32_t ShadowStackSpace = 32;
 static const uint32_t SizeOfReturnAddressAfterCall = 0;
 
 // PPC64 branch instructions have a 26-bit signed offset field, giving a
