@@ -358,6 +358,193 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   }
   void jump(TrampolinePtr code) { jump(ImmPtr(code.value)); }
 
+  // Conditional branch to label. Assumes a compare instruction has already
+  // been emitted that sets CR0.
+  void ma_b(Condition cond, Label* label) {
+    if (cond == Always) {
+      jump(label);
+      return;
+    }
+    if (label->bound()) {
+      int32_t offset = label->offset() - currentOffset();
+      if (BOffImm16::IsInRange(offset)) {
+        as_bc((int16_t)offset, cond);
+        writeInst(NopInst);
+        return;
+      }
+      // Long conditional branch for bound label.
+      as_bc((int16_t)8, InvertCondition(cond));
+      BufferOffset boLoad = writeInst(NopInst);
+      writeInst(NopInst);
+      writeInst(NopInst);
+      writeInst(NopInst);
+      writeInst(NopInst);
+      WriteLoad64Instructions((Instruction*)editSrc(boLoad), SecondScratchReg,
+                              (uint64_t)(uintptr_t)label->offset());
+      xs_mtctr(SecondScratchReg);
+      as_bctr();
+      return;
+    }
+    // Forward reference: emit BCTag stanza.
+    as_bc((int16_t)8, InvertCondition(cond));
+    BufferOffset bo = xs_trap_tagged(BCTag);
+    writeInst(label->used() ? label->offset() : LabelBase::INVALID_OFFSET);
+    writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
+    label->use(bo.getOffset());
+  }
+
+  void ma_b(DoubleCondition cond, Label* label) {
+    if (label->bound()) {
+      int32_t offset = label->offset() - currentOffset();
+      if (BOffImm16::IsInRange(offset)) {
+        as_bc((int16_t)offset, cond);
+        writeInst(NopInst);
+        return;
+      }
+      as_bc((int16_t)8, InvertCondition(cond));
+      BufferOffset boLoad = writeInst(NopInst);
+      writeInst(NopInst);
+      writeInst(NopInst);
+      writeInst(NopInst);
+      writeInst(NopInst);
+      WriteLoad64Instructions((Instruction*)editSrc(boLoad), SecondScratchReg,
+                              (uint64_t)(uintptr_t)label->offset());
+      xs_mtctr(SecondScratchReg);
+      as_bctr();
+      return;
+    }
+    as_bc((int16_t)8, InvertCondition(cond));
+    BufferOffset bo = xs_trap_tagged(BCTag);
+    writeInst(label->used() ? label->offset() : LabelBase::INVALID_OFFSET);
+    writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
+    label->use(bo.getOffset());
+  }
+
+  // Set dest = 1 if CR0 satisfies cond, else dest = 0.
+  // Uses isel: if CR bit set, pick ra; else pick rb.
+  void ma_cmp_set(Register dest, Condition cond) {
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    xs_li(scratch, 1);
+    xs_li(dest, 0);
+    uint8_t bi = crBit(cr0, cond);
+    as_isel(dest, scratch, dest, bi, cr0);
+  }
+
+  void ma_cmp_set_dbl(Register dest, DoubleCondition cond) {
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    xs_li(scratch, 1);
+    xs_li(dest, 0);
+    uint8_t bi = crBit(cr0, cond);
+    as_isel(dest, scratch, dest, bi, cr0);
+  }
+
+  // Conditional move: if CR0 satisfies cond, dest = src.
+  void ma_cmp_move(Register dest, Register src, Condition cond) {
+    uint8_t bi = crBit(cr0, cond);
+    as_isel(dest, src, dest, bi, cr0);
+  }
+
+  // Issue the correct compare instruction for the given condition and
+  // operand sizes. Returns the condition to use with ma_b or ma_cmp_set
+  // (usually the same, but unsigned conditions use cmpl* variants).
+  Condition ma_cmp(Register lhs, Register rhs, Condition cond,
+                   bool is32bit = false) {
+    Condition base =
+        static_cast<Condition>(cond & ~(ConditionUnsigned | ConditionZero));
+    bool isUnsigned = (cond & ConditionUnsigned) != 0;
+    if (is32bit) {
+      if (isUnsigned) {
+        as_cmplw(lhs, rhs);
+      } else {
+        as_cmpw(lhs, rhs);
+      }
+    } else {
+      if (isUnsigned) {
+        as_cmpld(lhs, rhs);
+      } else {
+        as_cmpd(lhs, rhs);
+      }
+    }
+    return base;
+  }
+
+  Condition ma_cmp(Register lhs, Imm32 rhs, Condition cond,
+                   bool is32bit = false) {
+    Condition base =
+        static_cast<Condition>(cond & ~(ConditionUnsigned | ConditionZero));
+    bool isUnsigned = (cond & ConditionUnsigned) != 0;
+    if (isUnsigned) {
+      if (is_uintN(rhs.value, 16)) {
+        if (is32bit) {
+          as_cmplwi(lhs, rhs.value);
+        } else {
+          as_cmpldi(lhs, rhs.value);
+        }
+        return base;
+      }
+    } else {
+      if (is_intN(rhs.value, 16)) {
+        if (is32bit) {
+          as_cmpwi(lhs, rhs.value);
+        } else {
+          as_cmpdi(lhs, rhs.value);
+        }
+        return base;
+      }
+    }
+    // Immediate doesn't fit — materialize into scratch and compare.
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    move32(rhs, scratch);
+    return ma_cmp(lhs, scratch, cond, is32bit);
+  }
+
+  Condition ma_cmp(Register lhs, ImmWord rhs, Condition cond) {
+    Condition base =
+        static_cast<Condition>(cond & ~(ConditionUnsigned | ConditionZero));
+    bool isUnsigned = (cond & ConditionUnsigned) != 0;
+    if (isUnsigned) {
+      if (is_uintN(rhs.value, 16)) {
+        as_cmpldi(lhs, rhs.value);
+        return base;
+      }
+    } else {
+      if (is_intN(rhs.value, 16)) {
+        as_cmpdi(lhs, rhs.value);
+        return base;
+      }
+    }
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    movePtr(rhs, scratch);
+    return ma_cmp(lhs, scratch, cond);
+  }
+
+  Condition ma_cmp(Register lhs, ImmPtr rhs, Condition cond) {
+    return ma_cmp(lhs, ImmWord(uintptr_t(rhs.value)), cond);
+  }
+
+  Condition ma_cmp(Register lhs, ImmGCPtr rhs, Condition cond) {
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    movePtr(rhs, scratch);
+    return ma_cmp(lhs, scratch, cond);
+  }
+
+  Condition ma_cmp(Register lhs, ImmTag rhs, Condition cond) {
+    return ma_cmp(lhs, Imm32(rhs.value), cond);
+  }
+
   void nop() { writeInst(NopInst); }
   void breakpoint(uint32_t value = 0) { xs_trap(); }
 

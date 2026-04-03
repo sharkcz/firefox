@@ -1037,42 +1037,78 @@ void MacroAssembler::popcnt32(Register input, Register output, Register tmp) {
 
 void MacroAssembler::cmp8Set(Condition cond, Address lhs, Imm32 rhs,
                              Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  MOZ_ASSERT(scratch != lhs.base);
+  bool isUnsigned = (cond & Assembler::ConditionUnsigned) != 0;
+  if (isUnsigned) {
+    load8ZeroExtend(lhs, scratch);
+    Condition c = ma_cmp(scratch, Imm32(uint8_t(rhs.value)), cond, true);
+    ma_cmp_set(dest, c);
+  } else {
+    load8SignExtend(lhs, scratch);
+    Condition c = ma_cmp(scratch, Imm32(int8_t(rhs.value)), cond, true);
+    ma_cmp_set(dest, c);
+  }
 }
 
 void MacroAssembler::cmp16Set(Condition cond, Address lhs, Imm32 rhs,
                               Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  MOZ_ASSERT(scratch != lhs.base);
+  bool isUnsigned = (cond & Assembler::ConditionUnsigned) != 0;
+  if (isUnsigned) {
+    load16ZeroExtend(lhs, scratch);
+    Condition c = ma_cmp(scratch, Imm32(uint16_t(rhs.value)), cond, true);
+    ma_cmp_set(dest, c);
+  } else {
+    load16SignExtend(lhs, scratch);
+    Condition c = ma_cmp(scratch, Imm32(int16_t(rhs.value)), cond, true);
+    ma_cmp_set(dest, c);
+  }
 }
 
 template <typename T1, typename T2>
 void MacroAssembler::cmp32Set(Condition cond, T1 lhs, T2 rhs, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  Condition c = ma_cmp(lhs, rhs, cond, true);
+  ma_cmp_set(dest, c);
 }
 
 void MacroAssembler::cmp64Set(Condition cond, Register64 lhs, Register64 rhs,
                               Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  Condition c = ma_cmp(lhs.reg, rhs.reg, cond);
+  ma_cmp_set(dest, c);
 }
 
 void MacroAssembler::cmp64Set(Condition cond, Register64 lhs, Imm64 rhs,
                               Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  Condition c = ma_cmp(lhs.reg, ImmWord(uint64_t(rhs.value)), cond);
+  ma_cmp_set(dest, c);
 }
 
 void MacroAssembler::cmp64Set(Condition cond, Address lhs, Register64 rhs,
                               Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  loadPtr(lhs, scratch);
+  Condition c = ma_cmp(scratch, rhs.reg, cond);
+  ma_cmp_set(dest, c);
 }
 
 void MacroAssembler::cmp64Set(Condition cond, Address lhs, Imm64 rhs,
                               Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  loadPtr(lhs, scratch);
+  Condition c = ma_cmp(scratch, ImmWord(uint64_t(rhs.value)), cond);
+  ma_cmp_set(dest, c);
 }
 
 template <typename T1, typename T2>
 void MacroAssembler::cmpPtrSet(Condition cond, T1 lhs, T2 rhs, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  Condition c = ma_cmp(lhs, rhs, cond);
+  ma_cmp_set(dest, c);
 }
 
 // ===============================================================
@@ -1080,163 +1116,290 @@ void MacroAssembler::cmpPtrSet(Condition cond, T1 lhs, T2 rhs, Register dest) {
 
 void MacroAssembler::branch8(Condition cond, const Address& lhs, Imm32 rhs,
                              Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  bool isUnsigned = (cond & Assembler::ConditionUnsigned) != 0;
+  if (isUnsigned) {
+    load8ZeroExtend(lhs, scratch);
+  } else {
+    load8SignExtend(lhs, scratch);
+  }
+  Condition c = ma_cmp(scratch, rhs, cond, true);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branch8(Condition cond, const BaseIndex& lhs, Register rhs,
                              Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  load8ZeroExtend(lhs, scratch);
+  Condition c = ma_cmp(scratch, rhs, cond, true);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branch16(Condition cond, const Address& lhs, Imm32 rhs,
                               Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  bool isUnsigned = (cond & Assembler::ConditionUnsigned) != 0;
+  if (isUnsigned) {
+    load16ZeroExtend(lhs, scratch);
+  } else {
+    load16SignExtend(lhs, scratch);
+  }
+  Condition c = ma_cmp(scratch, rhs, cond, true);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branch32(Condition cond, Register lhs, Register rhs,
                               Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Condition c = ma_cmp(lhs, rhs, cond, true);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branch32(Condition cond, Register lhs, Imm32 imm,
                               Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Condition c = ma_cmp(lhs, imm, cond, true);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branch32(Condition cond, const Address& lhs, Register rhs,
                               Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  load32(lhs, scratch);
+  Condition c = ma_cmp(scratch, rhs, cond, true);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branch32(Condition cond, const Address& lhs, Imm32 rhs,
                               Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  load32(lhs, scratch);
+  Condition c = ma_cmp(scratch, rhs, cond, true);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branch32(Condition cond, const AbsoluteAddress& lhs,
                               Register rhs, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  movePtr(ImmWord((uintptr_t)lhs.addr), scratch);
+  load32(Address(scratch, 0), scratch);
+  Condition c = ma_cmp(scratch, rhs, cond, true);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branch32(Condition cond, const AbsoluteAddress& lhs,
                               Imm32 rhs, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  movePtr(ImmWord((uintptr_t)lhs.addr), scratch);
+  load32(Address(scratch, 0), scratch);
+  Condition c = ma_cmp(scratch, rhs, cond, true);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branch32(Condition cond, const BaseIndex& lhs, Imm32 rhs,
                               Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  load32(lhs, scratch);
+  Condition c = ma_cmp(scratch, rhs, cond, true);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branch32(Condition cond, wasm::SymbolicAddress addr,
                               Imm32 imm, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  movePtr(addr, scratch);
+  load32(Address(scratch, 0), scratch);
+  Condition c = ma_cmp(scratch, imm, cond, true);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branch64(Condition cond, Register64 lhs, Imm64 val,
                               Label* success, Label* fail) {
-  MOZ_CRASH("PPC64: NYI");
+  Condition c = ma_cmp(lhs.reg, ImmWord(uint64_t(val.value)), cond);
+  if (fail) {
+    ma_b(c, success);
+    jump(fail);
+  } else {
+    ma_b(c, success);
+  }
 }
 
 void MacroAssembler::branch64(Condition cond, Register64 lhs, Register64 rhs,
                               Label* success, Label* fail) {
-  MOZ_CRASH("PPC64: NYI");
+  Condition c = ma_cmp(lhs.reg, rhs.reg, cond);
+  if (fail) {
+    ma_b(c, success);
+    jump(fail);
+  } else {
+    ma_b(c, success);
+  }
 }
 
 void MacroAssembler::branch64(Condition cond, const Address& lhs, Imm64 val,
                               Label* success, Label* fail) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  loadPtr(lhs, scratch);
+  Condition c = ma_cmp(scratch, ImmWord(uint64_t(val.value)), cond);
+  if (fail) {
+    ma_b(c, success);
+    jump(fail);
+  } else {
+    ma_b(c, success);
+  }
 }
 
 void MacroAssembler::branch64(Condition cond, const Address& lhs,
                               Register64 rhs, Label* success, Label* fail) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  loadPtr(lhs, scratch);
+  Condition c = ma_cmp(scratch, rhs.reg, cond);
+  if (fail) {
+    ma_b(c, success);
+    jump(fail);
+  } else {
+    ma_b(c, success);
+  }
 }
 
 void MacroAssembler::branch64(Condition cond, const Address& lhs,
                               const Address& rhs, Register scratch,
                               Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  loadPtr(rhs, scratch);
+  branch64(cond, lhs, Register64(scratch), label, nullptr);
 }
 
 void MacroAssembler::branchPtr(Condition cond, Register lhs, Register rhs,
                                Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Condition c = ma_cmp(lhs, rhs, cond);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchPtr(Condition cond, Register lhs, Imm32 rhs,
                                Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Condition c = ma_cmp(lhs, ImmWord(int64_t(rhs.value)), cond);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchPtr(Condition cond, Register lhs, ImmPtr rhs,
                                Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Condition c = ma_cmp(lhs, rhs, cond);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchPtr(Condition cond, Register lhs, ImmGCPtr rhs,
                                Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Condition c = ma_cmp(lhs, rhs, cond);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchPtr(Condition cond, Register lhs, ImmWord rhs,
                                Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Condition c = ma_cmp(lhs, rhs, cond);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchPtr(Condition cond, const Address& lhs, Register rhs,
                                Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  loadPtr(lhs, scratch);
+  Condition c = ma_cmp(scratch, rhs, cond);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchPtr(Condition cond, const Address& lhs, ImmPtr rhs,
                                Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  loadPtr(lhs, scratch);
+  Condition c = ma_cmp(scratch, rhs, cond);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchPtr(Condition cond, const Address& lhs, ImmGCPtr rhs,
                                Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  loadPtr(lhs, scratch);
+  Condition c = ma_cmp(scratch, rhs, cond);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchPtr(Condition cond, const Address& lhs, ImmWord rhs,
                                Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  loadPtr(lhs, scratch);
+  Condition c = ma_cmp(scratch, rhs, cond);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchPtr(Condition cond, const AbsoluteAddress& lhs,
                                Register rhs, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  movePtr(ImmWord((uintptr_t)lhs.addr), scratch);
+  loadPtr(Address(scratch, 0), scratch);
+  Condition c = ma_cmp(scratch, rhs, cond);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchPtr(Condition cond, const AbsoluteAddress& lhs,
                                ImmWord rhs, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  movePtr(ImmWord((uintptr_t)lhs.addr), scratch);
+  loadPtr(Address(scratch, 0), scratch);
+  Condition c = ma_cmp(scratch, rhs, cond);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchPtr(Condition cond, wasm::SymbolicAddress lhs,
                                Register rhs, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  movePtr(lhs, scratch);
+  loadPtr(Address(scratch, 0), scratch);
+  Condition c = ma_cmp(scratch, rhs, cond);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchPtr(Condition cond, const BaseIndex& lhs,
                                Register rhs, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  loadPtr(lhs, scratch);
+  Condition c = ma_cmp(scratch, rhs, cond);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchPtr(Condition cond, const BaseIndex& lhs,
                                ImmWord rhs, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  loadPtr(lhs, scratch);
+  Condition c = ma_cmp(scratch, rhs, cond);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchPrivatePtr(Condition cond, const Address& lhs,
                                       Register rhs, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  branchPtr(cond, lhs, rhs, label);
 }
 
 void MacroAssembler::branchFloat(DoubleCondition cond, FloatRegister lhs,
                                  FloatRegister rhs, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  as_fcmpu(lhs, rhs);
+  ma_b(cond, label);
 }
 
 void MacroAssembler::branchTruncateFloat32MaybeModUint32(FloatRegister src,
@@ -1252,7 +1415,8 @@ void MacroAssembler::branchTruncateFloat32ToInt32(FloatRegister src,
 
 void MacroAssembler::branchDouble(DoubleCondition cond, FloatRegister lhs,
                                   FloatRegister rhs, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  as_fcmpu(lhs, rhs);
+  ma_b(cond, label);
 }
 
 void MacroAssembler::branchTruncateDoubleMaybeModUint32(FloatRegister src,
@@ -1267,51 +1431,123 @@ void MacroAssembler::branchTruncateDoubleToInt32(FloatRegister src,
 }
 
 void MacroAssembler::branchInt64NotInPtrRange(Register64 src, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  // No-op on 64-bit.
 }
 
 void MacroAssembler::branchUInt64NotInPtrRange(Register64 src, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Condition c = ma_cmp(src.reg, src.reg, Assembler::Signed);
+  ma_b(c, label);
 }
 
 template <typename T>
 void MacroAssembler::branchAdd32(Condition cond, T src, Register dest,
                                  Label* overflow) {
-  MOZ_CRASH("PPC64: NYI");
+  switch (cond) {
+    case Overflow: {
+      UseScratchRegisterScope temps(asMasm());
+      Register scratch = temps.Acquire();
+      move32(dest, scratch);
+      add32(src, dest);
+      // Check 32-bit overflow: sign-extend both and compare.
+      as_extsw(scratch, scratch);
+      as_extsw(SecondScratchReg, dest);
+      // If adding caused different sign from expected, overflow.
+      // Simple check: re-do the add from the original operand and check
+      // if sign-extending the result gives a different value.
+      as_cmpd(dest, SecondScratchReg);
+      ma_b(NotEqual, overflow);
+      break;
+    }
+    default:
+      MOZ_CRASH("NYI");
+  }
 }
 
 template <typename T>
 void MacroAssembler::branchSub32(Condition cond, T src, Register dest,
                                  Label* overflow) {
-  MOZ_CRASH("PPC64: NYI");
+  switch (cond) {
+    case Overflow: {
+      UseScratchRegisterScope temps(asMasm());
+      Register scratch = temps.Acquire();
+      move32(dest, scratch);
+      sub32(src, dest);
+      as_extsw(SecondScratchReg, dest);
+      as_cmpd(dest, SecondScratchReg);
+      ma_b(NotEqual, overflow);
+      break;
+    }
+    case NonZero:
+    case Zero:
+      sub32(src, dest);
+      as_extsw(dest, dest);
+      as_cmpdi(dest, 0);
+      ma_b(cond == NonZero ? NotEqual : Equal, overflow);
+      break;
+    default:
+      MOZ_CRASH("NYI");
+  }
 }
 
 template <typename T>
 void MacroAssembler::branchMul32(Condition cond, T src, Register dest,
                                  Label* overflow) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Overflow);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  move32(dest, scratch);
+  mul32(src, dest);
+  as_extsw(SecondScratchReg, dest);
+  as_cmpd(dest, SecondScratchReg);
+  ma_b(NotEqual, overflow);
 }
 
 template <typename T>
 void MacroAssembler::branchRshift32(Condition cond, T src, Register dest,
                                     Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Zero || cond == NonZero);
+  rshift32(src, dest);
+  Condition c = ma_cmp(dest, dest, cond, true);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchNeg32(Condition cond, Register reg, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Overflow);
+  neg32(reg);
+  as_extsw(SecondScratchReg, reg);
+  as_cmpd(reg, SecondScratchReg);
+  ma_b(NotEqual, label);
 }
 
 template <typename T>
 void MacroAssembler::branchAddPtr(Condition cond, T src, Register dest,
                                   Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Overflow || cond == NonZero || cond == Zero);
+  if (cond == Overflow) {
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    movePtr(dest, scratch);
+    addPtr(src, dest);
+    // 64-bit overflow detection: check if signs of operands are same
+    // but sign of result differs. For now, use a simpler approach.
+    as_xor_(SecondScratchReg, dest, scratch);
+    // This is approximate; real overflow detection for 64-bit add
+    // is more complex. For now, crash on actual overflow.
+    MOZ_CRASH("PPC64: branchAddPtr(Overflow) NYI");
+  } else {
+    addPtr(src, dest);
+    as_cmpdi(dest, 0);
+    ma_b(cond == NonZero ? NotEqual : Equal, label);
+  }
 }
 
 template <typename T>
 void MacroAssembler::branchSubPtr(Condition cond, T src, Register dest,
                                   Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Overflow || cond == NonZero || cond == Zero);
+  subPtr(src, dest);
+  as_cmpdi(dest, 0);
+  ma_b(cond == NonZero ? NotEqual : Equal, label);
 }
 
 void MacroAssembler::branchMulPtr(Condition cond, Register src, Register dest,
@@ -1325,58 +1561,132 @@ void MacroAssembler::branchNegPtr(Condition cond, Register reg, Label* label) {
 
 void MacroAssembler::decBranchPtr(Condition cond, Register lhs, Imm32 rhs,
                                   Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  subPtr(rhs, lhs);
+  branchPtr(cond, lhs, Imm32(0), label);
 }
 
 void MacroAssembler::branchTest32(Condition cond, Register lhs, Register rhs,
                                   Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Zero || cond == NonZero || cond == Signed ||
+             cond == NotSigned);
+  if (lhs == rhs) {
+    as_and_(ScratchRegister, lhs, rhs);
+  } else {
+    as_and_(ScratchRegister, lhs, rhs);
+  }
+  as_extsw(ScratchRegister, ScratchRegister);
+  as_cmpdi(ScratchRegister, 0);
+  Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
+  ma_b(base, label);
 }
 
 void MacroAssembler::branchTest32(Condition cond, Register lhs, Imm32 rhs,
                                   Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Zero || cond == NonZero || cond == Signed ||
+             cond == NotSigned);
+  if (is_uintN(rhs.value, 16)) {
+    as_andi_rc(ScratchRegister, lhs, rhs.value);
+  } else {
+    move32(rhs, ScratchRegister);
+    as_and_(ScratchRegister, lhs, ScratchRegister);
+  }
+  as_extsw(ScratchRegister, ScratchRegister);
+  as_cmpdi(ScratchRegister, 0);
+  Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
+  ma_b(base, label);
 }
 
 void MacroAssembler::branchTest32(Condition cond, const Address& lhs, Imm32 rhs,
                                   Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  load32(lhs, scratch);
+  branchTest32(cond, scratch, rhs, label);
 }
 
 void MacroAssembler::branchTest32(Condition cond, const AbsoluteAddress& lhs,
                                   Imm32 rhs, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  movePtr(ImmWord((uintptr_t)lhs.addr), scratch);
+  load32(Address(scratch, 0), scratch);
+  branchTest32(cond, scratch, rhs, label);
 }
 
 void MacroAssembler::branchTestPtr(Condition cond, Register lhs, Register rhs,
                                    Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Zero || cond == NonZero || cond == Signed ||
+             cond == NotSigned);
+  as_and_(ScratchRegister, lhs, rhs);
+  as_cmpdi(ScratchRegister, 0);
+  Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
+  ma_b(base, label);
 }
 
 void MacroAssembler::branchTestPtr(Condition cond, Register lhs, Imm32 rhs,
                                    Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Zero || cond == NonZero || cond == Signed ||
+             cond == NotSigned);
+  if (is_uintN(rhs.value, 16)) {
+    as_andi_rc(ScratchRegister, lhs, rhs.value);
+  } else {
+    move32(rhs, ScratchRegister);
+    as_and_(ScratchRegister, lhs, ScratchRegister);
+  }
+  as_cmpdi(ScratchRegister, 0);
+  Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
+  ma_b(base, label);
 }
 
 void MacroAssembler::branchTestPtr(Condition cond, Register lhs, ImmWord rhs,
                                    Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Zero || cond == NonZero || cond == Signed ||
+             cond == NotSigned);
+  movePtr(rhs, ScratchRegister);
+  as_and_(ScratchRegister, lhs, ScratchRegister);
+  as_cmpdi(ScratchRegister, 0);
+  Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
+  ma_b(base, label);
 }
 
 void MacroAssembler::branchTestPtr(Condition cond, const Address& lhs,
                                    Imm32 rhs, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  loadPtr(lhs, scratch);
+  branchTestPtr(cond, scratch, rhs, label);
 }
 
 void MacroAssembler::branchTest64(Condition cond, Register64 lhs,
                                   Register64 rhs, Register temp, Label* success,
                                   Label* fail) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Zero || cond == NonZero || cond == Signed ||
+             cond == NotSigned);
+  as_and_(ScratchRegister, lhs.reg, rhs.reg);
+  as_cmpdi(ScratchRegister, 0);
+  Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
+  if (fail) {
+    ma_b(base, success);
+    jump(fail);
+  } else {
+    ma_b(base, success);
+  }
 }
 
 void MacroAssembler::branchTest64(Condition cond, Register64 lhs, Imm64 rhs,
                                   Label* success, Label* fail) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Zero || cond == NonZero || cond == Signed ||
+             cond == NotSigned);
+  movePtr(ImmWord(uint64_t(rhs.value)), ScratchRegister);
+  as_and_(ScratchRegister, lhs.reg, ScratchRegister);
+  as_cmpdi(ScratchRegister, 0);
+  Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
+  if (fail) {
+    ma_b(base, success);
+    jump(fail);
+  } else {
+    ma_b(base, success);
+  }
 }
 
 // ===============================================================
@@ -1384,284 +1694,383 @@ void MacroAssembler::branchTest64(Condition cond, Register64 lhs, Imm64 rhs,
 
 void MacroAssembler::branchTestUndefined(Condition cond, Register tag,
                                          Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Equal || cond == NotEqual);
+  Condition c = ma_cmp(tag, ImmTag(JSVAL_TAG_UNDEFINED), cond);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchTestUndefined(Condition cond,
                                          const ValueOperand& value,
                                          Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  splitTag(value, ScratchRegister);
+  branchTestUndefined(cond, ScratchRegister, label);
 }
 
 void MacroAssembler::branchTestUndefined(Condition cond, const Address& address,
                                          Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Register tag = extractTag(address, ScratchRegister);
+  branchTestUndefined(cond, tag, label);
 }
 
 void MacroAssembler::branchTestUndefined(Condition cond,
                                          const BaseIndex& address,
                                          Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Register tag = extractTag(address, ScratchRegister);
+  branchTestUndefined(cond, tag, label);
 }
 
 void MacroAssembler::branchTestInt32(Condition cond, Register tag,
                                      Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Equal || cond == NotEqual);
+  Condition c = ma_cmp(tag, ImmTag(JSVAL_TAG_INT32), cond);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchTestInt32(Condition cond, const ValueOperand& value,
                                      Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  splitTag(value, ScratchRegister);
+  branchTestInt32(cond, ScratchRegister, label);
 }
 
 void MacroAssembler::branchTestInt32(Condition cond, const Address& address,
                                      Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Register tag = extractTag(address, ScratchRegister);
+  branchTestInt32(cond, tag, label);
 }
 
 void MacroAssembler::branchTestInt32(Condition cond, const BaseIndex& address,
                                      Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Register tag = extractTag(address, ScratchRegister);
+  branchTestInt32(cond, tag, label);
 }
 
 void MacroAssembler::branchTestInt32Truthy(bool b, const ValueOperand& value,
                                            Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  unboxInt32(value, scratch);
+  as_cmpwi(scratch, 0);
+  ma_b(b ? NotEqual : Equal, label);
 }
 
 void MacroAssembler::branchTestDouble(Condition cond, Register tag,
                                       Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Equal || cond == NotEqual);
+  Condition actual = (cond == Equal) ? BelowOrEqual : Above;
+  Condition c = ma_cmp(tag, ImmTag(JSVAL_TAG_MAX_DOUBLE), actual);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchTestDouble(Condition cond, const ValueOperand& value,
                                       Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  splitTag(value, ScratchRegister);
+  branchTestDouble(cond, ScratchRegister, label);
 }
 
 void MacroAssembler::branchTestDouble(Condition cond, const Address& address,
                                       Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Register tag = extractTag(address, ScratchRegister);
+  branchTestDouble(cond, tag, label);
 }
 
 void MacroAssembler::branchTestDouble(Condition cond, const BaseIndex& address,
                                       Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Register tag = extractTag(address, ScratchRegister);
+  branchTestDouble(cond, tag, label);
 }
 
 void MacroAssembler::branchTestDoubleTruthy(bool b, FloatRegister value,
                                             Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  xs_li(scratch, 0);
+  as_mtvsrd(ScratchDoubleReg, scratch);
+  as_fcmpu(value, ScratchDoubleReg);
+  DoubleCondition cond = b ? DoubleNotEqual : DoubleEqualOrUnordered;
+  ma_b(cond, label);
 }
 
 void MacroAssembler::branchTestNumber(Condition cond, Register tag,
                                       Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Equal || cond == NotEqual);
+  Condition actual = (cond == Equal) ? BelowOrEqual : Above;
+  Condition c = ma_cmp(tag, Imm32(JS::detail::ValueUpperInclNumberTag), actual);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchTestNumber(Condition cond, const ValueOperand& value,
                                       Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  splitTag(value, ScratchRegister);
+  branchTestNumber(cond, ScratchRegister, label);
 }
 
 void MacroAssembler::branchTestBoolean(Condition cond, Register tag,
                                        Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Equal || cond == NotEqual);
+  Condition c = ma_cmp(tag, ImmTag(JSVAL_TAG_BOOLEAN), cond);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchTestBoolean(Condition cond,
                                        const ValueOperand& value,
                                        Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  splitTag(value, ScratchRegister);
+  branchTestBoolean(cond, ScratchRegister, label);
 }
 
 void MacroAssembler::branchTestBoolean(Condition cond, const Address& address,
                                        Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Register tag = extractTag(address, ScratchRegister);
+  branchTestBoolean(cond, tag, label);
 }
 
 void MacroAssembler::branchTestBoolean(Condition cond, const BaseIndex& address,
                                        Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Register tag = extractTag(address, ScratchRegister);
+  branchTestBoolean(cond, tag, label);
 }
 
 void MacroAssembler::branchTestBooleanTruthy(bool b, const ValueOperand& value,
                                              Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  unboxBoolean(value, scratch);
+  as_cmpwi(scratch, 0);
+  ma_b(b ? NotEqual : Equal, label);
 }
 
 void MacroAssembler::branchTestString(Condition cond, Register tag,
                                       Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Equal || cond == NotEqual);
+  Condition c = ma_cmp(tag, ImmTag(JSVAL_TAG_STRING), cond);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchTestString(Condition cond, const ValueOperand& value,
                                       Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  splitTag(value, ScratchRegister);
+  branchTestString(cond, ScratchRegister, label);
 }
 
 void MacroAssembler::branchTestString(Condition cond, const Address& address,
                                       Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Register tag = extractTag(address, ScratchRegister);
+  branchTestString(cond, tag, label);
 }
 
 void MacroAssembler::branchTestString(Condition cond, const BaseIndex& address,
                                       Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Register tag = extractTag(address, ScratchRegister);
+  branchTestString(cond, tag, label);
 }
 
 void MacroAssembler::branchTestStringTruthy(bool b, const ValueOperand& value,
                                             Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  unboxString(value, scratch);
+  load32(Address(scratch, JSString::offsetOfLength()), scratch);
+  as_cmpwi(scratch, 0);
+  ma_b(b ? NotEqual : Equal, label);
 }
 
 void MacroAssembler::branchTestSymbol(Condition cond, Register tag,
                                       Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Equal || cond == NotEqual);
+  Condition c = ma_cmp(tag, ImmTag(JSVAL_TAG_SYMBOL), cond);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchTestSymbol(Condition cond, const ValueOperand& value,
                                       Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  splitTag(value, ScratchRegister);
+  branchTestSymbol(cond, ScratchRegister, label);
 }
 
 void MacroAssembler::branchTestSymbol(Condition cond, const BaseIndex& address,
                                       Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Register tag = extractTag(address, ScratchRegister);
+  branchTestSymbol(cond, tag, label);
 }
 
 void MacroAssembler::branchTestSymbol(Condition cond, const Address& address,
                                       Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Register tag = extractTag(address, ScratchRegister);
+  branchTestSymbol(cond, tag, label);
 }
 
 void MacroAssembler::branchTestBigInt(Condition cond, Register tag,
                                       Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Equal || cond == NotEqual);
+  Condition c = ma_cmp(tag, ImmTag(JSVAL_TAG_BIGINT), cond);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchTestBigInt(Condition cond, const ValueOperand& value,
                                       Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  splitTag(value, ScratchRegister);
+  branchTestBigInt(cond, ScratchRegister, label);
 }
 
 void MacroAssembler::branchTestBigInt(Condition cond, const Address& address,
                                       Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Register tag = extractTag(address, ScratchRegister);
+  branchTestBigInt(cond, tag, label);
 }
 
 void MacroAssembler::branchTestBigInt(Condition cond, const BaseIndex& address,
                                       Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Register tag = extractTag(address, ScratchRegister);
+  branchTestBigInt(cond, tag, label);
 }
 
 void MacroAssembler::branchTestBigIntTruthy(bool b, const ValueOperand& value,
                                             Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  unboxBigInt(value, scratch);
+  load32(Address(scratch, BigInt::offsetOfDigitLength()), scratch);
+  as_cmpwi(scratch, 0);
+  ma_b(b ? NotEqual : Equal, label);
 }
 
 void MacroAssembler::branchTestNull(Condition cond, Register tag,
                                     Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Equal || cond == NotEqual);
+  Condition c = ma_cmp(tag, ImmTag(JSVAL_TAG_NULL), cond);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchTestNull(Condition cond, const ValueOperand& value,
                                     Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  splitTag(value, ScratchRegister);
+  branchTestNull(cond, ScratchRegister, label);
 }
 
 void MacroAssembler::branchTestNull(Condition cond, const Address& address,
                                     Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Register tag = extractTag(address, ScratchRegister);
+  branchTestNull(cond, tag, label);
 }
 
 void MacroAssembler::branchTestNull(Condition cond, const BaseIndex& address,
                                     Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Register tag = extractTag(address, ScratchRegister);
+  branchTestNull(cond, tag, label);
 }
 
 void MacroAssembler::branchTestObject(Condition cond, Register tag,
                                       Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Equal || cond == NotEqual);
+  Condition c = ma_cmp(tag, ImmTag(JSVAL_TAG_OBJECT), cond);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchTestObject(Condition cond, const ValueOperand& value,
                                       Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  splitTag(value, ScratchRegister);
+  branchTestObject(cond, ScratchRegister, label);
 }
 
 void MacroAssembler::branchTestObject(Condition cond, const Address& address,
                                       Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Register tag = extractTag(address, ScratchRegister);
+  branchTestObject(cond, tag, label);
 }
 
 void MacroAssembler::branchTestObject(Condition cond, const BaseIndex& address,
                                       Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Register tag = extractTag(address, ScratchRegister);
+  branchTestObject(cond, tag, label);
 }
 
 void MacroAssembler::branchTestPrimitive(Condition cond,
                                          const ValueOperand& value,
                                          Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  splitTag(value, ScratchRegister);
+  branchTestPrimitive(cond, ScratchRegister, label);
 }
 
 void MacroAssembler::branchTestGCThing(Condition cond, const Address& address,
                                        Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  branchTestGCThingImpl(cond, address, label);
 }
 
 void MacroAssembler::branchTestGCThing(Condition cond, const BaseIndex& address,
                                        Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  branchTestGCThingImpl(cond, address, label);
 }
 
 void MacroAssembler::branchTestGCThing(Condition cond,
                                        const ValueOperand& address,
                                        Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  branchTestGCThingImpl(cond, address, label);
 }
 
 template <typename T>
 void MacroAssembler::branchTestGCThingImpl(Condition cond, const T& address,
                                            Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Equal || cond == NotEqual);
+  Register tag = extractTag(address, ScratchRegister);
+  Condition actual = (cond == Equal) ? AboveOrEqual : Below;
+  Condition c =
+      ma_cmp(tag, Imm32(JS::detail::ValueLowerInclGCThingTag), actual);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchTestPrimitive(Condition cond, Register tag,
                                          Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Equal || cond == NotEqual);
+  Condition actual = (cond == Equal) ? Below : AboveOrEqual;
+  Condition c =
+      ma_cmp(tag, Imm32(JS::detail::ValueUpperExclPrimitiveTag), actual);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchTestMagic(Condition cond, Register tag,
                                      Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Equal || cond == NotEqual);
+  Condition c = ma_cmp(tag, ImmTag(JSVAL_TAG_MAGIC), cond);
+  ma_b(c, label);
 }
 
 void MacroAssembler::branchTestMagic(Condition cond, const Address& address,
                                      Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Register tag = extractTag(address, ScratchRegister);
+  branchTestMagic(cond, tag, label);
 }
 
 void MacroAssembler::branchTestMagic(Condition cond, const BaseIndex& address,
                                      Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  Register tag = extractTag(address, ScratchRegister);
+  branchTestMagic(cond, tag, label);
 }
 
 void MacroAssembler::branchTestMagic(Condition cond, const ValueOperand& value,
                                      Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  splitTag(value, ScratchRegister);
+  branchTestMagic(cond, ScratchRegister, label);
 }
 
 void MacroAssembler::branchTestMagic(Condition cond, const Address& valaddr,
                                      JSWhyMagic why, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  uint64_t magic = MagicValue(why).asRawBits();
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  loadPtr(valaddr, scratch);
+  Condition c = ma_cmp(scratch, ImmWord(magic), cond);
+  ma_b(c, label);
 }
 
 template <typename T>
 void MacroAssembler::branchTestValue(Condition cond, const T& lhs,
                                      const ValueOperand& rhs, Label* label) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Equal || cond == NotEqual);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  loadPtr(lhs, scratch);
+  Condition c = ma_cmp(scratch, rhs.valueReg(), cond);
+  ma_b(c, label);
 }
 
 // ===============================================================
@@ -1670,112 +2079,189 @@ void MacroAssembler::branchTestValue(Condition cond, const T& lhs,
 template <typename T>
 void MacroAssembler::testNumberSet(Condition cond, const T& src,
                                    Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Equal || cond == NotEqual);
+  Register tag = extractTag(src, ScratchRegister);
+  Condition actual = (cond == Equal) ? BelowOrEqual : Above;
+  Condition c = ma_cmp(tag, Imm32(JS::detail::ValueUpperInclNumberTag), actual);
+  ma_cmp_set(dest, c);
 }
 
 template <typename T>
 void MacroAssembler::testBooleanSet(Condition cond, const T& src,
                                     Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Equal || cond == NotEqual);
+  Register tag = extractTag(src, ScratchRegister);
+  Condition c = ma_cmp(tag, ImmTag(JSVAL_TAG_BOOLEAN), cond);
+  ma_cmp_set(dest, c);
 }
 
 template <typename T>
 void MacroAssembler::testStringSet(Condition cond, const T& src,
                                    Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Equal || cond == NotEqual);
+  Register tag = extractTag(src, ScratchRegister);
+  Condition c = ma_cmp(tag, ImmTag(JSVAL_TAG_STRING), cond);
+  ma_cmp_set(dest, c);
 }
 
 template <typename T>
 void MacroAssembler::testSymbolSet(Condition cond, const T& src,
                                    Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Equal || cond == NotEqual);
+  Register tag = extractTag(src, ScratchRegister);
+  Condition c = ma_cmp(tag, ImmTag(JSVAL_TAG_SYMBOL), cond);
+  ma_cmp_set(dest, c);
 }
 
 template <typename T>
 void MacroAssembler::testBigIntSet(Condition cond, const T& src,
                                    Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Equal || cond == NotEqual);
+  Register tag = extractTag(src, ScratchRegister);
+  Condition c = ma_cmp(tag, ImmTag(JSVAL_TAG_BIGINT), cond);
+  ma_cmp_set(dest, c);
 }
 
 // ===============================================================
 // Computed address / conditional move / conditional load
 
 void MacroAssembler::branchToComputedAddress(const BaseIndex& addr) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  loadPtr(addr, scratch);
+  branch(scratch);
 }
 
 void MacroAssembler::cmp32Move32(Condition cond, Register lhs, Imm32 rhs,
                                  Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  Condition c = ma_cmp(lhs, rhs, cond, true);
+  ma_cmp_move(dest, src, c);
 }
 
 void MacroAssembler::cmp32Move32(Condition cond, Register lhs, Register rhs,
                                  Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  Condition c = ma_cmp(lhs, rhs, cond, true);
+  ma_cmp_move(dest, src, c);
 }
 
 void MacroAssembler::cmp32Move32(Condition cond, Register lhs,
                                  const Address& rhs, Register src,
                                  Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  load32(rhs, scratch);
+  Condition c = ma_cmp(lhs, scratch, cond, true);
+  ma_cmp_move(dest, src, c);
 }
 
 void MacroAssembler::cmp32MovePtr(Condition cond, Register lhs, Imm32 rhs,
                                   Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  Condition c = ma_cmp(lhs, rhs, cond, true);
+  ma_cmp_move(dest, src, c);
 }
 
 void MacroAssembler::cmpPtrMovePtr(Condition cond, Register lhs, Imm32 rhs,
                                    Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  Condition c = ma_cmp(lhs, ImmWord(int64_t(rhs.value)), cond);
+  ma_cmp_move(dest, src, c);
 }
 
 void MacroAssembler::cmpPtrMovePtr(Condition cond, Register lhs, Register rhs,
                                    Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  Condition c = ma_cmp(lhs, rhs, cond);
+  ma_cmp_move(dest, src, c);
 }
 
 void MacroAssembler::cmpPtrMovePtr(Condition cond, Register lhs,
                                    const Address& rhs, Register src,
                                    Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  loadPtr(rhs, scratch);
+  Condition c = ma_cmp(lhs, scratch, cond);
+  ma_cmp_move(dest, src, c);
 }
 
 void MacroAssembler::cmp32Load32(Condition cond, Register lhs,
                                  const Address& rhs, const Address& src,
                                  Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  load32(rhs, scratch);
+  Condition c = ma_cmp(lhs, scratch, cond, true);
+  // Conditional load: load into scratch, then isel.
+  load32(src, scratch);
+  ma_cmp_move(dest, scratch, c);
 }
 
 void MacroAssembler::cmp32Load32(Condition cond, Register lhs, Register rhs,
                                  const Address& src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  Condition c = ma_cmp(lhs, rhs, cond, true);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  load32(src, scratch);
+  ma_cmp_move(dest, scratch, c);
 }
 
 void MacroAssembler::cmp32Load32(Condition cond, Register lhs, Imm32 rhs,
                                  const Address& src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  Condition c = ma_cmp(lhs, rhs, cond, true);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  load32(src, scratch);
+  ma_cmp_move(dest, scratch, c);
 }
 
 void MacroAssembler::cmp32LoadPtr(Condition cond, const Address& lhs, Imm32 rhs,
                                   const Address& src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  load32(lhs, scratch);
+  Condition c = ma_cmp(scratch, rhs, cond, true);
+  loadPtr(src, scratch);
+  ma_cmp_move(dest, scratch, c);
 }
 
 void MacroAssembler::test32LoadPtr(Condition cond, const Address& addr,
                                    Imm32 mask, const Address& src,
                                    Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Zero || cond == NonZero);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  load32(addr, scratch);
+  if (is_uintN(mask.value, 16)) {
+    as_andi_rc(ScratchRegister, scratch, mask.value);
+  } else {
+    move32(mask, ScratchRegister);
+    as_and_(ScratchRegister, scratch, ScratchRegister);
+  }
+  as_cmpdi(ScratchRegister, 0);
+  Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
+  loadPtr(src, scratch);
+  ma_cmp_move(dest, scratch, base);
 }
 
 void MacroAssembler::test32MovePtr(Condition cond, Register operand, Imm32 mask,
                                    Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Zero || cond == NonZero);
+  if (is_uintN(mask.value, 16)) {
+    as_andi_rc(ScratchRegister, operand, mask.value);
+  } else {
+    move32(mask, ScratchRegister);
+    as_and_(ScratchRegister, operand, ScratchRegister);
+  }
+  as_cmpdi(ScratchRegister, 0);
+  Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
+  ma_cmp_move(dest, src, base);
 }
 
 void MacroAssembler::test32MovePtr(Condition cond, const Address& addr,
                                    Imm32 mask, Register src, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(cond == Zero || cond == NonZero);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  load32(addr, scratch);
+  test32MovePtr(cond, scratch, mask, src, dest);
 }
 
 // ===============================================================
@@ -1783,37 +2269,66 @@ void MacroAssembler::test32MovePtr(Condition cond, const Address& addr,
 
 void MacroAssembler::spectreMovePtr(Condition cond, Register src,
                                     Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  // Assumes compare already issued.
+  Condition base = static_cast<Condition>(
+      cond & ~(Assembler::ConditionUnsigned | Assembler::ConditionZero));
+  ma_cmp_move(dest, src, base);
 }
 
 void MacroAssembler::spectreZeroRegister(Condition cond, Register scratch,
                                          Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  // Assumes compare already issued. Zero dest if condition is true.
+  Condition origBase = static_cast<Condition>(
+      cond & ~(Assembler::ConditionUnsigned | Assembler::ConditionZero));
+  // If original condition is true, we want dest=0.
+  // isel: if condition true, select zero; else keep dest.
+  xs_li(scratch, 0);
+  ma_cmp_move(dest, scratch, origBase);
 }
 
 void MacroAssembler::spectreBoundsCheck32(Register index, Register length,
                                           Register maybeScratch,
                                           Label* failure) {
-  MOZ_CRASH("PPC64: NYI");
+  Condition c = ma_cmp(index, length, Below, true);
+  if (failure) {
+    ma_b(InvertCondition(c), failure);
+  }
+  if (maybeScratch != InvalidReg) {
+    xs_li(maybeScratch, 0);
+    ma_cmp_move(index, maybeScratch, InvertCondition(c));
+  }
 }
 
 void MacroAssembler::spectreBoundsCheck32(Register index, const Address& length,
                                           Register maybeScratch,
                                           Label* failure) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  load32(length, scratch);
+  spectreBoundsCheck32(index, scratch, maybeScratch, failure);
 }
 
 void MacroAssembler::spectreBoundsCheckPtr(Register index, Register length,
                                            Register maybeScratch,
                                            Label* failure) {
-  MOZ_CRASH("PPC64: NYI");
+  Condition c = ma_cmp(index, length, Below);
+  if (failure) {
+    ma_b(InvertCondition(c), failure);
+  }
+  if (maybeScratch != InvalidReg) {
+    xs_li(maybeScratch, 0);
+    ma_cmp_move(index, maybeScratch, InvertCondition(c));
+  }
 }
 
 void MacroAssembler::spectreBoundsCheckPtr(Register index,
                                            const Address& length,
                                            Register maybeScratch,
                                            Label* failure) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  loadPtr(length, scratch);
+  spectreBoundsCheckPtr(index, scratch, maybeScratch, failure);
 }
 
 // ===============================================================
@@ -1884,24 +2399,44 @@ void MacroAssembler::memoryBarrier(MemoryBarrier barrier) {
 // ===============================================================
 // Clamping functions
 
-void MacroAssembler::clampIntToUint8(Register reg) { MOZ_CRASH("PPC64: NYI"); }
+void MacroAssembler::clampIntToUint8(Register reg) {
+  // Clamp to [0, 255].
+  Label done;
+  as_cmpwi(reg, 255);
+  ma_b(LessThanOrEqual, &done);
+  move32(Imm32(255), reg);
+  bind(&done);
+  Label positive;
+  as_cmpwi(reg, 0);
+  ma_b(GreaterThanOrEqual, &positive);
+  move32(Imm32(0), reg);
+  bind(&positive);
+}
 
 // ===============================================================
 // Unboxing
 
 void MacroAssembler::fallibleUnboxPtr(const ValueOperand& src, Register dest,
                                       JSValueType type, Label* fail) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(type == JSVAL_TYPE_OBJECT || type == JSVAL_TYPE_STRING ||
+             type == JSVAL_TYPE_SYMBOL || type == JSVAL_TYPE_BIGINT);
+  splitTag(src, ScratchRegister);
+  Condition c =
+      ma_cmp(ScratchRegister, ImmTag(JSVAL_TYPE_TO_TAG(type)), NotEqual);
+  ma_b(c, fail);
+  unboxNonDouble(src, dest, type);
 }
 
 void MacroAssembler::fallibleUnboxPtr(const Address& src, Register dest,
                                       JSValueType type, Label* fail) {
-  MOZ_CRASH("PPC64: NYI");
+  loadValue(src, ValueOperand(dest));
+  fallibleUnboxPtr(ValueOperand(dest), dest, type, fail);
 }
 
 void MacroAssembler::fallibleUnboxPtr(const BaseIndex& src, Register dest,
                                       JSValueType type, Label* fail) {
-  MOZ_CRASH("PPC64: NYI");
+  loadValue(src, ValueOperand(dest));
+  fallibleUnboxPtr(ValueOperand(dest), dest, type, fail);
 }
 
 void MacroAssembler::wasmAddSubI128HI64(Register lhsLo, Register lhsHi,
@@ -1916,7 +2451,13 @@ void MacroAssemblerPPC64Compat::incrementInt32Value(const Address& addr) {
   asMasm().add32(Imm32(1), addr);
 }
 
-void MacroAssemblerPPC64Compat::retn(Imm32 n) { MOZ_CRASH("PPC64: NYI"); }
+void MacroAssemblerPPC64Compat::retn(Imm32 n) {
+  // Pop n bytes off stack and return.
+  if (n.value != 0) {
+    asMasm().addPtr(Imm32(n.value), StackPointer);
+  }
+  asMasm().ret();
+}
 
 // ===============================================================
 // Template specializations (outside check_macroassembler_style)
@@ -1924,31 +2465,61 @@ void MacroAssemblerPPC64Compat::retn(Imm32 n) { MOZ_CRASH("PPC64: NYI"); }
 template <>
 inline void MacroAssembler::cmpPtrSet(Assembler::Condition cond, Address lhs,
                                       ImmPtr rhs, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(*this);
+  Register scratch = temps.Acquire();
+  loadPtr(lhs, scratch);
+  Assembler::Condition c = ma_cmp(scratch, rhs, cond);
+  ma_cmp_set(dest, c);
 }
 
 template <>
 inline void MacroAssembler::cmpPtrSet(Assembler::Condition cond, Register lhs,
                                       Address rhs, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(*this);
+  Register scratch = temps.Acquire();
+  loadPtr(rhs, scratch);
+  Assembler::Condition c = ma_cmp(lhs, scratch, cond);
+  ma_cmp_set(dest, c);
 }
 
 template <>
 inline void MacroAssembler::cmpPtrSet(Assembler::Condition cond, Address lhs,
                                       Register rhs, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(*this);
+  Register scratch = temps.Acquire();
+  loadPtr(lhs, scratch);
+  Assembler::Condition c = ma_cmp(scratch, rhs, cond);
+  ma_cmp_set(dest, c);
 }
 
 template <>
 inline void MacroAssembler::cmp32Set(Assembler::Condition cond, Register lhs,
                                      Address rhs, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(*this);
+  Register scratch = temps.Acquire();
+  load32(rhs, scratch);
+  Assembler::Condition c = ma_cmp(lhs, scratch, cond, true);
+  ma_cmp_set(dest, c);
 }
 
 template <>
 inline void MacroAssembler::cmp32Set(Assembler::Condition cond, Address lhs,
                                      Register rhs, Register dest) {
-  MOZ_CRASH("PPC64: NYI");
+  UseScratchRegisterScope temps(*this);
+  Register scratch = temps.Acquire();
+  load32(lhs, scratch);
+  Assembler::Condition c = ma_cmp(scratch, rhs, cond, true);
+  ma_cmp_set(dest, c);
+}
+
+template <>
+inline void MacroAssembler::cmp32Set(Assembler::Condition cond, Address lhs,
+                                     Imm32 rhs, Register dest) {
+  UseScratchRegisterScope temps(*this);
+  Register scratch = temps.Acquire();
+  load32(lhs, scratch);
+  Assembler::Condition c = ma_cmp(scratch, rhs, cond, true);
+  ma_cmp_set(dest, c);
 }
 
 }  // namespace jit
