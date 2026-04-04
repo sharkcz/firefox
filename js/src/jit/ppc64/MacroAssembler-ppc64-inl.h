@@ -800,19 +800,32 @@ void MacroAssembler::maxPtr(Register lhs, ImmWord rhs, Register dest) {
 
 void MacroAssembler::minFloat32(FloatRegister other, FloatRegister srcDest,
                                 bool handleNaN) {
-  Label done, nan, selectOther;
+  Label done, nan, equal;
   as_fcmpu(srcDest, other);
   if (handleNaN) {
     ma_b(Assembler::DoubleUnordered, &nan);
   }
-  // srcDest <= other: keep srcDest. srcDest > other: select other.
-  ma_b(Assembler::DoubleLessThanOrEqual, &done);
+  // Handle +0 vs -0.
+  ma_b(Assembler::DoubleEqual, &equal);
+  ma_b(Assembler::DoubleLessThan, &done);
   as_fmr(srcDest, other);
+  jump(&done);
+
+  bind(&equal);
+  // Both operands are equal. Check if they're zero.
+  loadConstantFloat32(0.0f, ScratchFloat32Reg);
+  as_fcmpu(srcDest, ScratchFloat32Reg);
+  // If not zero, they're identical; keep srcDest.
+  ma_b(Assembler::DoubleNotEqual, &done);
+  // Both are some combination of +0/-0. For min, result should be -0
+  // if either is -0: -((-srcDest) - other) gives -0 when either is -0.
+  as_fneg(ScratchFloat32Reg, srcDest);
+  as_fsubs(ScratchFloat32Reg, ScratchFloat32Reg, other);
+  as_fneg(srcDest, ScratchFloat32Reg);
   jump(&done);
 
   if (handleNaN) {
     bind(&nan);
-    // Canonicalize NaN: 0 - 0 = +0, then add both to propagate NaN.
     as_fadds(srcDest, srcDest, other);
   }
   bind(&done);
@@ -820,13 +833,25 @@ void MacroAssembler::minFloat32(FloatRegister other, FloatRegister srcDest,
 
 void MacroAssembler::minDouble(FloatRegister other, FloatRegister srcDest,
                                bool handleNaN) {
-  Label done, nan;
+  Label done, nan, equal;
   as_fcmpu(srcDest, other);
   if (handleNaN) {
     ma_b(Assembler::DoubleUnordered, &nan);
   }
-  ma_b(Assembler::DoubleLessThanOrEqual, &done);
+  // Handle +0 vs -0.
+  ma_b(Assembler::DoubleEqual, &equal);
+  ma_b(Assembler::DoubleLessThan, &done);
   as_fmr(srcDest, other);
+  jump(&done);
+
+  bind(&equal);
+  loadConstantDouble(0.0, ScratchDoubleReg);
+  as_fcmpu(srcDest, ScratchDoubleReg);
+  ma_b(Assembler::DoubleNotEqual, &done);
+  // -((-srcDest) - other) gives -0 when either is -0.
+  as_fneg(ScratchDoubleReg, srcDest);
+  as_fsub(ScratchDoubleReg, ScratchDoubleReg, other);
+  as_fneg(srcDest, ScratchDoubleReg);
   jump(&done);
 
   if (handleNaN) {
@@ -838,13 +863,23 @@ void MacroAssembler::minDouble(FloatRegister other, FloatRegister srcDest,
 
 void MacroAssembler::maxFloat32(FloatRegister other, FloatRegister srcDest,
                                 bool handleNaN) {
-  Label done, nan;
+  Label done, nan, equal;
   as_fcmpu(srcDest, other);
   if (handleNaN) {
     ma_b(Assembler::DoubleUnordered, &nan);
   }
-  ma_b(Assembler::DoubleGreaterThanOrEqual, &done);
+  // Handle +0 vs -0.
+  ma_b(Assembler::DoubleEqual, &equal);
+  ma_b(Assembler::DoubleGreaterThan, &done);
   as_fmr(srcDest, other);
+  jump(&done);
+
+  bind(&equal);
+  loadConstantFloat32(0.0f, ScratchFloat32Reg);
+  as_fcmpu(srcDest, ScratchFloat32Reg);
+  ma_b(Assembler::DoubleNotEqual, &done);
+  // -0 + -0 = -0 and -0 + 0 = +0.
+  as_fadds(srcDest, srcDest, other);
   jump(&done);
 
   if (handleNaN) {
@@ -856,13 +891,23 @@ void MacroAssembler::maxFloat32(FloatRegister other, FloatRegister srcDest,
 
 void MacroAssembler::maxDouble(FloatRegister other, FloatRegister srcDest,
                                bool handleNaN) {
-  Label done, nan;
+  Label done, nan, equal;
   as_fcmpu(srcDest, other);
   if (handleNaN) {
     ma_b(Assembler::DoubleUnordered, &nan);
   }
-  ma_b(Assembler::DoubleGreaterThanOrEqual, &done);
+  // Handle +0 vs -0.
+  ma_b(Assembler::DoubleEqual, &equal);
+  ma_b(Assembler::DoubleGreaterThan, &done);
   as_fmr(srcDest, other);
+  jump(&done);
+
+  bind(&equal);
+  loadConstantDouble(0.0, ScratchDoubleReg);
+  as_fcmpu(srcDest, ScratchDoubleReg);
+  ma_b(Assembler::DoubleNotEqual, &done);
+  // -0 + -0 = -0 and -0 + 0 = +0.
+  as_fadd(srcDest, srcDest, other);
   jump(&done);
 
   if (handleNaN) {
