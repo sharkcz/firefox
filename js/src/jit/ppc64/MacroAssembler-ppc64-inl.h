@@ -1610,50 +1610,75 @@ void MacroAssembler::branchNeg32(Condition cond, Register reg, Label* label) {
 template <typename T>
 void MacroAssembler::branchAddPtr(Condition cond, T src, Register dest,
                                   Label* label) {
-  MOZ_ASSERT(cond == Overflow || cond == NonZero || cond == Zero);
-  if (cond == Overflow) {
-    UseScratchRegisterScope temps(asMasm());
-    Register scratch = temps.Acquire();
-    movePtr(dest, scratch);  // scratch = old_dest
-    addPtr(src, dest);       // dest = result = old_dest + src
-    as_xor_(SecondScratchReg, dest,
-            scratch);                 // SecondScratch = result ^ old_dest
-    as_subf(scratch, scratch, dest);  // scratch = result - old_dest = src_value
-    as_xor_(scratch, scratch, dest);  // scratch = src_value ^ result
-    as_and_(scratch, scratch, SecondScratchReg);
-    // (old_dest ^ result) & (src_value ^ result): bit 63 set iff overflow
-    as_cmpdi(scratch, 0);
-    ma_b(LessThan, label);
-  } else {
-    addPtr(src, dest);
-    as_cmpdi(dest, 0);
-    ma_b(cond == NonZero ? NotEqual : Equal, label);
+  switch (cond) {
+    case Overflow: {
+      UseScratchRegisterScope temps(asMasm());
+      Register scratch = temps.Acquire();
+      movePtr(dest, scratch);  // scratch = old_dest
+      addPtr(src, dest);       // dest = result = old_dest + src
+      as_xor_(SecondScratchReg, dest,
+              scratch);  // SecondScratch = result ^ old_dest
+      as_subf(scratch, scratch,
+              dest);  // scratch = result - old_dest = src_value
+      as_xor_(scratch, scratch, dest);  // scratch = src_value ^ result
+      as_and_(scratch, scratch, SecondScratchReg);
+      // (old_dest ^ result) & (src_value ^ result): bit 63 set iff overflow
+      as_cmpdi(scratch, 0);
+      ma_b(LessThan, label);
+      break;
+    }
+    case NonZero:
+    case Zero:
+      addPtr(src, dest);
+      as_cmpdi(dest, 0);
+      ma_b(cond == NonZero ? NotEqual : Equal, label);
+      break;
+    case Signed:
+    case NotSigned:
+      addPtr(src, dest);
+      as_cmpdi(dest, 0);
+      ma_b(cond == Signed ? LessThan : GreaterThanOrEqual, label);
+      break;
+    default:
+      MOZ_CRASH("NYI");
   }
 }
 
 template <typename T>
 void MacroAssembler::branchSubPtr(Condition cond, T src, Register dest,
                                   Label* label) {
-  MOZ_ASSERT(cond == Overflow || cond == NonZero || cond == Zero);
-  if (cond == Overflow) {
-    UseScratchRegisterScope temps(asMasm());
-    Register scratch = temps.Acquire();
-    movePtr(dest, scratch);  // scratch = old_dest
-    subPtr(src, dest);       // dest = result = old_dest - src
-    // Overflow if (old_dest ^ src_value) & (old_dest ^ result) has bit 63 set.
-    // src_value = old_dest - result
-    as_subf(SecondScratchReg, dest,
-            scratch);  // SecondScratch = old_dest - result = src_value
-    as_xor_(SecondScratchReg, scratch,
-            SecondScratchReg);        // old_dest ^ src_value
-    as_xor_(scratch, scratch, dest);  // old_dest ^ result
-    as_and_(scratch, scratch, SecondScratchReg);
-    as_cmpdi(scratch, 0);
-    ma_b(LessThan, label);
-  } else {
-    subPtr(src, dest);
-    as_cmpdi(dest, 0);
-    ma_b(cond == NonZero ? NotEqual : Equal, label);
+  switch (cond) {
+    case Overflow: {
+      UseScratchRegisterScope temps(asMasm());
+      Register scratch = temps.Acquire();
+      movePtr(dest, scratch);  // scratch = old_dest
+      subPtr(src, dest);       // dest = result = old_dest - src
+      // Overflow if (old_dest ^ src_value) & (old_dest ^ result) has bit 63
+      // set.
+      as_subf(SecondScratchReg, dest,
+              scratch);  // SecondScratch = old_dest - result = src_value
+      as_xor_(SecondScratchReg, scratch,
+              SecondScratchReg);        // old_dest ^ src_value
+      as_xor_(scratch, scratch, dest);  // old_dest ^ result
+      as_and_(scratch, scratch, SecondScratchReg);
+      as_cmpdi(scratch, 0);
+      ma_b(LessThan, label);
+      break;
+    }
+    case NonZero:
+    case Zero:
+      subPtr(src, dest);
+      as_cmpdi(dest, 0);
+      ma_b(cond == NonZero ? NotEqual : Equal, label);
+      break;
+    case Signed:
+    case NotSigned:
+      subPtr(src, dest);
+      as_cmpdi(dest, 0);
+      ma_b(cond == Signed ? LessThan : GreaterThanOrEqual, label);
+      break;
+    default:
+      MOZ_CRASH("NYI");
   }
 }
 
