@@ -480,7 +480,12 @@ void MacroAssembler::PopRegsInMaskIgnore(LiveRegisterSet set,
 
 // Call operations.
 CodeOffset MacroAssembler::call(Register reg) {
-  xs_mtctr(reg);
+  // ELFv2 ABI: r12 must hold the target address at function entry
+  // so the callee can compute its TOC pointer from r12.
+  if (reg != CallReg) {
+    movePtr(reg, CallReg);
+  }
+  xs_mtctr(CallReg);
   as_bctr(LinkB);
   return CodeOffset(currentOffset());
 }
