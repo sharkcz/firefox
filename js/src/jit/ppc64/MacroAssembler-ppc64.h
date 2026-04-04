@@ -238,11 +238,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       }
     }
   }
-  void move32(Register src, Register dest) {
-    if (src != dest) {
-      xs_mr(dest, src);
-    }
-  }
+  void move32(Register src, Register dest) { as_extsw(dest, src); }
 
   void movePtr(Register src, Register dest) {
     if (src != dest) {

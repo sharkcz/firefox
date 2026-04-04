@@ -451,6 +451,7 @@ void MacroAssembler::add64(Imm64 imm, Register64 dest) {
 
 void MacroAssembler::add32(Register src, Register dest) {
   as_add(dest, dest, src);
+  as_extsw(dest, dest);
 }
 
 void MacroAssembler::add32(Imm32 imm, Register dest) {
@@ -462,12 +463,11 @@ void MacroAssembler::add32(Imm32 imm, Register dest) {
     move32(imm, scratch);
     as_add(dest, dest, scratch);
   }
+  as_extsw(dest, dest);
 }
 
 void MacroAssembler::add32(Imm32 imm, Register src, Register dest) {
-  if (src != dest) {
-    xs_mr(dest, src);
-  }
+  move32(src, dest);
   add32(imm, dest);
 }
 
@@ -484,6 +484,7 @@ void MacroAssembler::add32(const Address& src, Register dest) {
   Register scratch = temps.Acquire();
   load32(src, scratch);
   as_add(dest, dest, scratch);
+  as_extsw(dest, dest);
 }
 
 void MacroAssembler::addPtr(Imm32 imm, const Address& dest) {
@@ -555,6 +556,7 @@ void MacroAssembler::sub64(Imm64 imm, Register64 dest) {
 
 void MacroAssembler::sub32(Register src, Register dest) {
   as_subf(dest, src, dest);
+  as_extsw(dest, dest);
 }
 
 void MacroAssembler::sub32(Imm32 imm, Register dest) {
@@ -566,6 +568,7 @@ void MacroAssembler::sub32(Imm32 imm, Register dest) {
     move32(imm, scratch);
     as_subf(dest, scratch, dest);
   }
+  as_extsw(dest, dest);
 }
 
 void MacroAssembler::sub32(const Address& src, Register dest) {
@@ -573,6 +576,7 @@ void MacroAssembler::sub32(const Address& src, Register dest) {
   Register scratch = temps.Acquire();
   load32(src, scratch);
   as_subf(dest, scratch, dest);
+  as_extsw(dest, dest);
 }
 
 void MacroAssembler::subPtr(Register src, const Address& dest) {
@@ -648,6 +652,7 @@ void MacroAssembler::mulBy3(Register src, Register dest) {
 
 void MacroAssembler::mul32(Register rhs, Register srcDest) {
   as_mullw(srcDest, srcDest, rhs);
+  as_extsw(srcDest, srcDest);
 }
 
 void MacroAssembler::mul32(Imm32 imm, Register srcDest) {
@@ -659,6 +664,7 @@ void MacroAssembler::mul32(Imm32 imm, Register srcDest) {
     move32(imm, scratch);
     as_mullw(srcDest, srcDest, scratch);
   }
+  as_extsw(srcDest, srcDest);
 }
 
 void MacroAssembler::mulHighUnsigned32(Imm32 imm, Register src, Register dest) {
@@ -1507,26 +1513,26 @@ void MacroAssembler::branchAdd32(Condition cond, T src, Register dest,
                                  Label* overflow) {
   switch (cond) {
     case Overflow: {
-      UseScratchRegisterScope temps(asMasm());
-      Register scratch = temps.Acquire();
-      move32(dest, scratch);
-      add32(src, dest);
+      // Do raw 64-bit add (no sign extension) so we can detect 32-bit overflow.
+      // Both inputs should already be sign-extended 32-bit values, so the
+      // 64-bit result is mathematically correct. If extsw(result) != result,
+      // the 32-bit add overflowed.
+      addPtr(src, dest);
       as_extsw(SecondScratchReg, dest);
       as_cmpd(dest, SecondScratchReg);
+      as_extsw(dest, dest);
       ma_b(NotEqual, overflow);
       break;
     }
     case NonZero:
     case Zero:
       add32(src, dest);
-      as_extsw(dest, dest);
       as_cmpdi(dest, 0);
       ma_b(cond == NonZero ? NotEqual : Equal, overflow);
       break;
     case Signed:
     case NotSigned:
       add32(src, dest);
-      as_extsw(dest, dest);
       as_cmpdi(dest, 0);
       ma_b(cond == Signed ? LessThan : GreaterThanOrEqual, overflow);
       break;
@@ -1540,26 +1546,23 @@ void MacroAssembler::branchSub32(Condition cond, T src, Register dest,
                                  Label* overflow) {
   switch (cond) {
     case Overflow: {
-      UseScratchRegisterScope temps(asMasm());
-      Register scratch = temps.Acquire();
-      move32(dest, scratch);
-      sub32(src, dest);
+      // Do raw 64-bit sub (no sign extension) so we can detect 32-bit overflow.
+      subPtr(src, dest);
       as_extsw(SecondScratchReg, dest);
       as_cmpd(dest, SecondScratchReg);
+      as_extsw(dest, dest);
       ma_b(NotEqual, overflow);
       break;
     }
     case NonZero:
     case Zero:
       sub32(src, dest);
-      as_extsw(dest, dest);
       as_cmpdi(dest, 0);
       ma_b(cond == NonZero ? NotEqual : Equal, overflow);
       break;
     case Signed:
     case NotSigned:
       sub32(src, dest);
-      as_extsw(dest, dest);
       as_cmpdi(dest, 0);
       ma_b(cond == Signed ? LessThan : GreaterThanOrEqual, overflow);
       break;
@@ -1572,12 +1575,16 @@ template <typename T>
 void MacroAssembler::branchMul32(Condition cond, T src, Register dest,
                                  Label* overflow) {
   MOZ_ASSERT(cond == Overflow);
+  // Do raw 64-bit multiply (no sign extension) so we can detect 32-bit
+  // overflow. as_mulld gives full 64-bit low result; if extsw(result) !=
+  // result, overflow.
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
-  move32(dest, scratch);
-  mul32(src, dest);
+  move32(src, scratch);
+  as_mulld(dest, dest, scratch);
   as_extsw(SecondScratchReg, dest);
   as_cmpd(dest, SecondScratchReg);
+  as_extsw(dest, dest);
   ma_b(NotEqual, overflow);
 }
 
@@ -1592,9 +1599,11 @@ void MacroAssembler::branchRshift32(Condition cond, T src, Register dest,
 
 void MacroAssembler::branchNeg32(Condition cond, Register reg, Label* label) {
   MOZ_ASSERT(cond == Overflow);
-  neg32(reg);
+  // Use raw 64-bit neg then check if it fits in 32 bits.
+  negPtr(reg);
   as_extsw(SecondScratchReg, reg);
   as_cmpd(reg, SecondScratchReg);
+  as_extsw(reg, reg);
   ma_b(NotEqual, label);
 }
 
