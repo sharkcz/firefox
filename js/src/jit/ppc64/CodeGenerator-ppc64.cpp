@@ -806,35 +806,52 @@ void CodeGenerator::visitUDivOrMod(LUDivOrMod* ins) {
   Register rhs = ToRegister(ins->rhs());
   Register output = ToRegister(ins->output());
   Register temp = ScratchRegister;
+  Label done;
 
   // Division by zero check.
   if (ins->canBeDivideByZero()) {
-    bailoutCmp32(Assembler::Equal, rhs, Imm32(0), ins->snapshot());
+    if (ins->mir()->isTruncated()) {
+      if (ins->trapOnError()) {
+        Label nonZero;
+        masm.branch32(Assembler::NotEqual, rhs, Imm32(0), &nonZero);
+        masm.wasmTrap(wasm::Trap::IntegerDivideByZero, ins->trapSiteDesc());
+        masm.bind(&nonZero);
+      } else {
+        Label nonZero;
+        masm.branch32(Assembler::NotEqual, rhs, Imm32(0), &nonZero);
+        masm.move32(Imm32(0), output);
+        masm.jump(&done);
+        masm.bind(&nonZero);
+      }
+    } else {
+      bailoutCmp32(Assembler::Equal, rhs, Imm32(0), ins->snapshot());
+    }
   }
 
   // Zero-extend both operands to 64 bits for unsigned divide.
   masm.move32To64ZeroExtend(lhs, Register64(lhs));
   masm.move32To64ZeroExtend(rhs, Register64(rhs));
 
+  // Compute unsigned modulo first (needed for both div and mod paths).
+  masm.as_divwu(temp, lhs, rhs);
+  masm.as_mullw(temp, temp, rhs);
+  masm.as_subf(output, temp, lhs);  // output = lhs - temp = remainder
+
+  // If this is a division, check remainder and compute quotient.
   if (ins->mir()->isDiv()) {
+    if (!ins->mir()->toDiv()->canTruncateRemainder()) {
+      bailoutCmp32(Assembler::NotEqual, output, Imm32(0), ins->snapshot());
+    }
     masm.as_divwu(output, lhs, rhs);
-  } else {
-    // Mod: output = lhs - (lhs/rhs)*rhs
-    masm.as_divwu(temp, lhs, rhs);
-    masm.as_mullw(temp, temp, rhs);
-    masm.as_subf(output, temp, lhs);  // output = lhs - temp
   }
 
   masm.as_extsw(output, output);
 
-  // Unsigned division can't produce negative zero, but
-  // check for negative zero if needed.
   if (!ins->mir()->isTruncated()) {
-    Label ok;
-    masm.branchPtr(Assembler::NotEqual, output, ImmWord(0), &ok);
-    bailout(ins->snapshot());
-    masm.bind(&ok);
+    bailoutCmp32(Assembler::LessThan, output, Imm32(0), ins->snapshot());
   }
+
+  masm.bind(&done);
 }
 
 void CodeGenerator::visitDivOrModI64(LDivOrModI64* lir) {
