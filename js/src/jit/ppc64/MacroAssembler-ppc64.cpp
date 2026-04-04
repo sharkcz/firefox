@@ -514,7 +514,9 @@ CodeOffset MacroAssembler::call(Label* label) {
   writeInst(NopInst);
   writeInst(NopInst);
   writeInst(NopInst);
-  label->use(bo.getOffset());
+  if (!oom()) {
+    label->use(bo.getOffset());
+  }
   return CodeOffset(currentOffset());
 }
 CodeOffset MacroAssembler::call(const Address& addr) {

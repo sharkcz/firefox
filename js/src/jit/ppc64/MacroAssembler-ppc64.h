@@ -336,7 +336,9 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     writeInst(NopInst);
     writeInst(NopInst);
     writeInst(NopInst);
-    label->use(bo.getOffset());
+    if (!oom()) {
+      label->use(bo.getOffset());
+    }
   }
   void jump(Register reg) {
     xs_mtctr(reg);
@@ -401,7 +403,9 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     writeInst(NopInst);
     writeInst(NopInst);
     writeInst(NopInst);
-    label->use(bo.getOffset());
+    if (!oom()) {
+      label->use(bo.getOffset());
+    }
   }
 
   void ma_b(DoubleCondition cond, Label* label) {
@@ -432,7 +436,9 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     writeInst(NopInst);
     writeInst(NopInst);
     writeInst(NopInst);
-    label->use(bo.getOffset());
+    if (!oom()) {
+      label->use(bo.getOffset());
+    }
   }
 
   // Set dest = 1 if CR0 satisfies cond, else dest = 0.

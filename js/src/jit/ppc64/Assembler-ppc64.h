@@ -987,7 +987,16 @@ class Assembler : public AssemblerShared {
   BufferOffset nextOffset() { return m_buffer.nextOffset(); }
 
  protected:
-  Instruction* editSrc(BufferOffset bo) { return m_buffer.getInst(bo); }
+  Instruction* editSrc(BufferOffset bo) {
+    if (!bo.assigned()) {
+      // Under OOM, writeInst may return an unassigned BufferOffset.
+      // Return a dummy writable area so callers (WriteLoad64Instructions)
+      // can proceed harmlessly; the compilation will be discarded.
+      static uint32_t oomDummy_[5];
+      return (Instruction*)oomDummy_;
+    }
+    return m_buffer.getInst(bo);
+  }
 
   struct RelativePatch {
     BufferOffset offset;
