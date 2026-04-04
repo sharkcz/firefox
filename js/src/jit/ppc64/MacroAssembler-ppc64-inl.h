@@ -1626,9 +1626,26 @@ template <typename T>
 void MacroAssembler::branchSubPtr(Condition cond, T src, Register dest,
                                   Label* label) {
   MOZ_ASSERT(cond == Overflow || cond == NonZero || cond == Zero);
-  subPtr(src, dest);
-  as_cmpdi(dest, 0);
-  ma_b(cond == NonZero ? NotEqual : Equal, label);
+  if (cond == Overflow) {
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    movePtr(dest, scratch);  // scratch = old_dest
+    subPtr(src, dest);       // dest = result = old_dest - src
+    // Overflow if (old_dest ^ src_value) & (old_dest ^ result) has bit 63 set.
+    // src_value = old_dest - result
+    as_subf(SecondScratchReg, dest,
+            scratch);  // SecondScratch = old_dest - result = src_value
+    as_xor_(SecondScratchReg, scratch,
+            SecondScratchReg);        // old_dest ^ src_value
+    as_xor_(scratch, scratch, dest);  // old_dest ^ result
+    as_and_(scratch, scratch, SecondScratchReg);
+    as_cmpdi(scratch, 0);
+    ma_b(LessThan, label);
+  } else {
+    subPtr(src, dest);
+    as_cmpdi(dest, 0);
+    ma_b(cond == NonZero ? NotEqual : Equal, label);
+  }
 }
 
 void MacroAssembler::branchMulPtr(Condition cond, Register src, Register dest,
