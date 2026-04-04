@@ -150,14 +150,16 @@ static constexpr Register PreBarrierReg = r4;
 static constexpr Register InterpreterPCReg = r17;
 static constexpr Register ArgumentsRectifierReg = r19;
 
-static constexpr Register CallTempReg0 = r8;
+static constexpr Register CallTempReg0 = r4;
 static constexpr Register CallTempReg1 = r9;
 static constexpr Register CallTempReg2 = r10;
 static constexpr Register CallTempReg3 = r7;
 static constexpr Register CallTempReg4 = r5;
 static constexpr Register CallTempReg5 = r6;
 
-static constexpr Register CallTempNonArgRegs[] = {r10, r9, r8, r7};
+// PPC64 ELFv2 has no volatile non-arg GPRs (r3-r10 are all arg regs).
+// Use allocatable non-volatile registers as overflow temps.
+static constexpr Register CallTempNonArgRegs[] = {r14, r15};
 static const uint32_t NumCallTempNonArgRegs = std::size(CallTempNonArgRegs);
 
 static constexpr Register IntArgReg0 = r3;
