@@ -1030,12 +1030,12 @@ void MacroAssembler::patchMove32(CodeOffset offset, Imm32 n) {
 uint32_t MacroAssembler::pushFakeReturnAddress(Register scratch) {
   CodeLabel cl;
 
-  // Emit a 5-instruction load64 with placeholder 0.
-  // This will be patched by Bind to hold the address of the label.
-  BufferOffset bo = m_buffer.nextOffset();
-  movePtr(ImmWord(0), scratch);
-  cl.patchAt()->bind(bo.getOffset());
-  cl.setLinkMode(CodeLabel::MoveImmediate);
+  // Use mov(CodeLabel*, Register) which always emits a full 5-instruction
+  // load64 sequence (via NOPs + WriteLoad64Instructions). This is critical
+  // because movePtr(ImmWord(0)) would optimize to a single li instruction,
+  // but processCodeLabels->Bind->UpdateLoad64Value expects the full
+  // 5-instruction addis+ori+rldicr+oris+ori sequence at the patchAt offset.
+  mov(&cl, scratch);
 
   Push(scratch);
 
