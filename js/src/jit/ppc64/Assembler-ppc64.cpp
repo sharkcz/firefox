@@ -95,6 +95,14 @@ Assembler::Condition Assembler::InvertCondition(Condition cond) {
       return NSOBit;
     case NSOBit:
       return SOBit;
+    case Overflow:
+      return NotOverflow;
+    case NotOverflow:
+      return Overflow;
+    case CarrySet:
+      return CarryClear;
+    case CarryClear:
+      return CarrySet;
     default:
       MOZ_CRASH("unexpected condition");
   }
@@ -398,9 +406,9 @@ uint16_t Assembler::computeConditionCode(Condition op, CRegisterID cr) {
   uint32_t newop = (uint32_t)op & 255;
 
   if (op & ConditionOnlyXER) {
-    MOZ_ASSERT(op == Overflow);
+    MOZ_ASSERT(op == Overflow || op == NotOverflow);
     as_mcrxrx(cr);
-    newop = (uint32_t)GreaterThan;
+    newop = (uint32_t)op & 255;
   }
 
   return (newop + ((uint8_t)cr << 6));

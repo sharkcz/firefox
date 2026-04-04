@@ -936,6 +936,7 @@ class Assembler : public AssemblerShared {
     NonZero = NotEqual | ConditionZero,
 
     Overflow = ConditionXEROV,
+    NotOverflow = ConditionOnlyXER | LessThanOrEqual,
     CarrySet = ConditionXERCA,
     CarryClear = ConditionXERNCA,
 
