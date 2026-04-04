@@ -782,10 +782,21 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     Register scratch = temps.Acquire();
     MOZ_ASSERT(scratch != payload && scratch != dest.valueReg());
     movePtr(ImmShiftedTag(type), scratch);
-    if (payload != dest.valueReg()) {
-      movePtr(payload, dest.valueReg());
+    if (type == JSVAL_TYPE_INT32 || type == JSVAL_TYPE_BOOLEAN ||
+        type == JSVAL_TYPE_MAGIC) {
+      // 32-bit payload: clear upper 32 bits before ORing in the tag.
+      if (payload != dest.valueReg()) {
+        movePtr(payload, dest.valueReg());
+      }
+      as_rldicl(dest.valueReg(), dest.valueReg(), 0, 32);
+      as_or_(dest.valueReg(), dest.valueReg(), scratch);
+    } else {
+      // Pointer payload: upper bits are already clean.
+      if (payload != dest.valueReg()) {
+        movePtr(payload, dest.valueReg());
+      }
+      as_or_(dest.valueReg(), dest.valueReg(), scratch);
     }
-    as_or_(dest.valueReg(), dest.valueReg(), scratch);
   }
   void boxValue(JSValueType type, Register src, Register dest) {
     MOZ_ASSERT(src != dest);
