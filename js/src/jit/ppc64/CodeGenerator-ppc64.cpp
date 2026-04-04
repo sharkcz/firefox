@@ -329,14 +329,19 @@ void CodeGenerator::visitAddI(LAddI* ins) {
       masm.add32(imm, ToRegister(lhs), dest);
     }
   } else {
+    Register rhsReg = ToRegister(rhs);
     if (ins->snapshot()) {
-      masm.move32(ToRegister(lhs), dest);
+      // Use 3-operand add to avoid clobbering rhs when rhs == dest.
+      masm.as_add(dest, ToRegister(lhs), rhsReg);
+      // Check 32-bit overflow: sign-extend lower 32 and compare.
+      masm.as_extsw(SecondScratchReg, dest);
       Label overflow;
-      masm.branchAdd32(Assembler::Overflow, ToRegister(rhs), dest, &overflow);
+      masm.as_cmpd(dest, SecondScratchReg);
+      masm.ma_b(Assembler::NotEqual, &overflow);
       bailoutFrom(&overflow, ins->snapshot());
     } else {
-      masm.move32(ToRegister(lhs), dest);
-      masm.add32(ToRegister(rhs), dest);
+      masm.as_add(dest, ToRegister(lhs), rhsReg);
+      masm.as_extsw(dest, dest);
     }
   }
 }
@@ -352,10 +357,7 @@ void CodeGenerator::visitAddIntPtr(LAddIntPtr* ins) {
     }
     masm.addPtr(ImmWord(ToInt64(rhs)), dest);
   } else {
-    if (lhs != dest) {
-      masm.movePtr(lhs, dest);
-    }
-    masm.addPtr(ToRegister(rhs), dest);
+    masm.as_add(dest, lhs, ToRegister(rhs));
   }
 }
 
@@ -370,10 +372,7 @@ void CodeGenerator::visitAddI64(LAddI64* lir) {
     }
     masm.addPtr(ImmWord(ToInt64(rhs)), dest);
   } else {
-    if (lhs != dest) {
-      masm.movePtr(lhs, dest);
-    }
-    masm.addPtr(ToRegister(rhs), dest);
+    masm.as_add(dest, lhs, ToRegister(rhs));
   }
 }
 
@@ -394,17 +393,19 @@ void CodeGenerator::visitSubI(LSubI* ins) {
       masm.sub32(imm, dest);
     }
   } else {
+    Register rhsReg = ToRegister(rhs);
     if (ins->snapshot()) {
-      masm.move32(ToRegister(lhs), dest);
+      // as_subf(d, a, b) computes d = b - a, so subf(dest, rhs, lhs) = lhs -
+      // rhs
+      masm.as_subf(dest, rhsReg, ToRegister(lhs));
+      masm.as_extsw(SecondScratchReg, dest);
       Label overflow;
-      masm.branchSub32(Assembler::Overflow, ToRegister(rhs), dest, &overflow);
+      masm.as_cmpd(dest, SecondScratchReg);
+      masm.ma_b(Assembler::NotEqual, &overflow);
       bailoutFrom(&overflow, ins->snapshot());
     } else {
-      // sub32(src, dest): dest = dest - src. Need lhs - rhs.
-      if (ToRegister(lhs) != dest) {
-        masm.move32(ToRegister(lhs), dest);
-      }
-      masm.sub32(ToRegister(rhs), dest);
+      masm.as_subf(dest, rhsReg, ToRegister(lhs));
+      masm.as_extsw(dest, dest);
     }
   }
 }
@@ -414,14 +415,14 @@ void CodeGenerator::visitSubIntPtr(LSubIntPtr* ins) {
   Register lhs = ToRegister(ins->getOperand(0));
   const LAllocation* rhs = ins->getOperand(1);
 
-  if (lhs != dest) {
-    masm.movePtr(lhs, dest);
-  }
-
   if (rhs->isConstant()) {
+    if (lhs != dest) {
+      masm.movePtr(lhs, dest);
+    }
     masm.subPtr(Imm32(ToInt64(rhs)), dest);
   } else {
-    masm.subPtr(ToRegister(rhs), dest);
+    // as_subf(d, a, b) = b - a
+    masm.as_subf(dest, ToRegister(rhs), lhs);
   }
 }
 
@@ -430,14 +431,14 @@ void CodeGenerator::visitSubI64(LSubI64* lir) {
   Register lhs = ToRegister(lir->getOperand(0));
   const LAllocation* rhs = lir->getOperand(1);
 
-  if (lhs != dest) {
-    masm.movePtr(lhs, dest);
-  }
-
   if (rhs->isConstant()) {
+    if (lhs != dest) {
+      masm.movePtr(lhs, dest);
+    }
     masm.subPtr(Imm32(ToInt64(rhs)), dest);
   } else {
-    masm.subPtr(ToRegister(rhs), dest);
+    // as_subf(d, a, b) = b - a
+    masm.as_subf(dest, ToRegister(rhs), lhs);
   }
 }
 
@@ -530,13 +531,16 @@ void CodeGenerator::visitMulI(LMulI* ins) {
   Register rhsReg = ToRegister(rhs);
 
   if (mul->canOverflow()) {
-    masm.move32(lhs, dest);
+    // Use 3-operand multiply to avoid clobbering rhs when rhs == dest.
+    masm.as_mullw(dest, lhs, rhsReg);
+    masm.as_extsw(SecondScratchReg, dest);
     Label overflow;
-    masm.branchMul32(Assembler::Overflow, rhsReg, dest, &overflow);
+    masm.as_cmpd(dest, SecondScratchReg);
+    masm.ma_b(Assembler::NotEqual, &overflow);
     bailoutFrom(&overflow, ins->snapshot());
   } else {
-    masm.move32(lhs, dest);
-    masm.mul32(rhsReg, dest);
+    masm.as_mullw(dest, lhs, rhsReg);
+    masm.as_extsw(dest, dest);
   }
 
   if (mul->canBeNegativeZero()) {
@@ -555,14 +559,13 @@ void CodeGenerator::visitMulIntPtr(LMulIntPtr* ins) {
   Register lhs = ToRegister(ins->getOperand(0));
   const LAllocation* rhs = ins->getOperand(1);
 
-  if (lhs != dest) {
-    masm.movePtr(lhs, dest);
-  }
-
   if (rhs->isConstant()) {
+    if (lhs != dest) {
+      masm.movePtr(lhs, dest);
+    }
     masm.mulPtr(ImmWord(ToInt64(rhs)), dest);
   } else {
-    masm.mulPtr(ToRegister(rhs), dest);
+    masm.as_mulld(dest, lhs, ToRegister(rhs));
   }
 }
 
@@ -571,14 +574,13 @@ void CodeGenerator::visitMulI64(LMulI64* lir) {
   Register lhs = ToRegister(lir->getOperand(0));
   const LAllocation* rhs = lir->getOperand(1);
 
-  if (lhs != dest) {
-    masm.movePtr(lhs, dest);
-  }
-
   if (rhs->isConstant()) {
+    if (lhs != dest) {
+      masm.movePtr(lhs, dest);
+    }
     masm.mulPtr(ImmWord(ToInt64(rhs)), dest);
   } else {
-    masm.mulPtr(ToRegister(rhs), dest);
+    masm.as_mulld(dest, lhs, ToRegister(rhs));
   }
 }
 
@@ -774,17 +776,20 @@ void CodeGenerator::visitModPowTwoI(LModPowTwoI* ins) {
 }
 
 void CodeGenerator::visitModMaskI(LModMaskI* ins) {
-  Register src = ToRegister(ins->getOperand(0));
-  Register dest = ToRegister(ins->getDef(0));
-  Register tmp0 = ToRegister(ins->getTemp(0));
-  Register tmp1 = ToRegister(ins->getTemp(1));
+  Register src = ToRegister(ins->input());
+  Register dest = ToRegister(ins->output());
+  Register tmp0 = ToRegister(ins->temp0());
+  Register tmp1 = ToRegister(ins->temp1());
   MMod* mir = ins->mir();
 
-  Label bail;
-  masm.ma_mod_mask(src, dest, tmp0, tmp1, ins->shift(),
-                   mir->canBeNegativeDividend() ? &bail : nullptr);
-  if (mir->canBeNegativeDividend()) {
+  if (!mir->isTruncated() && mir->canBeNegativeDividend()) {
+    MOZ_ASSERT(mir->fallible());
+
+    Label bail;
+    masm.ma_mod_mask(src, dest, tmp0, tmp1, ins->shift(), &bail);
     bailoutFrom(&bail, ins->snapshot());
+  } else {
+    masm.ma_mod_mask(src, dest, tmp0, tmp1, ins->shift(), nullptr);
   }
 }
 
@@ -944,30 +949,24 @@ void CodeGenerator::visitBitOpI(LBitOpI* ins) {
       if (rhs->isConstant()) {
         masm.or32(Imm32(ToInt32(rhs)), lhs, dest);
       } else {
-        if (lhs != dest) {
-          masm.move32(lhs, dest);
-        }
-        masm.or32(ToRegister(rhs), dest);
+        masm.as_or_(dest, lhs, ToRegister(rhs));
+        masm.as_extsw(dest, dest);
       }
       break;
     case JSOp::BitXor:
       if (rhs->isConstant()) {
         masm.xor32(Imm32(ToInt32(rhs)), lhs, dest);
       } else {
-        if (lhs != dest) {
-          masm.move32(lhs, dest);
-        }
-        masm.xor32(ToRegister(rhs), dest);
+        masm.as_xor_(dest, lhs, ToRegister(rhs));
+        masm.as_extsw(dest, dest);
       }
       break;
     case JSOp::BitAnd:
       if (rhs->isConstant()) {
         masm.and32(Imm32(ToInt32(rhs)), lhs, dest);
       } else {
-        if (lhs != dest) {
-          masm.move32(lhs, dest);
-        }
-        masm.and32(ToRegister(rhs), dest);
+        masm.as_and_(dest, lhs, ToRegister(rhs));
+        masm.as_extsw(dest, dest);
       }
       break;
     default:
@@ -980,29 +979,35 @@ void CodeGenerator::visitBitOpI64(LBitOpI64* lir) {
   Register lhs = ToRegister(lir->getOperand(0));
   const LAllocation* rhs = lir->getOperand(1);
 
-  if (lhs != dest) {
-    masm.movePtr(Register(lhs), Register(dest));
-  }
   switch (lir->bitop()) {
     case JSOp::BitOr:
       if (rhs->isConstant()) {
+        if (lhs != dest) {
+          masm.movePtr(lhs, dest);
+        }
         masm.or64(Imm64(ToInt64(rhs)), Register64(dest));
       } else {
-        masm.or64(Register64(ToRegister(rhs)), Register64(dest));
+        masm.as_or_(dest, lhs, ToRegister(rhs));
       }
       break;
     case JSOp::BitXor:
       if (rhs->isConstant()) {
+        if (lhs != dest) {
+          masm.movePtr(lhs, dest);
+        }
         masm.xor64(Imm64(ToInt64(rhs)), Register64(dest));
       } else {
-        masm.xor64(Register64(ToRegister(rhs)), Register64(dest));
+        masm.as_xor_(dest, lhs, ToRegister(rhs));
       }
       break;
     case JSOp::BitAnd:
       if (rhs->isConstant()) {
+        if (lhs != dest) {
+          masm.movePtr(lhs, dest);
+        }
         masm.and64(Imm64(ToInt64(rhs)), Register64(dest));
       } else {
-        masm.and64(Register64(ToRegister(rhs)), Register64(dest));
+        masm.as_and_(dest, lhs, ToRegister(rhs));
       }
       break;
     default:
@@ -1049,18 +1054,20 @@ void CodeGenerator::visitShiftI(LShiftI* ins) {
     }
   } else {
     Register shiftReg = ToRegister(rhs);
-    if (lhs != dest) {
-      masm.move32(lhs, dest);
-    }
+    // Use 3-operand shift instructions to avoid clobbering shiftReg
+    // when shiftReg == dest.
     switch (ins->bitop()) {
       case JSOp::Lsh:
-        masm.lshift32(shiftReg, dest);
+        masm.as_slw(dest, lhs, shiftReg);
+        masm.as_extsw(dest, dest);
         break;
       case JSOp::Rsh:
-        masm.rshift32Arithmetic(shiftReg, dest);
+        masm.as_sraw(dest, lhs, shiftReg);
+        masm.as_extsw(dest, dest);
         break;
       case JSOp::Ursh:
-        masm.rshift32(shiftReg, dest);
+        masm.as_srw(dest, lhs, shiftReg);
+        masm.as_extsw(dest, dest);
         if (ins->mir()->toUrsh()->fallible()) {
           bailoutCmp32(Assembler::LessThan, dest, Imm32(0), ins->snapshot());
         }
@@ -1104,18 +1111,15 @@ void CodeGenerator::visitShiftIntPtr(LShiftIntPtr* ins) {
     }
   } else {
     Register shiftReg = ToRegister(ins->rhs());
-    if (lhs != dest) {
-      masm.movePtr(lhs, dest);
-    }
     switch (ins->bitop()) {
       case JSOp::Lsh:
-        masm.lshiftPtr(shiftReg, dest);
+        masm.as_sld(dest, lhs, shiftReg);
         break;
       case JSOp::Rsh:
-        masm.rshiftPtrArithmetic(shiftReg, dest);
+        masm.as_srad(dest, lhs, shiftReg);
         break;
       case JSOp::Ursh:
-        masm.rshiftPtr(shiftReg, dest);
+        masm.as_srd(dest, lhs, shiftReg);
         break;
       default:
         MOZ_CRASH("unexpected shift opcode");
@@ -1157,18 +1161,15 @@ void CodeGenerator::visitShiftI64(LShiftI64* lir) {
     }
   } else {
     Register shiftReg = ToRegister(rhs);
-    if (lhs != dest) {
-      masm.movePtr(lhs, dest);
-    }
     switch (lir->bitop()) {
       case JSOp::Lsh:
-        masm.lshiftPtr(shiftReg, dest);
+        masm.as_sld(dest, lhs, shiftReg);
         break;
       case JSOp::Rsh:
-        masm.rshiftPtrArithmetic(shiftReg, dest);
+        masm.as_srad(dest, lhs, shiftReg);
         break;
       case JSOp::Ursh:
-        masm.rshiftPtr(shiftReg, dest);
+        masm.as_srd(dest, lhs, shiftReg);
         break;
       default:
         MOZ_CRASH("unexpected shift opcode");
