@@ -371,13 +371,11 @@ void MacroAssembler::clampDoubleToUint8(FloatRegister input, Register output) {
 
   bind(&below255);
 
-  // Round to nearest and convert to int32.
-  as_frin(fpscratch, input);
-  as_fctiwz(fpscratch, fpscratch);
-  // fctiwz puts result in low 32 bits of FPR. Move to GPR.
+  // Round to nearest even and convert to int64.
+  // PPC64's frin rounds ties away from zero, not to even. Use fctid
+  // which rounds according to FPSCR (default: round-to-nearest-even).
+  as_fctid(fpscratch, input);
   as_mfvsrd(output, fpscratch);
-  // Sign-extend the low 32 bits.
-  as_extsw(output, output);
 
   bind(&done);
 }
