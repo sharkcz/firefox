@@ -1522,8 +1522,10 @@ void MacroAssembler::branchTruncateFloat32MaybeModUint32(FloatRegister src,
   // Convert float32 to int64 (truncating toward zero), fail on NaN/overflow.
   as_fctidz(ScratchDoubleReg, src);
   as_mfvsrd(dest, ScratchDoubleReg);
-  // fctidz saturates to INT64_MIN on NaN/overflow. Detect that.
+  // PPC64 fctidz saturates to INT64_MIN on negative overflow/NaN,
+  // and to INT64_MAX on positive overflow. Check both.
   asMasm().branchPtr(Assembler::Equal, dest, ImmWord(int64_t(INT64_MIN)), fail);
+  asMasm().branchPtr(Assembler::Equal, dest, ImmWord(int64_t(INT64_MAX)), fail);
   // Truncate to uint32 (keep low 32 bits).
   as_rldicl(dest, dest, 0, 32);
 }
@@ -1545,8 +1547,10 @@ void MacroAssembler::branchTruncateDoubleMaybeModUint32(FloatRegister src,
   // Convert double to int64 (truncating toward zero), fail on NaN/overflow.
   as_fctidz(ScratchDoubleReg, src);
   as_mfvsrd(dest, ScratchDoubleReg);
-  // fctidz saturates to INT64_MIN on NaN/overflow. Detect that.
+  // PPC64 fctidz saturates to INT64_MIN on negative overflow/NaN,
+  // and to INT64_MAX on positive overflow. Check both.
   asMasm().branchPtr(Assembler::Equal, dest, ImmWord(int64_t(INT64_MIN)), fail);
+  asMasm().branchPtr(Assembler::Equal, dest, ImmWord(int64_t(INT64_MAX)), fail);
   // Truncate to uint32 (keep low 32 bits).
   as_rldicl(dest, dest, 0, 32);
 }
