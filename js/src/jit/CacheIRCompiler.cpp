@@ -10288,7 +10288,6 @@ bool CacheIRCompiler::emitConcatStringsResult(StringOperandId lhsId,
   // Discard the stack to ensure it's balanced when we skip the vm-call.
   allocator.discardStack(masm);
 
-#ifndef JS_CODEGEN_PPC64
   Label done;
   {
     // The StringConcat stub uses CallTemp registers 0 to 5.
@@ -10299,10 +10298,18 @@ bool CacheIRCompiler::emitConcatStringsResult(StringOperandId lhsId,
     liveRegs.add(CallTempReg3);
     liveRegs.add(CallTempReg4);
     liveRegs.add(CallTempReg5);
-#  ifdef JS_USE_LINK_REGISTER
+#ifdef JS_USE_LINK_REGISTER
     liveRegs.addUnchecked(ICTailCallReg);
-#  endif
+#endif
     liveRegs.takeUnchecked(output.valueReg());
+
+#ifdef JS_CODEGEN_PPC64
+    // On PPC64, LR is an SPR, not a GPR. ICTailCallReg (r8) is a separate
+    // register that does NOT shadow LR. The inner bctrl call to the concat
+    // stub will clobber LR, so we must save/restore it explicitly.
+    masm.xs_mflr(ScratchRegister);
+    masm.push(ScratchRegister);
+#endif
     masm.PushRegsInMask(liveRegs);
 
     // The stub expects lhs in CallTempReg0 and rhs in CallTempReg1.
@@ -10317,19 +10324,27 @@ bool CacheIRCompiler::emitConcatStringsResult(StringOperandId lhsId,
     masm.movePtr(ImmPtr(cx_->zone()->jitZone()), temp);
     masm.loadPtr(Address(temp, JitZone::offsetOfStringConcatStub()), temp);
     masm.branchTestPtr(Assembler::Zero, temp, temp, &vmCall);
+
     masm.call(Address(temp, JitCode::offsetOfCode()));
 
     // The result is returned in CallTempReg5 (nullptr on failure).
     masm.branchTestPtr(Assembler::Zero, CallTempReg5, CallTempReg5, &vmCall);
     masm.tagValue(JSVAL_TYPE_STRING, CallTempReg5, output.valueReg());
     masm.PopRegsInMask(liveRegs);
+#ifdef JS_CODEGEN_PPC64
+    masm.pop(ScratchRegister);
+    masm.xs_mtlr(ScratchRegister);
+#endif
     masm.jump(&done);
 
     masm.bind(&vmCall);
     masm.setFramePushed(framePushed);
     masm.PopRegsInMask(liveRegs);
+#ifdef JS_CODEGEN_PPC64
+    masm.pop(ScratchRegister);
+    masm.xs_mtlr(ScratchRegister);
+#endif
   }
-#endif  // !JS_CODEGEN_PPC64
 
   {
     callvm.prepare();
@@ -10343,9 +10358,7 @@ bool CacheIRCompiler::emitConcatStringsResult(StringOperandId lhsId,
     callvm.call<Fn, ConcatStrings<CanGC>>();
   }
 
-#ifndef JS_CODEGEN_PPC64
   masm.bind(&done);
-#endif
   return true;
 }
 
