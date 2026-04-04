@@ -1248,30 +1248,42 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     return scratch;
   }
 
-  void testObjectSet(Condition cond, const ValueOperand& value,
-                     Register scratch) {
-    splitTag(value, scratch);
-    // Tags don't fit in 16-bit immediate, so use register compare.
-    UseScratchRegisterScope temps(*this);
-    Register scratch2 = temps.Acquire();
-    move32(Imm32(JSVAL_TAG_OBJECT), scratch2);
-    as_cmpd(scratch, scratch2);
+  void testObjectSet(Condition cond, const ValueOperand& value, Register dest) {
+    MOZ_ASSERT(cond == Equal || cond == NotEqual);
+    {
+      UseScratchRegisterScope temps(*this);
+      Register tag = temps.Acquire();
+      splitTag(value, tag);
+      Register expected = temps.Acquire();
+      move32(Imm32(JSVAL_TAG_OBJECT), expected);
+      as_cmpd(tag, expected);
+    }
+    ma_cmp_set(dest, cond);
   }
   void testUndefinedSet(Condition cond, const ValueOperand& value,
-                        Register scratch) {
-    splitTag(value, scratch);
-    UseScratchRegisterScope temps(*this);
-    Register scratch2 = temps.Acquire();
-    move32(Imm32(JSVAL_TAG_UNDEFINED), scratch2);
-    as_cmpd(scratch, scratch2);
+                        Register dest) {
+    MOZ_ASSERT(cond == Equal || cond == NotEqual);
+    {
+      UseScratchRegisterScope temps(*this);
+      Register tag = temps.Acquire();
+      splitTag(value, tag);
+      Register expected = temps.Acquire();
+      move32(Imm32(JSVAL_TAG_UNDEFINED), expected);
+      as_cmpd(tag, expected);
+    }
+    ma_cmp_set(dest, cond);
   }
-  void testNullSet(Condition cond, const ValueOperand& value,
-                   Register scratch) {
-    splitTag(value, scratch);
-    UseScratchRegisterScope temps(*this);
-    Register scratch2 = temps.Acquire();
-    move32(Imm32(JSVAL_TAG_NULL), scratch2);
-    as_cmpd(scratch, scratch2);
+  void testNullSet(Condition cond, const ValueOperand& value, Register dest) {
+    MOZ_ASSERT(cond == Equal || cond == NotEqual);
+    {
+      UseScratchRegisterScope temps(*this);
+      Register tag = temps.Acquire();
+      splitTag(value, tag);
+      Register expected = temps.Acquire();
+      move32(Imm32(JSVAL_TAG_NULL), expected);
+      as_cmpd(tag, expected);
+    }
+    ma_cmp_set(dest, cond);
   }
 
   BufferOffset ret() {
