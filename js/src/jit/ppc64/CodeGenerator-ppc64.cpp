@@ -1054,19 +1054,22 @@ void CodeGenerator::visitShiftI(LShiftI* ins) {
     }
   } else {
     Register shiftReg = ToRegister(rhs);
-    // Use 3-operand shift instructions to avoid clobbering shiftReg
-    // when shiftReg == dest.
+    // PPC slw/srw/sraw use 6 bits of shift amount; JS requires mod 32.
+    // Mask the shift register to 5 bits in a scratch.
+    UseScratchRegisterScope temps(masm);
+    Register masked = temps.Acquire();
+    masm.as_rlwinm(masked, shiftReg, 0, 27, 31);
     switch (ins->bitop()) {
       case JSOp::Lsh:
-        masm.as_slw(dest, lhs, shiftReg);
+        masm.as_slw(dest, lhs, masked);
         masm.as_extsw(dest, dest);
         break;
       case JSOp::Rsh:
-        masm.as_sraw(dest, lhs, shiftReg);
+        masm.as_sraw(dest, lhs, masked);
         masm.as_extsw(dest, dest);
         break;
       case JSOp::Ursh:
-        masm.as_srw(dest, lhs, shiftReg);
+        masm.as_srw(dest, lhs, masked);
         masm.as_extsw(dest, dest);
         if (ins->mir()->toUrsh()->fallible()) {
           bailoutCmp32(Assembler::LessThan, dest, Imm32(0), ins->snapshot());

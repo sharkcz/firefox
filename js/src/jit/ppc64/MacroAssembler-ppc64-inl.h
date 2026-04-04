@@ -876,7 +876,11 @@ void MacroAssembler::maxDouble(FloatRegister other, FloatRegister srcDest,
 // Shift functions
 
 void MacroAssembler::lshift32(Register src, Register dest) {
-  as_slw(dest, dest, src);
+  // PPC slw uses 6 bits of shift amount; JS requires mod 32.
+  UseScratchRegisterScope temps(*this);
+  Register masked = temps.Acquire();
+  as_rlwinm(masked, src, 0, 27, 31);
+  as_slw(dest, dest, masked);
 }
 
 void MacroAssembler::lshift32(Imm32 imm, Register dest) {
@@ -918,7 +922,11 @@ void MacroAssembler::flexibleLshiftPtr(Register shift, Register srcDest) {
 }
 
 void MacroAssembler::rshift32(Register src, Register dest) {
-  as_srw(dest, dest, src);
+  // PPC srw uses 6 bits of shift amount; JS requires mod 32.
+  UseScratchRegisterScope temps(*this);
+  Register masked = temps.Acquire();
+  as_rlwinm(masked, src, 0, 27, 31);
+  as_srw(dest, dest, masked);
 }
 
 void MacroAssembler::rshift32(Imm32 imm, Register dest) {
@@ -934,7 +942,11 @@ void MacroAssembler::flexibleRshift32(Register src, Register dest) {
 }
 
 void MacroAssembler::rshift32Arithmetic(Register src, Register dest) {
-  as_sraw(dest, dest, src);
+  // PPC sraw uses 6 bits of shift amount; JS requires mod 32.
+  UseScratchRegisterScope temps(*this);
+  Register masked = temps.Acquire();
+  as_rlwinm(masked, src, 0, 27, 31);
+  as_sraw(dest, dest, masked);
 }
 
 void MacroAssembler::rshift32Arithmetic(Imm32 imm, Register dest) {
