@@ -1738,5 +1738,72 @@ void MacroAssemblerPPC64Compat::profilerExitFrame() {
   jump(asMasm().runtime()->jitRuntime()->getProfilerExitFrameTail());
 }
 
+void MacroAssemblerPPC64Compat::ma_mod_mask(Register src, Register dest,
+                                            Register hold, Register remain,
+                                            int32_t shift, Label* negZero) {
+  // Compute x % ((1<<shift) - 1) by digit-summing in base b = 1<<shift.
+  // Since b % (b-1) == 1, x % (b-1) == sum of base-b digits of x, mod (b-1).
+  int32_t mask = (1 << shift) - 1;
+  Label head, negative, sumSigned, done;
+
+  as_or_(remain, src, src);  // move src -> remain
+  xs_li(dest, 0);
+
+  // Check sign (32-bit signed comparison)
+  as_cmpwi(remain, 0);
+  ma_b(Assembler::LessThan, &negative);
+  xs_li(hold, 1);
+  jump(&head);
+
+  bind(&negative);
+  xs_li(hold, -1);
+  as_neg(remain, remain);
+  as_rldicl(remain, remain, 0, 32);
+
+  bind(&head);
+  {
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+
+    // Extract bottom 'shift' bits: scratch = remain & mask
+    xs_li(scratch, mask);
+    as_and_(scratch, remain, scratch);
+
+    // Add to accumulator
+    as_add(dest, dest, scratch);
+
+    // Trial subtraction: scratch = dest - mask
+    xs_li(scratch, mask);
+    as_subf(scratch, scratch, dest);  // scratch = dest - scratch
+
+    // If (dest - mask) > 0, keep the subtracted value
+    as_cmpwi(scratch, 0);
+    ma_b(Assembler::LessThan, &sumSigned);
+    as_or_(dest, scratch, scratch);  // dest = scratch
+    bind(&sumSigned);
+
+    // Shift out the bits we just processed
+    x_srwi(remain, remain, shift);
+
+    // Continue if remain != 0
+    as_cmpwi(remain, 0);
+    ma_b(Assembler::NotEqual, &head);
+  }
+
+  // If input was negative, negate result
+  as_cmpwi(hold, 0);
+  ma_b(Assembler::GreaterThanOrEqual, &done);
+
+  if (negZero != nullptr) {
+    as_cmpwi(dest, 0);
+    ma_b(Assembler::Equal, negZero);
+  }
+
+  as_neg(dest, dest);
+  as_extsw(dest, dest);
+
+  bind(&done);
+}
+
 }  // namespace jit
 }  // namespace js

@@ -774,7 +774,18 @@ void CodeGenerator::visitModPowTwoI(LModPowTwoI* ins) {
 }
 
 void CodeGenerator::visitModMaskI(LModMaskI* ins) {
-  MOZ_CRASH("PPC64: NYI: visitModMaskI");
+  Register src = ToRegister(ins->getOperand(0));
+  Register dest = ToRegister(ins->getDef(0));
+  Register tmp0 = ToRegister(ins->getTemp(0));
+  Register tmp1 = ToRegister(ins->getTemp(1));
+  MMod* mir = ins->mir();
+
+  Label bail;
+  masm.ma_mod_mask(src, dest, tmp0, tmp1, ins->shift(),
+                   mir->canBeNegativeDividend() ? &bail : nullptr);
+  if (mir->canBeNegativeDividend()) {
+    bailoutFrom(&bail, ins->snapshot());
+  }
 }
 
 void CodeGenerator::visitNegI(LNegI* ins) {

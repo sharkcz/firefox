@@ -573,6 +573,9 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     return ma_cmp(lhs, Imm32(rhs.value), cond);
   }
 
+  void ma_mod_mask(Register src, Register dest, Register hold, Register remain,
+                   int32_t shift, Label* negZero = nullptr);
+
   void nop() { writeInst(NopInst); }
   void breakpoint(uint32_t value = 0) { xs_trap(); }
 
