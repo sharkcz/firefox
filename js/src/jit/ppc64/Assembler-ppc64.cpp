@@ -1697,21 +1697,29 @@ void Assembler::PatchDataWithValueCheck(CodeLocationLabel label,
   Assembler::UpdateLoad64Value(inst, uint64_t(newValue.value));
 }
 
-// Toggle between oris 0,0,0 (nop-like, stanza enabled) and
-// ToggleCall uses oris/b .+32 for toggling calls (fixed stanza size).
+// ToggleCall toggles the call portion of a toggledCall stanza.
+// Layout: 5 load64 instructions + mtctr + bctrl (7 total).
+// We toggle the last two instructions (mtctr/bctrl vs nop/nop).
 // ToggleToJmp/ToggleToCmp use ori/b opcode swap for toggling jumps.
 
 /* static */
 void Assembler::ToggleCall(CodeLocationLabel inst_, bool enabled) {
-  Instruction* inst = (Instruction*)inst_.raw();
-  MOZ_ASSERT(inst->isOpcode(PPC_oris) || inst->isOpcode(PPC_b));
+  Instruction* i0 = (Instruction*)inst_.raw();
+  Instruction* i4 = (Instruction*)(inst_.raw() + 4 * sizeof(uint32_t));
+  Instruction* i5 = (Instruction*)(inst_.raw() + 5 * sizeof(uint32_t));
+  Instruction* i6 = (Instruction*)(inst_.raw() + 6 * sizeof(uint32_t));
+
+  MOZ_ASSERT(i0->isOpcode(PPC_addis));
 
   if (enabled) {
-    // Enable: replace b .+32 with oris 0,0,0 (nop passthrough).
-    inst->setData((uint32_t)PPC_oris);
+    MOZ_ASSERT(i5->encode() == NopInst);
+    MOZ_ASSERT(i6->encode() == NopInst);
+    Register scratch = Register::FromCode(i4->extractRA());
+    i5->setData(PPC_mtspr | (scratch.code() << 21) | PPC_SPR(spr_ctr));
+    i6->setData((uint32_t)PPC_bctr | (uint32_t)LinkB);
   } else {
-    // Disable: replace oris nop with b .+32 (skip stanza).
-    inst->setData((uint32_t)PPC_b | 0x20);
+    i5->setData(NopInst);
+    i6->setData(NopInst);
   }
 }
 
