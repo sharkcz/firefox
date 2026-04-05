@@ -369,10 +369,13 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
 
   // Conditional branch to label. Assumes a compare instruction has already
   // been emitted that sets CR0.
-  void ma_b(Condition cond, Label* label) {
-    if (cond == Always) {
-      jump(label);
-      return;
+  template <typename CondT>
+  void ma_b(CondT cond, Label* label) {
+    if constexpr (std::is_same_v<CondT, Condition>) {
+      if (cond == Always) {
+        jump(label);
+        return;
+      }
     }
     if (label->bound()) {
       int32_t offset = label->offset() - currentOffset();
@@ -395,39 +398,6 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       return;
     }
     // Forward reference: emit BCTag stanza.
-    as_bc((int16_t)8, InvertCondition(cond));
-    BufferOffset bo = xs_trap_tagged(BCTag);
-    writeInst(label->used() ? label->offset() : LabelBase::INVALID_OFFSET);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    if (!oom()) {
-      label->use(bo.getOffset());
-    }
-  }
-
-  void ma_b(DoubleCondition cond, Label* label) {
-    if (label->bound()) {
-      int32_t offset = label->offset() - currentOffset();
-      if (BOffImm16::IsInRange(offset)) {
-        as_bc((int16_t)offset, cond);
-        writeInst(NopInst);
-        return;
-      }
-      as_bc((int16_t)8, InvertCondition(cond));
-      BufferOffset boLoad = writeInst(NopInst);
-      writeInst(NopInst);
-      writeInst(NopInst);
-      writeInst(NopInst);
-      writeInst(NopInst);
-      WriteLoad64Instructions((Instruction*)editSrc(boLoad), SecondScratchReg,
-                              (uint64_t)(uintptr_t)label->offset());
-      xs_mtctr(SecondScratchReg);
-      as_bctr();
-      return;
-    }
     as_bc((int16_t)8, InvertCondition(cond));
     BufferOffset bo = xs_trap_tagged(BCTag);
     writeInst(label->used() ? label->offset() : LabelBase::INVALID_OFFSET);
