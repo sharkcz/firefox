@@ -4295,13 +4295,13 @@ class MacroAssembler : public MacroAssemblerSpecific {
                        const Address& mem, Register expected,
                        Register replacement, Register valueTemp,
                        Register offsetTemp, Register maskTemp, Register output)
-      DEFINED_ON(mips64, loong64, riscv64);
+      DEFINED_ON(mips64, loong64, riscv64, ppc64);
 
   void compareExchange(Scalar::Type type, Synchronization sync,
                        const BaseIndex& mem, Register expected,
                        Register replacement, Register valueTemp,
                        Register offsetTemp, Register maskTemp, Register output)
-      DEFINED_ON(mips64, loong64, riscv64);
+      DEFINED_ON(mips64, loong64, riscv64, ppc64);
 
   // x86: `expected` and `output` must be edx:eax; `replacement` is ecx:ebx.
   // x64: `output` must be rax.
@@ -4311,12 +4311,12 @@ class MacroAssembler : public MacroAssemblerSpecific {
   void compareExchange64(Synchronization sync, const Address& mem,
                          Register64 expected, Register64 replacement,
                          Register64 output)
-      DEFINED_ON(arm, arm64, x64, x86, mips64, loong64, riscv64);
+      DEFINED_ON(arm, arm64, x64, x86, mips64, loong64, riscv64, ppc64);
 
   void compareExchange64(Synchronization sync, const BaseIndex& mem,
                          Register64 expected, Register64 replacement,
                          Register64 output)
-      DEFINED_ON(arm, arm64, x64, x86, mips64, loong64, riscv64);
+      DEFINED_ON(arm, arm64, x64, x86, mips64, loong64, riscv64, ppc64);
 
   // Exchange with memory.  Return the value initially in memory.
   // MIPS: `valueTemp`, `offsetTemp` and `maskTemp` must be defined for 8-bit
@@ -4333,12 +4333,12 @@ class MacroAssembler : public MacroAssemblerSpecific {
   void atomicExchange(Scalar::Type type, Synchronization sync,
                       const Address& mem, Register value, Register valueTemp,
                       Register offsetTemp, Register maskTemp, Register output)
-      DEFINED_ON(mips64, loong64, riscv64);
+      DEFINED_ON(mips64, loong64, riscv64, ppc64);
 
   void atomicExchange(Scalar::Type type, Synchronization sync,
                       const BaseIndex& mem, Register value, Register valueTemp,
                       Register offsetTemp, Register maskTemp, Register output)
-      DEFINED_ON(mips64, loong64, riscv64);
+      DEFINED_ON(mips64, loong64, riscv64, ppc64);
 
   // x86: `value` must be ecx:ebx; `output` must be edx:eax.
   // ARM: `value` and `output` must be distinct and (even,odd) pairs.
@@ -4346,11 +4346,11 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   void atomicExchange64(Synchronization sync, const Address& mem,
                         Register64 value, Register64 output)
-      DEFINED_ON(arm, arm64, x64, x86, mips64, loong64, riscv64);
+      DEFINED_ON(arm, arm64, x64, x86, mips64, loong64, riscv64, ppc64);
 
   void atomicExchange64(Synchronization sync, const BaseIndex& mem,
                         Register64 value, Register64 output)
-      DEFINED_ON(arm, arm64, x64, x86, mips64, loong64, riscv64);
+      DEFINED_ON(arm, arm64, x64, x86, mips64, loong64, riscv64, ppc64);
 
   // Read-modify-write with memory.  Return the value in memory before the
   // operation.
@@ -4384,12 +4384,12 @@ class MacroAssembler : public MacroAssemblerSpecific {
   void atomicFetchOp(Scalar::Type type, Synchronization sync, AtomicOp op,
                      Register value, const Address& mem, Register valueTemp,
                      Register offsetTemp, Register maskTemp, Register output)
-      DEFINED_ON(mips64, loong64, riscv64);
+      DEFINED_ON(mips64, loong64, riscv64, ppc64);
 
   void atomicFetchOp(Scalar::Type type, Synchronization sync, AtomicOp op,
                      Register value, const BaseIndex& mem, Register valueTemp,
                      Register offsetTemp, Register maskTemp, Register output)
-      DEFINED_ON(mips64, loong64, riscv64);
+      DEFINED_ON(mips64, loong64, riscv64, ppc64);
 
   // x86:
   //   `temp` must be ecx:ebx; `output` must be edx:eax.
@@ -4403,7 +4403,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   void atomicFetchOp64(Synchronization sync, AtomicOp op, Register64 value,
                        const Address& mem, Register64 temp, Register64 output)
-      DEFINED_ON(arm, arm64, x64, mips64, loong64, riscv64);
+      DEFINED_ON(arm, arm64, x64, mips64, loong64, riscv64, ppc64);
 
   void atomicFetchOp64(Synchronization sync, AtomicOp op, const Address& value,
                        const Address& mem, Register64 temp, Register64 output)
@@ -4411,7 +4411,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   void atomicFetchOp64(Synchronization sync, AtomicOp op, Register64 value,
                        const BaseIndex& mem, Register64 temp, Register64 output)
-      DEFINED_ON(arm, arm64, x64, mips64, loong64, riscv64);
+      DEFINED_ON(arm, arm64, x64, mips64, loong64, riscv64, ppc64);
 
   void atomicFetchOp64(Synchronization sync, AtomicOp op, const Address& value,
                        const BaseIndex& mem, Register64 temp, Register64 output)
@@ -4429,14 +4429,14 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   void atomicEffectOp64(Synchronization sync, AtomicOp op, Register64 value,
                         const Address& mem, Register64 temp)
-      DEFINED_ON(arm, arm64, mips64, loong64, riscv64);
+      DEFINED_ON(arm, arm64, mips64, loong64, riscv64, ppc64);
 
   void atomicEffectOp64(Synchronization sync, AtomicOp op, Register64 value,
                         const BaseIndex& mem) DEFINED_ON(x64);
 
   void atomicEffectOp64(Synchronization sync, AtomicOp op, Register64 value,
                         const BaseIndex& mem, Register64 temp)
-      DEFINED_ON(arm, arm64, mips64, loong64, riscv64);
+      DEFINED_ON(arm, arm64, mips64, loong64, riscv64, ppc64);
 
   // 64-bit atomic load. On 64-bit systems, use regular load with
   // Synchronization::Load, not this method.
@@ -4489,14 +4489,14 @@ class MacroAssembler : public MacroAssemblerSpecific {
                            Register replacement, Register valueTemp,
                            Register offsetTemp, Register maskTemp,
                            Register output)
-      DEFINED_ON(mips64, loong64, riscv64);
+      DEFINED_ON(mips64, loong64, riscv64, ppc64);
 
   void wasmCompareExchange(const wasm::MemoryAccessDesc& access,
                            const BaseIndex& mem, Register expected,
                            Register replacement, Register valueTemp,
                            Register offsetTemp, Register maskTemp,
                            Register output)
-      DEFINED_ON(mips64, loong64, riscv64);
+      DEFINED_ON(mips64, loong64, riscv64, ppc64);
 
   void wasmAtomicExchange(const wasm::MemoryAccessDesc& access,
                           const Address& mem, Register value, Register output)
@@ -4510,13 +4510,13 @@ class MacroAssembler : public MacroAssemblerSpecific {
                           const Address& mem, Register value,
                           Register valueTemp, Register offsetTemp,
                           Register maskTemp, Register output)
-      DEFINED_ON(mips64, loong64, riscv64);
+      DEFINED_ON(mips64, loong64, riscv64, ppc64);
 
   void wasmAtomicExchange(const wasm::MemoryAccessDesc& access,
                           const BaseIndex& mem, Register value,
                           Register valueTemp, Register offsetTemp,
                           Register maskTemp, Register output)
-      DEFINED_ON(mips64, loong64, riscv64);
+      DEFINED_ON(mips64, loong64, riscv64, ppc64);
 
   void wasmAtomicFetchOp(const wasm::MemoryAccessDesc& access, AtomicOp op,
                          Register value, const Address& mem, Register temp,
@@ -4537,13 +4537,14 @@ class MacroAssembler : public MacroAssemblerSpecific {
   void wasmAtomicFetchOp(const wasm::MemoryAccessDesc& access, AtomicOp op,
                          Register value, const Address& mem, Register valueTemp,
                          Register offsetTemp, Register maskTemp,
-                         Register output) DEFINED_ON(mips64, loong64, riscv64);
+                         Register output)
+      DEFINED_ON(mips64, loong64, riscv64, ppc64);
 
   void wasmAtomicFetchOp(const wasm::MemoryAccessDesc& access, AtomicOp op,
                          Register value, const BaseIndex& mem,
                          Register valueTemp, Register offsetTemp,
                          Register maskTemp, Register output)
-      DEFINED_ON(mips64, loong64, riscv64);
+      DEFINED_ON(mips64, loong64, riscv64, ppc64);
 
   // Read-modify-write with memory.  Return no value.
   //
@@ -4570,13 +4571,13 @@ class MacroAssembler : public MacroAssemblerSpecific {
                           Register value, const Address& mem,
                           Register valueTemp, Register offsetTemp,
                           Register maskTemp)
-      DEFINED_ON(mips64, loong64, riscv64);
+      DEFINED_ON(mips64, loong64, riscv64, ppc64);
 
   void wasmAtomicEffectOp(const wasm::MemoryAccessDesc& access, AtomicOp op,
                           Register value, const BaseIndex& mem,
                           Register valueTemp, Register offsetTemp,
                           Register maskTemp)
-      DEFINED_ON(mips64, loong64, riscv64);
+      DEFINED_ON(mips64, loong64, riscv64, ppc64);
 
   // 64-bit wide operations.
 
@@ -4634,12 +4635,12 @@ class MacroAssembler : public MacroAssemblerSpecific {
   void wasmAtomicFetchOp64(const wasm::MemoryAccessDesc& access, AtomicOp op,
                            Register64 value, const Address& mem,
                            Register64 temp, Register64 output)
-      DEFINED_ON(arm, arm64, mips64, loong64, riscv64, x64);
+      DEFINED_ON(arm, arm64, mips64, loong64, riscv64, ppc64, x64);
 
   void wasmAtomicFetchOp64(const wasm::MemoryAccessDesc& access, AtomicOp op,
                            Register64 value, const BaseIndex& mem,
                            Register64 temp, Register64 output)
-      DEFINED_ON(arm, arm64, mips64, loong64, riscv64, x64);
+      DEFINED_ON(arm, arm64, mips64, loong64, riscv64, ppc64, x64);
 
   void wasmAtomicFetchOp64(const wasm::MemoryAccessDesc& access, AtomicOp op,
                            const Address& value, const Address& mem,
@@ -4692,14 +4693,14 @@ class MacroAssembler : public MacroAssemblerSpecific {
                          Register replacement, Register valueTemp,
                          Register offsetTemp, Register maskTemp, Register temp,
                          AnyRegister output)
-      DEFINED_ON(mips64, loong64, riscv64);
+      DEFINED_ON(mips64, loong64, riscv64, ppc64);
 
   void compareExchangeJS(Scalar::Type arrayType, Synchronization sync,
                          const BaseIndex& mem, Register expected,
                          Register replacement, Register valueTemp,
                          Register offsetTemp, Register maskTemp, Register temp,
                          AnyRegister output)
-      DEFINED_ON(mips64, loong64, riscv64);
+      DEFINED_ON(mips64, loong64, riscv64, ppc64);
 
   void atomicExchangeJS(Scalar::Type arrayType, Synchronization sync,
                         const Address& mem, Register value, Register temp,
@@ -4713,13 +4714,13 @@ class MacroAssembler : public MacroAssemblerSpecific {
                         const Address& mem, Register value, Register valueTemp,
                         Register offsetTemp, Register maskTemp, Register temp,
                         AnyRegister output)
-      DEFINED_ON(mips64, loong64, riscv64);
+      DEFINED_ON(mips64, loong64, riscv64, ppc64);
 
   void atomicExchangeJS(Scalar::Type arrayType, Synchronization sync,
                         const BaseIndex& mem, Register value,
                         Register valueTemp, Register offsetTemp,
                         Register maskTemp, Register temp, AnyRegister output)
-      DEFINED_ON(mips64, loong64, riscv64);
+      DEFINED_ON(mips64, loong64, riscv64, ppc64);
 
   void atomicFetchOpJS(Scalar::Type arrayType, Synchronization sync,
                        AtomicOp op, Register value, const Address& mem,
@@ -4745,13 +4746,13 @@ class MacroAssembler : public MacroAssemblerSpecific {
                        AtomicOp op, Register value, const Address& mem,
                        Register valueTemp, Register offsetTemp,
                        Register maskTemp, Register temp, AnyRegister output)
-      DEFINED_ON(mips64, loong64, riscv64);
+      DEFINED_ON(mips64, loong64, riscv64, ppc64);
 
   void atomicFetchOpJS(Scalar::Type arrayType, Synchronization sync,
                        AtomicOp op, Register value, const BaseIndex& mem,
                        Register valueTemp, Register offsetTemp,
                        Register maskTemp, Register temp, AnyRegister output)
-      DEFINED_ON(mips64, loong64, riscv64);
+      DEFINED_ON(mips64, loong64, riscv64, ppc64);
 
   void atomicEffectOpJS(Scalar::Type arrayType, Synchronization sync,
                         AtomicOp op, Register value, const Address& mem,
@@ -4772,12 +4773,14 @@ class MacroAssembler : public MacroAssemblerSpecific {
   void atomicEffectOpJS(Scalar::Type arrayType, Synchronization sync,
                         AtomicOp op, Register value, const Address& mem,
                         Register valueTemp, Register offsetTemp,
-                        Register maskTemp) DEFINED_ON(mips64, loong64, riscv64);
+                        Register maskTemp)
+      DEFINED_ON(mips64, loong64, riscv64, ppc64);
 
   void atomicEffectOpJS(Scalar::Type arrayType, Synchronization sync,
                         AtomicOp op, Register value, const BaseIndex& mem,
                         Register valueTemp, Register offsetTemp,
-                        Register maskTemp) DEFINED_ON(mips64, loong64, riscv64);
+                        Register maskTemp)
+      DEFINED_ON(mips64, loong64, riscv64, ppc64);
 
   void atomicIsLockFreeJS(Register value, Register output);
 

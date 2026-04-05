@@ -1608,34 +1608,6 @@ void MacroAssembler::patchSub32FromMemAndBranchIfNegative(CodeOffset offset,
   inst->setData(base | (uint16_t)(-val & 0xffff));
 }
 
-void MacroAssembler::wasmAtomicExchange64(const wasm::MemoryAccessDesc& access,
-                                          const Address& mem, Register64 value,
-                                          Register64 output) {
-  MOZ_CRASH("PPC64: NYI");
-}
-
-void MacroAssembler::wasmAtomicExchange64(const wasm::MemoryAccessDesc& access,
-                                          const BaseIndex& mem,
-                                          Register64 value, Register64 output) {
-  MOZ_CRASH("PPC64: NYI");
-}
-
-void MacroAssembler::wasmCompareExchange64(const wasm::MemoryAccessDesc& access,
-                                           const Address& mem,
-                                           Register64 expected,
-                                           Register64 replacement,
-                                           Register64 output) {
-  MOZ_CRASH("PPC64: NYI");
-}
-
-void MacroAssembler::wasmCompareExchange64(const wasm::MemoryAccessDesc& access,
-                                           const BaseIndex& mem,
-                                           Register64 expected,
-                                           Register64 replacement,
-                                           Register64 output) {
-  MOZ_CRASH("PPC64: NYI");
-}
-
 void MacroAssembler::wasmTruncateDoubleToInt32(FloatRegister input,
                                                Register output,
                                                bool isSaturating,
@@ -1803,6 +1775,983 @@ void MacroAssemblerPPC64Compat::ma_mod_mask(Register src, Register dest,
   as_extsw(dest, dest);
 
   bind(&done);
+}
+
+// ========================================================================
+// Atomic operations.
+
+template <typename T>
+static void CompareExchange(MacroAssembler& masm,
+                            const wasm::MemoryAccessDesc* access,
+                            Scalar::Type type, Synchronization sync,
+                            const T& mem, Register oldval, Register newval,
+                            Register valueTemp, Register offsetTemp,
+                            Register maskTemp, Register output) {
+  UseScratchRegisterScope temps(masm);
+  bool signExtend = Scalar::isSignedIntType(type);
+  unsigned nbytes = Scalar::byteSize(type);
+
+  switch (nbytes) {
+    case 1:
+    case 2:
+      break;
+    case 4:
+      MOZ_ASSERT(valueTemp == InvalidReg);
+      MOZ_ASSERT(offsetTemp == InvalidReg);
+      MOZ_ASSERT(maskTemp == InvalidReg);
+      break;
+    default:
+      MOZ_CRASH();
+  }
+
+  Label again, end;
+
+  Register scratch = temps.Acquire();
+  masm.computeEffectiveAddress(mem, scratch);
+
+  Register scratch2 = temps.Acquire();
+
+  if (nbytes == 4) {
+    masm.memoryBarrierBefore(sync);
+    masm.bind(&again);
+
+    if (access) {
+      masm.append(*access, wasm::TrapMachineInsn::Load32,
+                  FaultingCodeOffset(masm.currentOffset()));
+    }
+
+    masm.as_lwarx(output, ScratchRegister, scratch);
+    masm.as_extsw(scratch2, oldval);
+    masm.ma_cmp(output, scratch2, Assembler::NotEqual, /* is32bit */ true);
+    masm.ma_b(Assembler::NotEqual, &end);
+    masm.xs_mr(scratch2, newval);
+    masm.as_stwcx(scratch2, ScratchRegister, scratch);
+    masm.ma_b(Assembler::NotEqual, &again);
+
+    masm.memoryBarrierAfter(sync);
+    masm.bind(&end);
+
+    return;
+  }
+
+  // Sub-word (1 or 2 byte) compare-exchange.
+  masm.as_andi_rc(offsetTemp, scratch, 3);
+  masm.subPtr(offsetTemp, scratch);
+  masm.x_slwi(offsetTemp, offsetTemp, 3);
+  // Big-endian adjustment: flip the bit offset within the word.
+  masm.as_subfic(offsetTemp, offsetTemp, (4 - nbytes) * 8);
+  masm.move32(Imm32(UINT32_MAX >> ((4 - nbytes) * 8)), maskTemp);
+  masm.as_slw(maskTemp, maskTemp, offsetTemp);
+  masm.x_not(maskTemp, maskTemp);
+
+  masm.memoryBarrierBefore(sync);
+
+  masm.bind(&again);
+
+  if (access) {
+    masm.append(*access, wasm::TrapMachineInsn::Load32,
+                FaultingCodeOffset(masm.currentOffset()));
+  }
+
+  masm.as_lwarx(scratch2, ScratchRegister, scratch);
+
+  masm.as_srw(output, scratch2, offsetTemp);
+
+  switch (nbytes) {
+    case 1:
+      if (signExtend) {
+        masm.as_extsb(valueTemp, oldval);
+        masm.as_extsb(output, output);
+      } else {
+        masm.as_andi_rc(valueTemp, oldval, 0xff);
+        masm.as_andi_rc(output, output, 0xff);
+      }
+      break;
+    case 2:
+      if (signExtend) {
+        masm.as_extsh(valueTemp, oldval);
+        masm.as_extsh(output, output);
+      } else {
+        masm.as_rlwinm(valueTemp, oldval, 0, 16, 31);
+        masm.as_rlwinm(output, output, 0, 16, 31);
+      }
+      break;
+  }
+
+  masm.ma_cmp(output, valueTemp, Assembler::NotEqual, /* is32bit */ true);
+  masm.ma_b(Assembler::NotEqual, &end);
+
+  masm.as_slw(valueTemp, newval, offsetTemp);
+  masm.as_andc(valueTemp, valueTemp, maskTemp);
+  masm.as_and_(scratch2, scratch2, maskTemp);
+  masm.as_or_(scratch2, scratch2, valueTemp);
+
+  masm.as_stwcx(scratch2, ScratchRegister, scratch);
+
+  masm.ma_b(Assembler::NotEqual, &again);
+
+  masm.memoryBarrierAfter(sync);
+
+  masm.bind(&end);
+}
+
+template <typename T>
+static void CompareExchange64(MacroAssembler& masm,
+                              const wasm::MemoryAccessDesc* access,
+                              Synchronization sync, const T& mem,
+                              Register64 expect, Register64 replace,
+                              Register64 output) {
+  MOZ_ASSERT(expect != output && replace != output);
+  UseScratchRegisterScope temps(masm);
+  Register scratch = temps.Acquire();
+  masm.computeEffectiveAddress(mem, scratch);
+
+  Register scratch2 = temps.Acquire();
+
+  Label tryAgain;
+  Label exit;
+
+  masm.memoryBarrierBefore(sync);
+
+  masm.bind(&tryAgain);
+
+  if (access) {
+    masm.append(*access, wasm::TrapMachineInsn::Load64,
+                FaultingCodeOffset(masm.currentOffset()));
+  }
+
+  masm.as_ldarx(output.reg, ScratchRegister, scratch);
+
+  masm.ma_cmp(output.reg, expect.reg, Assembler::NotEqual);
+  masm.ma_b(Assembler::NotEqual, &exit);
+  masm.movePtr(replace.reg, scratch2);
+  masm.as_stdcx(scratch2, ScratchRegister, scratch);
+  masm.ma_b(Assembler::NotEqual, &tryAgain);
+
+  masm.memoryBarrierAfter(sync);
+
+  masm.bind(&exit);
+}
+
+template <typename T>
+static void AtomicExchange(MacroAssembler& masm,
+                           const wasm::MemoryAccessDesc* access,
+                           Scalar::Type type, Synchronization sync,
+                           const T& mem, Register value, Register valueTemp,
+                           Register offsetTemp, Register maskTemp,
+                           Register output) {
+  UseScratchRegisterScope temps(masm);
+  Register scratch = temps.Acquire();
+  Register scratch2 = temps.Acquire();
+  bool signExtend = Scalar::isSignedIntType(type);
+  unsigned nbytes = Scalar::byteSize(type);
+
+  switch (nbytes) {
+    case 1:
+    case 2:
+      break;
+    case 4:
+      MOZ_ASSERT(valueTemp == InvalidReg);
+      MOZ_ASSERT(offsetTemp == InvalidReg);
+      MOZ_ASSERT(maskTemp == InvalidReg);
+      break;
+    default:
+      MOZ_CRASH();
+  }
+
+  Label again;
+
+  Register memTemp = scratch2;
+  masm.computeEffectiveAddress(mem, memTemp);
+
+  if (nbytes == 4) {
+    masm.memoryBarrierBefore(sync);
+    masm.bind(&again);
+
+    if (access) {
+      masm.append(*access, wasm::TrapMachineInsn::Load32,
+                  FaultingCodeOffset(masm.currentOffset()));
+    }
+
+    masm.as_lwarx(output, ScratchRegister, memTemp);
+    masm.xs_mr(scratch, value);
+    masm.as_stwcx(scratch, ScratchRegister, memTemp);
+    masm.ma_b(Assembler::NotEqual, &again);
+
+    masm.memoryBarrierAfter(sync);
+
+    return;
+  }
+
+  // Sub-word exchange.
+  masm.as_andi_rc(offsetTemp, memTemp, 3);
+  masm.subPtr(offsetTemp, memTemp);
+  masm.x_slwi(offsetTemp, offsetTemp, 3);
+  masm.as_subfic(offsetTemp, offsetTemp, (4 - nbytes) * 8);
+  masm.move32(Imm32(UINT32_MAX >> ((4 - nbytes) * 8)), maskTemp);
+  masm.as_slw(maskTemp, maskTemp, offsetTemp);
+  masm.x_not(maskTemp, maskTemp);
+  switch (nbytes) {
+    case 1:
+      masm.as_andi_rc(valueTemp, value, 0xff);
+      break;
+    case 2:
+      masm.as_rlwinm(valueTemp, value, 0, 16, 31);
+      break;
+  }
+  masm.as_slw(valueTemp, valueTemp, offsetTemp);
+
+  masm.memoryBarrierBefore(sync);
+
+  masm.bind(&again);
+
+  if (access) {
+    masm.append(*access, wasm::TrapMachineInsn::Load32,
+                FaultingCodeOffset(masm.currentOffset()));
+  }
+
+  masm.as_lwarx(output, ScratchRegister, memTemp);
+  masm.as_and_(scratch, output, maskTemp);
+  masm.as_or_(scratch, scratch, valueTemp);
+
+  masm.as_stwcx(scratch, ScratchRegister, memTemp);
+
+  masm.ma_b(Assembler::NotEqual, &again);
+
+  masm.as_srw(output, output, offsetTemp);
+
+  switch (nbytes) {
+    case 1:
+      if (signExtend) {
+        masm.as_extsb(output, output);
+      } else {
+        masm.as_andi_rc(output, output, 0xff);
+      }
+      break;
+    case 2:
+      if (signExtend) {
+        masm.as_extsh(output, output);
+      } else {
+        masm.as_rlwinm(output, output, 0, 16, 31);
+      }
+      break;
+  }
+
+  masm.memoryBarrierAfter(sync);
+}
+
+template <typename T>
+static void AtomicExchange64(MacroAssembler& masm,
+                             const wasm::MemoryAccessDesc* access,
+                             Synchronization sync, const T& mem,
+                             Register64 value, Register64 output) {
+  MOZ_ASSERT(value != output);
+  UseScratchRegisterScope temps(masm);
+
+  Register scratch = temps.Acquire();
+  masm.computeEffectiveAddress(mem, scratch);
+
+  Register scratch2 = temps.Acquire();
+
+  Label tryAgain;
+
+  masm.memoryBarrierBefore(sync);
+
+  masm.bind(&tryAgain);
+
+  if (access) {
+    masm.append(*access, wasm::TrapMachineInsn::Load64,
+                FaultingCodeOffset(masm.currentOffset()));
+  }
+
+  masm.as_ldarx(output.reg, ScratchRegister, scratch);
+
+  masm.movePtr(value.reg, scratch2);
+  masm.as_stdcx(scratch2, ScratchRegister, scratch);
+  masm.ma_b(Assembler::NotEqual, &tryAgain);
+
+  masm.memoryBarrierAfter(sync);
+}
+
+template <typename T>
+static void AtomicFetchOp(MacroAssembler& masm,
+                          const wasm::MemoryAccessDesc* access,
+                          Scalar::Type type, Synchronization sync, AtomicOp op,
+                          const T& mem, Register value, Register valueTemp,
+                          Register offsetTemp, Register maskTemp,
+                          Register output) {
+  UseScratchRegisterScope temps(masm);
+  Register scratch = temps.Acquire();
+  Register scratch2 = temps.Acquire();
+  bool signExtend = Scalar::isSignedIntType(type);
+  unsigned nbytes = Scalar::byteSize(type);
+
+  switch (nbytes) {
+    case 1:
+    case 2:
+      break;
+    case 4:
+      MOZ_ASSERT(valueTemp == InvalidReg);
+      MOZ_ASSERT(offsetTemp == InvalidReg);
+      MOZ_ASSERT(maskTemp == InvalidReg);
+      break;
+    default:
+      MOZ_CRASH();
+  }
+
+  Label again;
+
+  Register memTemp = scratch2;
+  masm.computeEffectiveAddress(mem, memTemp);
+
+  if (nbytes == 4) {
+    masm.memoryBarrierBefore(sync);
+    masm.bind(&again);
+
+    if (access) {
+      masm.append(*access, wasm::TrapMachineInsn::Load32,
+                  FaultingCodeOffset(masm.currentOffset()));
+    }
+
+    masm.as_lwarx(output, ScratchRegister, memTemp);
+
+    switch (op) {
+      case AtomicOp::Add:
+        masm.as_add(scratch, output, value);
+        break;
+      case AtomicOp::Sub:
+        masm.as_subf(scratch, value, output);
+        break;
+      case AtomicOp::And:
+        masm.as_and_(scratch, output, value);
+        break;
+      case AtomicOp::Or:
+        masm.as_or_(scratch, output, value);
+        break;
+      case AtomicOp::Xor:
+        masm.as_xor_(scratch, output, value);
+        break;
+      default:
+        MOZ_CRASH();
+    }
+
+    masm.as_stwcx(scratch, ScratchRegister, memTemp);
+    masm.ma_b(Assembler::NotEqual, &again);
+
+    masm.memoryBarrierAfter(sync);
+
+    return;
+  }
+
+  // Sub-word fetch-and-op.
+  masm.as_andi_rc(offsetTemp, memTemp, 3);
+  masm.subPtr(offsetTemp, memTemp);
+  masm.x_slwi(offsetTemp, offsetTemp, 3);
+  masm.as_subfic(offsetTemp, offsetTemp, (4 - nbytes) * 8);
+  masm.move32(Imm32(UINT32_MAX >> ((4 - nbytes) * 8)), maskTemp);
+  masm.as_slw(maskTemp, maskTemp, offsetTemp);
+  masm.x_not(maskTemp, maskTemp);
+
+  masm.memoryBarrierBefore(sync);
+
+  masm.bind(&again);
+
+  if (access) {
+    masm.append(*access, wasm::TrapMachineInsn::Load32,
+                FaultingCodeOffset(masm.currentOffset()));
+  }
+
+  masm.as_lwarx(scratch, ScratchRegister, memTemp);
+  masm.as_srw(output, scratch, offsetTemp);
+
+  switch (op) {
+    case AtomicOp::Add:
+      masm.as_add(valueTemp, output, value);
+      break;
+    case AtomicOp::Sub:
+      masm.as_subf(valueTemp, value, output);
+      break;
+    case AtomicOp::And:
+      masm.as_and_(valueTemp, output, value);
+      break;
+    case AtomicOp::Or:
+      masm.as_or_(valueTemp, output, value);
+      break;
+    case AtomicOp::Xor:
+      masm.as_xor_(valueTemp, output, value);
+      break;
+    default:
+      MOZ_CRASH();
+  }
+
+  switch (nbytes) {
+    case 1:
+      masm.as_andi_rc(valueTemp, valueTemp, 0xff);
+      break;
+    case 2:
+      masm.as_rlwinm(valueTemp, valueTemp, 0, 16, 31);
+      break;
+  }
+
+  masm.as_slw(valueTemp, valueTemp, offsetTemp);
+
+  masm.as_and_(scratch, scratch, maskTemp);
+  masm.as_or_(scratch, scratch, valueTemp);
+
+  masm.as_stwcx(scratch, ScratchRegister, memTemp);
+
+  masm.ma_b(Assembler::NotEqual, &again);
+
+  switch (nbytes) {
+    case 1:
+      if (signExtend) {
+        masm.as_extsb(output, output);
+      } else {
+        masm.as_andi_rc(output, output, 0xff);
+      }
+      break;
+    case 2:
+      if (signExtend) {
+        masm.as_extsh(output, output);
+      } else {
+        masm.as_rlwinm(output, output, 0, 16, 31);
+      }
+      break;
+  }
+
+  masm.memoryBarrierAfter(sync);
+}
+
+template <typename T>
+static void AtomicFetchOp64(MacroAssembler& masm,
+                            const wasm::MemoryAccessDesc* access,
+                            Synchronization sync, AtomicOp op, Register64 value,
+                            const T& mem, Register64 temp, Register64 output) {
+  MOZ_ASSERT(value != output);
+  MOZ_ASSERT(value != temp);
+  UseScratchRegisterScope temps(masm);
+  Register scratch = temps.Acquire();
+  masm.computeEffectiveAddress(mem, scratch);
+
+  Label tryAgain;
+
+  masm.memoryBarrierBefore(sync);
+
+  masm.bind(&tryAgain);
+
+  if (access) {
+    masm.append(*access, wasm::TrapMachineInsn::Load64,
+                FaultingCodeOffset(masm.currentOffset()));
+  }
+
+  masm.as_ldarx(output.reg, ScratchRegister, scratch);
+
+  switch (op) {
+    case AtomicOp::Add:
+      masm.as_add(temp.reg, output.reg, value.reg);
+      break;
+    case AtomicOp::Sub:
+      masm.as_subf(temp.reg, value.reg, output.reg);
+      break;
+    case AtomicOp::And:
+      masm.as_and_(temp.reg, output.reg, value.reg);
+      break;
+    case AtomicOp::Or:
+      masm.as_or_(temp.reg, output.reg, value.reg);
+      break;
+    case AtomicOp::Xor:
+      masm.as_xor_(temp.reg, output.reg, value.reg);
+      break;
+    default:
+      MOZ_CRASH();
+  }
+
+  masm.as_stdcx(temp.reg, ScratchRegister, scratch);
+  masm.ma_b(Assembler::NotEqual, &tryAgain);
+
+  masm.memoryBarrierAfter(sync);
+}
+
+template <typename T>
+static void AtomicEffectOp(MacroAssembler& masm,
+                           const wasm::MemoryAccessDesc* access,
+                           Scalar::Type type, Synchronization sync, AtomicOp op,
+                           const T& mem, Register value, Register valueTemp,
+                           Register offsetTemp, Register maskTemp) {
+  UseScratchRegisterScope temps(masm);
+  unsigned nbytes = Scalar::byteSize(type);
+
+  switch (nbytes) {
+    case 1:
+    case 2:
+      break;
+    case 4:
+      MOZ_ASSERT(valueTemp == InvalidReg);
+      MOZ_ASSERT(offsetTemp == InvalidReg);
+      MOZ_ASSERT(maskTemp == InvalidReg);
+      break;
+    default:
+      MOZ_CRASH();
+  }
+
+  Label again;
+
+  Register scratch = temps.Acquire();
+  masm.computeEffectiveAddress(mem, scratch);
+
+  Register scratch2 = temps.Acquire();
+
+  if (nbytes == 4) {
+    masm.memoryBarrierBefore(sync);
+    masm.bind(&again);
+
+    if (access) {
+      masm.append(*access, wasm::TrapMachineInsn::Load32,
+                  FaultingCodeOffset(masm.currentOffset()));
+    }
+
+    masm.as_lwarx(scratch2, ScratchRegister, scratch);
+
+    switch (op) {
+      case AtomicOp::Add:
+        masm.as_add(scratch2, scratch2, value);
+        break;
+      case AtomicOp::Sub:
+        masm.as_subf(scratch2, value, scratch2);
+        break;
+      case AtomicOp::And:
+        masm.as_and_(scratch2, scratch2, value);
+        break;
+      case AtomicOp::Or:
+        masm.as_or_(scratch2, scratch2, value);
+        break;
+      case AtomicOp::Xor:
+        masm.as_xor_(scratch2, scratch2, value);
+        break;
+      default:
+        MOZ_CRASH();
+    }
+
+    masm.as_stwcx(scratch2, ScratchRegister, scratch);
+    masm.ma_b(Assembler::NotEqual, &again);
+
+    masm.memoryBarrierAfter(sync);
+
+    return;
+  }
+
+  // Sub-word effect-only op.
+  masm.as_andi_rc(offsetTemp, scratch, 3);
+  masm.subPtr(offsetTemp, scratch);
+  masm.x_slwi(offsetTemp, offsetTemp, 3);
+  masm.as_subfic(offsetTemp, offsetTemp, (4 - nbytes) * 8);
+  masm.move32(Imm32(UINT32_MAX >> ((4 - nbytes) * 8)), maskTemp);
+  masm.as_slw(maskTemp, maskTemp, offsetTemp);
+  masm.x_not(maskTemp, maskTemp);
+
+  masm.memoryBarrierBefore(sync);
+
+  masm.bind(&again);
+
+  if (access) {
+    masm.append(*access, wasm::TrapMachineInsn::Load32,
+                FaultingCodeOffset(masm.currentOffset()));
+  }
+
+  masm.as_lwarx(scratch2, ScratchRegister, scratch);
+  masm.as_srw(valueTemp, scratch2, offsetTemp);
+
+  switch (op) {
+    case AtomicOp::Add:
+      masm.as_add(valueTemp, valueTemp, value);
+      break;
+    case AtomicOp::Sub:
+      masm.as_subf(valueTemp, value, valueTemp);
+      break;
+    case AtomicOp::And:
+      masm.as_and_(valueTemp, valueTemp, value);
+      break;
+    case AtomicOp::Or:
+      masm.as_or_(valueTemp, valueTemp, value);
+      break;
+    case AtomicOp::Xor:
+      masm.as_xor_(valueTemp, valueTemp, value);
+      break;
+    default:
+      MOZ_CRASH();
+  }
+
+  switch (nbytes) {
+    case 1:
+      masm.as_andi_rc(valueTemp, valueTemp, 0xff);
+      break;
+    case 2:
+      masm.as_rlwinm(valueTemp, valueTemp, 0, 16, 31);
+      break;
+  }
+
+  masm.as_slw(valueTemp, valueTemp, offsetTemp);
+
+  masm.as_and_(scratch2, scratch2, maskTemp);
+  masm.as_or_(scratch2, scratch2, valueTemp);
+
+  masm.as_stwcx(scratch2, ScratchRegister, scratch);
+
+  masm.ma_b(Assembler::NotEqual, &again);
+
+  masm.memoryBarrierAfter(sync);
+}
+
+// Public MacroAssembler methods.
+
+void MacroAssembler::compareExchange(Scalar::Type type, Synchronization sync,
+                                     const Address& mem, Register oldval,
+                                     Register newval, Register valueTemp,
+                                     Register offsetTemp, Register maskTemp,
+                                     Register output) {
+  CompareExchange(*this, nullptr, type, sync, mem, oldval, newval, valueTemp,
+                  offsetTemp, maskTemp, output);
+}
+
+void MacroAssembler::compareExchange(Scalar::Type type, Synchronization sync,
+                                     const BaseIndex& mem, Register oldval,
+                                     Register newval, Register valueTemp,
+                                     Register offsetTemp, Register maskTemp,
+                                     Register output) {
+  CompareExchange(*this, nullptr, type, sync, mem, oldval, newval, valueTemp,
+                  offsetTemp, maskTemp, output);
+}
+
+void MacroAssembler::compareExchange64(Synchronization sync, const Address& mem,
+                                       Register64 expect, Register64 replace,
+                                       Register64 output) {
+  CompareExchange64(*this, nullptr, sync, mem, expect, replace, output);
+}
+
+void MacroAssembler::compareExchange64(Synchronization sync,
+                                       const BaseIndex& mem, Register64 expect,
+                                       Register64 replace, Register64 output) {
+  CompareExchange64(*this, nullptr, sync, mem, expect, replace, output);
+}
+
+void MacroAssembler::wasmCompareExchange(const wasm::MemoryAccessDesc& access,
+                                         const Address& mem, Register oldval,
+                                         Register newval, Register valueTemp,
+                                         Register offsetTemp, Register maskTemp,
+                                         Register output) {
+  CompareExchange(*this, &access, access.type(), access.sync(), mem, oldval,
+                  newval, valueTemp, offsetTemp, maskTemp, output);
+}
+
+void MacroAssembler::wasmCompareExchange(const wasm::MemoryAccessDesc& access,
+                                         const BaseIndex& mem, Register oldval,
+                                         Register newval, Register valueTemp,
+                                         Register offsetTemp, Register maskTemp,
+                                         Register output) {
+  CompareExchange(*this, &access, access.type(), access.sync(), mem, oldval,
+                  newval, valueTemp, offsetTemp, maskTemp, output);
+}
+
+void MacroAssembler::wasmCompareExchange64(const wasm::MemoryAccessDesc& access,
+                                           const Address& mem,
+                                           Register64 expect,
+                                           Register64 replace,
+                                           Register64 output) {
+  CompareExchange64(*this, &access, access.sync(), mem, expect, replace,
+                    output);
+}
+
+void MacroAssembler::wasmCompareExchange64(const wasm::MemoryAccessDesc& access,
+                                           const BaseIndex& mem,
+                                           Register64 expect,
+                                           Register64 replace,
+                                           Register64 output) {
+  CompareExchange64(*this, &access, access.sync(), mem, expect, replace,
+                    output);
+}
+
+void MacroAssembler::atomicExchange(Scalar::Type type, Synchronization sync,
+                                    const Address& mem, Register value,
+                                    Register valueTemp, Register offsetTemp,
+                                    Register maskTemp, Register output) {
+  AtomicExchange(*this, nullptr, type, sync, mem, value, valueTemp, offsetTemp,
+                 maskTemp, output);
+}
+
+void MacroAssembler::atomicExchange(Scalar::Type type, Synchronization sync,
+                                    const BaseIndex& mem, Register value,
+                                    Register valueTemp, Register offsetTemp,
+                                    Register maskTemp, Register output) {
+  AtomicExchange(*this, nullptr, type, sync, mem, value, valueTemp, offsetTemp,
+                 maskTemp, output);
+}
+
+void MacroAssembler::atomicExchange64(Synchronization sync, const Address& mem,
+                                      Register64 value, Register64 output) {
+  AtomicExchange64(*this, nullptr, sync, mem, value, output);
+}
+
+void MacroAssembler::atomicExchange64(Synchronization sync,
+                                      const BaseIndex& mem, Register64 value,
+                                      Register64 output) {
+  AtomicExchange64(*this, nullptr, sync, mem, value, output);
+}
+
+void MacroAssembler::wasmAtomicExchange(const wasm::MemoryAccessDesc& access,
+                                        const Address& mem, Register value,
+                                        Register valueTemp, Register offsetTemp,
+                                        Register maskTemp, Register output) {
+  AtomicExchange(*this, &access, access.type(), access.sync(), mem, value,
+                 valueTemp, offsetTemp, maskTemp, output);
+}
+
+void MacroAssembler::wasmAtomicExchange(const wasm::MemoryAccessDesc& access,
+                                        const BaseIndex& mem, Register value,
+                                        Register valueTemp, Register offsetTemp,
+                                        Register maskTemp, Register output) {
+  AtomicExchange(*this, &access, access.type(), access.sync(), mem, value,
+                 valueTemp, offsetTemp, maskTemp, output);
+}
+
+template <typename T>
+static void WasmAtomicExchange64(MacroAssembler& masm,
+                                 const wasm::MemoryAccessDesc& access,
+                                 const T& mem, Register64 value,
+                                 Register64 output) {
+  AtomicExchange64(masm, &access, access.sync(), mem, value, output);
+}
+
+void MacroAssembler::wasmAtomicExchange64(const wasm::MemoryAccessDesc& access,
+                                          const Address& mem, Register64 src,
+                                          Register64 output) {
+  WasmAtomicExchange64(*this, access, mem, src, output);
+}
+
+void MacroAssembler::wasmAtomicExchange64(const wasm::MemoryAccessDesc& access,
+                                          const BaseIndex& mem, Register64 src,
+                                          Register64 output) {
+  WasmAtomicExchange64(*this, access, mem, src, output);
+}
+
+void MacroAssembler::atomicFetchOp(Scalar::Type type, Synchronization sync,
+                                   AtomicOp op, Register value,
+                                   const Address& mem, Register valueTemp,
+                                   Register offsetTemp, Register maskTemp,
+                                   Register output) {
+  AtomicFetchOp(*this, nullptr, type, sync, op, mem, value, valueTemp,
+                offsetTemp, maskTemp, output);
+}
+
+void MacroAssembler::atomicFetchOp(Scalar::Type type, Synchronization sync,
+                                   AtomicOp op, Register value,
+                                   const BaseIndex& mem, Register valueTemp,
+                                   Register offsetTemp, Register maskTemp,
+                                   Register output) {
+  AtomicFetchOp(*this, nullptr, type, sync, op, mem, value, valueTemp,
+                offsetTemp, maskTemp, output);
+}
+
+void MacroAssembler::atomicFetchOp64(Synchronization sync, AtomicOp op,
+                                     Register64 value, const Address& mem,
+                                     Register64 temp, Register64 output) {
+  AtomicFetchOp64(*this, nullptr, sync, op, value, mem, temp, output);
+}
+
+void MacroAssembler::atomicFetchOp64(Synchronization sync, AtomicOp op,
+                                     Register64 value, const BaseIndex& mem,
+                                     Register64 temp, Register64 output) {
+  AtomicFetchOp64(*this, nullptr, sync, op, value, mem, temp, output);
+}
+
+void MacroAssembler::atomicEffectOp64(Synchronization sync, AtomicOp op,
+                                      Register64 value, const Address& mem,
+                                      Register64 temp) {
+  AtomicFetchOp64(*this, nullptr, sync, op, value, mem, temp, temp);
+}
+
+void MacroAssembler::atomicEffectOp64(Synchronization sync, AtomicOp op,
+                                      Register64 value, const BaseIndex& mem,
+                                      Register64 temp) {
+  AtomicFetchOp64(*this, nullptr, sync, op, value, mem, temp, temp);
+}
+
+void MacroAssembler::wasmAtomicFetchOp(const wasm::MemoryAccessDesc& access,
+                                       AtomicOp op, Register value,
+                                       const Address& mem, Register valueTemp,
+                                       Register offsetTemp, Register maskTemp,
+                                       Register output) {
+  AtomicFetchOp(*this, &access, access.type(), access.sync(), op, mem, value,
+                valueTemp, offsetTemp, maskTemp, output);
+}
+
+void MacroAssembler::wasmAtomicFetchOp(const wasm::MemoryAccessDesc& access,
+                                       AtomicOp op, Register value,
+                                       const BaseIndex& mem, Register valueTemp,
+                                       Register offsetTemp, Register maskTemp,
+                                       Register output) {
+  AtomicFetchOp(*this, &access, access.type(), access.sync(), op, mem, value,
+                valueTemp, offsetTemp, maskTemp, output);
+}
+
+void MacroAssembler::wasmAtomicFetchOp64(const wasm::MemoryAccessDesc& access,
+                                         AtomicOp op, Register64 value,
+                                         const Address& mem, Register64 temp,
+                                         Register64 output) {
+  AtomicFetchOp64(*this, &access, access.sync(), op, value, mem, temp, output);
+}
+
+void MacroAssembler::wasmAtomicFetchOp64(const wasm::MemoryAccessDesc& access,
+                                         AtomicOp op, Register64 value,
+                                         const BaseIndex& mem, Register64 temp,
+                                         Register64 output) {
+  AtomicFetchOp64(*this, &access, access.sync(), op, value, mem, temp, output);
+}
+
+void MacroAssembler::wasmAtomicEffectOp(const wasm::MemoryAccessDesc& access,
+                                        AtomicOp op, Register value,
+                                        const Address& mem, Register valueTemp,
+                                        Register offsetTemp,
+                                        Register maskTemp) {
+  AtomicEffectOp(*this, &access, access.type(), access.sync(), op, mem, value,
+                 valueTemp, offsetTemp, maskTemp);
+}
+
+void MacroAssembler::wasmAtomicEffectOp(const wasm::MemoryAccessDesc& access,
+                                        AtomicOp op, Register value,
+                                        const BaseIndex& mem,
+                                        Register valueTemp, Register offsetTemp,
+                                        Register maskTemp) {
+  AtomicEffectOp(*this, &access, access.type(), access.sync(), op, mem, value,
+                 valueTemp, offsetTemp, maskTemp);
+}
+
+// ========================================================================
+// JS atomic operations.
+
+template <typename T>
+static void CompareExchangeJS(MacroAssembler& masm, Scalar::Type arrayType,
+                              Synchronization sync, const T& mem,
+                              Register oldval, Register newval,
+                              Register valueTemp, Register offsetTemp,
+                              Register maskTemp, Register temp,
+                              AnyRegister output) {
+  if (arrayType == Scalar::Uint32) {
+    masm.compareExchange(arrayType, sync, mem, oldval, newval, valueTemp,
+                         offsetTemp, maskTemp, temp);
+    masm.convertUInt32ToDouble(temp, output.fpu());
+  } else {
+    masm.compareExchange(arrayType, sync, mem, oldval, newval, valueTemp,
+                         offsetTemp, maskTemp, output.gpr());
+  }
+}
+
+template <typename T>
+static void AtomicExchangeJS(MacroAssembler& masm, Scalar::Type arrayType,
+                             Synchronization sync, const T& mem, Register value,
+                             Register valueTemp, Register offsetTemp,
+                             Register maskTemp, Register temp,
+                             AnyRegister output) {
+  if (arrayType == Scalar::Uint32) {
+    masm.atomicExchange(arrayType, sync, mem, value, valueTemp, offsetTemp,
+                        maskTemp, temp);
+    masm.convertUInt32ToDouble(temp, output.fpu());
+  } else {
+    masm.atomicExchange(arrayType, sync, mem, value, valueTemp, offsetTemp,
+                        maskTemp, output.gpr());
+  }
+}
+
+template <typename T>
+static void AtomicFetchOpJS(MacroAssembler& masm, Scalar::Type arrayType,
+                            Synchronization sync, AtomicOp op, Register value,
+                            const T& mem, Register valueTemp,
+                            Register offsetTemp, Register maskTemp,
+                            Register temp, AnyRegister output) {
+  if (arrayType == Scalar::Uint32) {
+    masm.atomicFetchOp(arrayType, sync, op, value, mem, valueTemp, offsetTemp,
+                       maskTemp, temp);
+    masm.convertUInt32ToDouble(temp, output.fpu());
+  } else {
+    masm.atomicFetchOp(arrayType, sync, op, value, mem, valueTemp, offsetTemp,
+                       maskTemp, output.gpr());
+  }
+}
+
+void MacroAssembler::compareExchangeJS(Scalar::Type arrayType,
+                                       Synchronization sync, const Address& mem,
+                                       Register oldval, Register newval,
+                                       Register valueTemp, Register offsetTemp,
+                                       Register maskTemp, Register temp,
+                                       AnyRegister output) {
+  CompareExchangeJS(*this, arrayType, sync, mem, oldval, newval, valueTemp,
+                    offsetTemp, maskTemp, temp, output);
+}
+
+void MacroAssembler::compareExchangeJS(Scalar::Type arrayType,
+                                       Synchronization sync,
+                                       const BaseIndex& mem, Register oldval,
+                                       Register newval, Register valueTemp,
+                                       Register offsetTemp, Register maskTemp,
+                                       Register temp, AnyRegister output) {
+  CompareExchangeJS(*this, arrayType, sync, mem, oldval, newval, valueTemp,
+                    offsetTemp, maskTemp, temp, output);
+}
+
+void MacroAssembler::atomicExchangeJS(Scalar::Type arrayType,
+                                      Synchronization sync, const Address& mem,
+                                      Register value, Register valueTemp,
+                                      Register offsetTemp, Register maskTemp,
+                                      Register temp, AnyRegister output) {
+  AtomicExchangeJS(*this, arrayType, sync, mem, value, valueTemp, offsetTemp,
+                   maskTemp, temp, output);
+}
+
+void MacroAssembler::atomicExchangeJS(Scalar::Type arrayType,
+                                      Synchronization sync,
+                                      const BaseIndex& mem, Register value,
+                                      Register valueTemp, Register offsetTemp,
+                                      Register maskTemp, Register temp,
+                                      AnyRegister output) {
+  AtomicExchangeJS(*this, arrayType, sync, mem, value, valueTemp, offsetTemp,
+                   maskTemp, temp, output);
+}
+
+void MacroAssembler::atomicFetchOpJS(Scalar::Type arrayType,
+                                     Synchronization sync, AtomicOp op,
+                                     Register value, const Address& mem,
+                                     Register valueTemp, Register offsetTemp,
+                                     Register maskTemp, Register temp,
+                                     AnyRegister output) {
+  AtomicFetchOpJS(*this, arrayType, sync, op, value, mem, valueTemp, offsetTemp,
+                  maskTemp, temp, output);
+}
+
+void MacroAssembler::atomicFetchOpJS(Scalar::Type arrayType,
+                                     Synchronization sync, AtomicOp op,
+                                     Register value, const BaseIndex& mem,
+                                     Register valueTemp, Register offsetTemp,
+                                     Register maskTemp, Register temp,
+                                     AnyRegister output) {
+  AtomicFetchOpJS(*this, arrayType, sync, op, value, mem, valueTemp, offsetTemp,
+                  maskTemp, temp, output);
+}
+
+void MacroAssembler::atomicEffectOpJS(Scalar::Type arrayType,
+                                      Synchronization sync, AtomicOp op,
+                                      Register value, const BaseIndex& mem,
+                                      Register valueTemp, Register offsetTemp,
+                                      Register maskTemp) {
+  AtomicEffectOp(*this, nullptr, arrayType, sync, op, mem, value, valueTemp,
+                 offsetTemp, maskTemp);
+}
+
+void MacroAssembler::atomicEffectOpJS(Scalar::Type arrayType,
+                                      Synchronization sync, AtomicOp op,
+                                      Register value, const Address& mem,
+                                      Register valueTemp, Register offsetTemp,
+                                      Register maskTemp) {
+  AtomicEffectOp(*this, nullptr, arrayType, sync, op, mem, value, valueTemp,
+                 offsetTemp, maskTemp);
 }
 
 }  // namespace jit
