@@ -1654,8 +1654,7 @@ void MacroAssembler::branchRshift32(Condition cond, T src, Register dest,
                                     Label* label) {
   MOZ_ASSERT(cond == Zero || cond == NonZero);
   rshift32(src, dest);
-  Condition c = ma_cmp(dest, dest, cond, true);
-  ma_b(c, label);
+  branch32(cond == Zero ? Equal : NotEqual, dest, Imm32(0), label);
 }
 
 void MacroAssembler::branchNeg32(Condition cond, Register reg, Label* label) {
