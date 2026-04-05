@@ -134,10 +134,12 @@ void MacroAssemblerPPC64Compat::convertFloat32ToInt32(FloatRegister src,
                                                       Label* fail,
                                                       bool negativeZeroCheck) {
   if (negativeZeroCheck) {
-    // Float32 -0 has bit pattern 0x80000000 in the low 32 bits.
+    // On PPC64, FPRs always hold double-format values. Float32 -0.0 is stored
+    // as double -0.0 = 0x8000000000000000. Use the same rotate trick as
+    // convertDoubleToInt32.
     as_mfvsrd(dest, src);
-    // Check if the value equals INT32_MIN bit pattern (which is -0 in float32).
-    asMasm().branch32(Assembler::Equal, dest, Imm32(INT32_MIN), fail);
+    as_rldicl(ScratchRegister, dest, 1, 63);
+    asMasm().branchPtr(Assembler::Equal, ScratchRegister, ImmWord(1), fail);
   }
 
   // Truncate float32 to int32 and check by round-trip.
@@ -1551,6 +1553,35 @@ void MacroAssembler::convertUInt64ToDouble(Register64 src, FloatRegister dest,
   bind(&positive);
   as_mtvsrd(dest, src.reg);
   as_fcfid(dest, dest);
+  bind(&done);
+}
+
+void MacroAssembler::convertInt64ToFloat32(Register64 src, FloatRegister dest) {
+  as_mtvsrd(dest, src.reg);
+  as_fcfids(dest, dest);
+}
+
+void MacroAssembler::convertUInt64ToFloat32(Register64 src, FloatRegister dest,
+                                            Register temp) {
+  MOZ_ASSERT(temp == Register::Invalid());
+  Label done, positive;
+  as_cmpdi(src.reg, 0);
+  ma_b(GreaterThanOrEqual, &positive);
+  {
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    xs_mr(scratch, src.reg);
+    as_rldicl(scratch, scratch, 63, 1);
+    as_andi_rc(ScratchRegister, src.reg, 1);
+    as_or_(scratch, scratch, ScratchRegister);
+    as_mtvsrd(dest, scratch);
+    as_fcfids(dest, dest);
+    as_fadds(dest, dest, dest);
+    jump(&done);
+  }
+  bind(&positive);
+  as_mtvsrd(dest, src.reg);
+  as_fcfids(dest, dest);
   bind(&done);
 }
 

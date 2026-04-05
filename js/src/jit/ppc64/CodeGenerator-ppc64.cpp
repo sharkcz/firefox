@@ -123,6 +123,25 @@ void CodeGeneratorPPC64::branchToBlock(MBasicBlock* block) {
   masm.jump(label);
 }
 
+void CodeGeneratorPPC64::branchToBlock(Assembler::DoubleCondition cond,
+                                       FloatRegister lhs, FloatRegister rhs,
+                                       MBasicBlock* mir) {
+  Label* label = skipTrivialBlocks(mir)->lir()->label();
+  masm.branchDouble(cond, lhs, rhs, label);
+}
+
+void CodeGeneratorPPC64::branchToBlock(Assembler::FloatFormat fmt,
+                                       Assembler::DoubleCondition cond,
+                                       FloatRegister lhs, FloatRegister rhs,
+                                       MBasicBlock* mir) {
+  Label* label = skipTrivialBlocks(mir)->lir()->label();
+  if (fmt == Assembler::DoubleFloat) {
+    masm.branchDouble(cond, lhs, rhs, label);
+  } else {
+    masm.branchFloat(cond, lhs, rhs, label);
+  }
+}
+
 class OutOfLineTableSwitch : public OutOfLineCodeBase<CodeGeneratorPPC64> {
   MTableSwitch* mir_;
   CodeLabel jumpLabel_;
@@ -452,6 +471,14 @@ void CodeGenerator::visitMulI(LMulI* ins) {
     int32_t constant = ToInt32(rhs);
     Register src = lhs;
 
+    // Bailout on -0.0 before the special-case handling below, since cases
+    // like -1 and 0 return early and would skip the check.
+    if (mul->canBeNegativeZero() && constant <= 0) {
+      Assembler::Condition cond =
+          (constant == 0) ? Assembler::Signed : Assembler::Equal;
+      bailoutCmp32(cond, src, Imm32(0), ins->snapshot());
+    }
+
     switch (constant) {
       case -1:
         if (mul->canOverflow()) {
@@ -464,12 +491,6 @@ void CodeGenerator::visitMulI(LMulI* ins) {
         masm.as_extsw(dest, dest);
         return;
       case 0:
-        if (mul->canBeNegativeZero()) {
-          Label ok;
-          masm.branchPtr(Assembler::NotSigned, src, src, &ok);
-          bailout(ins->snapshot());
-          masm.bind(&ok);
-        }
         masm.move32(Imm32(0), dest);
         return;
       case 1:
@@ -513,17 +534,12 @@ void CodeGenerator::visitMulI(LMulI* ins) {
       masm.mul32(Imm32(constant), dest);
     }
 
-    // Check for negative zero.
-    if (mul->canBeNegativeZero() && constant <= 0) {
-      if (constant == 0) {
-        // Already handled above.
-      } else {
-        Label ok;
-        masm.branchPtr(Assembler::NotEqual, dest, ImmWord(0), &ok);
-        // dest is 0, check if lhs was negative.
-        bailoutCmp32(Assembler::Signed, src, src, ins->snapshot());
-        masm.bind(&ok);
-      }
+    // Check for negative zero (for constants not handled above).
+    if (mul->canBeNegativeZero() && constant < 0) {
+      Label ok;
+      masm.branchPtr(Assembler::NotEqual, dest, ImmWord(0), &ok);
+      bailoutCmp32(Assembler::Signed, src, src, ins->snapshot());
+      masm.bind(&ok);
     }
     return;
   }
@@ -531,11 +547,13 @@ void CodeGenerator::visitMulI(LMulI* ins) {
   Register rhsReg = ToRegister(rhs);
 
   if (mul->canOverflow()) {
-    // Use 3-operand multiply to avoid clobbering rhs when rhs == dest.
-    masm.as_mullw(dest, lhs, rhsReg);
+    // Use 64-bit multiply so the full result is deterministic, then check
+    // whether truncating to 32 bits changes the value.
+    masm.as_mulld(dest, lhs, rhsReg);
     masm.as_extsw(SecondScratchReg, dest);
     Label overflow;
     masm.as_cmpd(dest, SecondScratchReg);
+    masm.as_extsw(dest, dest);
     masm.ma_b(Assembler::NotEqual, &overflow);
     bailoutFrom(&overflow, ins->snapshot());
   } else {
@@ -1055,7 +1073,6 @@ void CodeGenerator::visitShiftI(LShiftI* ins) {
   } else {
     Register shiftReg = ToRegister(rhs);
     // PPC slw/srw/sraw use 6 bits of shift amount; JS requires mod 32.
-    // Mask the shift register to 5 bits in a scratch.
     UseScratchRegisterScope temps(masm);
     Register masked = temps.Acquire();
     masm.as_rlwinm(masked, shiftReg, 0, 27, 31);
@@ -1066,7 +1083,6 @@ void CodeGenerator::visitShiftI(LShiftI* ins) {
         break;
       case JSOp::Rsh:
         masm.as_sraw(dest, lhs, masked);
-        masm.as_extsw(dest, dest);
         break;
       case JSOp::Ursh:
         masm.as_srw(dest, lhs, masked);
@@ -1516,9 +1532,18 @@ void CodeGenerator::visitInt64ToFloatingPoint(LInt64ToFloatingPoint* lir) {
   FloatRegister output = ToFloatRegister(lir->output());
   MIRType outputType = lir->mir()->type();
 
-  masm.convertInt64ToDouble(input, output);
-  if (outputType == MIRType::Float32) {
-    masm.convertDoubleToFloat32(output, output);
+  if (outputType == MIRType::Double) {
+    if (lir->mir()->isUnsigned()) {
+      masm.convertUInt64ToDouble(input, output, Register::Invalid());
+    } else {
+      masm.convertInt64ToDouble(input, output);
+    }
+  } else {
+    if (lir->mir()->isUnsigned()) {
+      masm.convertUInt64ToFloat32(input, output, Register::Invalid());
+    } else {
+      masm.convertInt64ToFloat32(input, output);
+    }
   }
 }
 

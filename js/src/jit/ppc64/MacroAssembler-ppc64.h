@@ -823,14 +823,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     movePtr(ImmShiftedTag(type), scratch);
     if (type == JSVAL_TYPE_INT32 || type == JSVAL_TYPE_BOOLEAN ||
         type == JSVAL_TYPE_MAGIC) {
-      // Payload is 32-bit; insert into lower 32 bits of tagged value.
-      // Clear lower 32 bits of tag, then OR in the (zero-extended) payload.
-      as_rldicr(dest, scratch, 0, 31);  // scratch with bits 32-63 cleared
-      // Actually: tag is already in upper bits, lower bits are 0.
-      // Just OR the payload in.
-      as_extsw(dest, src);  // sign-extend payload to 64-bit
-      // Mask to 32 bits.
-      as_rldicl(dest, dest, 0, 32);  // clear upper 32 bits
+      as_rldicl(dest, src, 0, 32);  // zero-extend payload to 32 bits
       as_or_(dest, dest, scratch);
     } else {
       // Pointer payload: OR tag with pointer.
@@ -840,6 +833,56 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   }
   void boxValue(Register type, Register src, Register dest) {
     MOZ_ASSERT(src != dest);
+
+#ifdef DEBUG
+    Label done, isNullOrUndefined, isBoolean, isInt32OrMagic;
+
+    // Use ma_cmp + ma_b instead of asMasm().branch32() because
+    // MacroAssembler is not yet fully defined at this point.
+    Condition cond;
+    cond = ma_cmp(type, Imm32(JSVAL_TYPE_NULL), Equal, true);
+    ma_b(cond, &isNullOrUndefined);
+    cond = ma_cmp(type, Imm32(JSVAL_TYPE_UNDEFINED), Equal, true);
+    ma_b(cond, &isNullOrUndefined);
+    cond = ma_cmp(type, Imm32(JSVAL_TYPE_BOOLEAN), Equal, true);
+    ma_b(cond, &isBoolean);
+    cond = ma_cmp(type, Imm32(JSVAL_TYPE_INT32), Equal, true);
+    ma_b(cond, &isInt32OrMagic);
+    cond = ma_cmp(type, Imm32(JSVAL_TYPE_MAGIC), Equal, true);
+    ma_b(cond, &isInt32OrMagic);
+    // GCThing types aren't supported, because as_rldicl truncates
+    // payloads above UINT32_MAX.
+    breakpoint();
+    {
+      bind(&isNullOrUndefined);
+
+      // Ensure no payload for null and undefined.
+      cond = ma_cmp(src, ImmWord(0), Equal);
+      ma_b(cond, &done);
+      breakpoint();
+    }
+    {
+      bind(&isBoolean);
+
+      // Ensure boolean values are either 0 or 1.
+      cond = ma_cmp(src, Imm32(1), BelowOrEqual, true);
+      ma_b(cond, &done);
+      breakpoint();
+    }
+    {
+      bind(&isInt32OrMagic);
+
+      // Ensure |src| is sign-extended.
+      UseScratchRegisterScope debugTemps(*this);
+      Register debugScratch = debugTemps.Acquire();
+      as_extsw(debugScratch, src);
+      cond = ma_cmp(src, debugScratch, Equal);
+      ma_b(cond, &done);
+      breakpoint();
+    }
+    bind(&done);
+#endif
+
     UseScratchRegisterScope temps(*this);
     Register scratch = temps.Acquire();
     MOZ_ASSERT(scratch != dest && scratch != src && scratch != type);
@@ -847,7 +890,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     move32(Imm32(JSVAL_TAG_MAX_DOUBLE), scratch);
     as_or_(scratch, scratch, type);
     x_sldi(scratch, scratch, JSVAL_TAG_SHIFT);
-    // Insert 32-bit payload (for int32/bool/magic types).
+    // Insert 32-bit payload (for int32/bool/magic/null/undefined types).
     as_rldicl(dest, src, 0, 32);  // zero-extend to 32 bits
     as_or_(dest, dest, scratch);
   }

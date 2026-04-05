@@ -68,20 +68,10 @@ class CodeGeneratorPPC64 : public CodeGeneratorShared {
     masm.branch32(cond, lhs, rhs, label);
   }
   void branchToBlock(Assembler::DoubleCondition cond, FloatRegister lhs,
-                     FloatRegister rhs, MBasicBlock* mir) {
-    Label* label = skipTrivialBlocks(mir)->lir()->label();
-    masm.branchDouble(cond, lhs, rhs, label);
-  }
+                     FloatRegister rhs, MBasicBlock* mir);
   void branchToBlock(Assembler::FloatFormat fmt,
                      Assembler::DoubleCondition cond, FloatRegister lhs,
-                     FloatRegister rhs, MBasicBlock* mir) {
-    Label* label = skipTrivialBlocks(mir)->lir()->label();
-    if (fmt == Assembler::DoubleFloat) {
-      masm.branchDouble(cond, lhs, rhs, label);
-    } else {
-      masm.branchFloat(cond, lhs, rhs, label);
-    }
-  }
+                     FloatRegister rhs, MBasicBlock* mir);
 
   void emitTableSwitchDispatch(MTableSwitch* mir, Register index,
                                Register base);

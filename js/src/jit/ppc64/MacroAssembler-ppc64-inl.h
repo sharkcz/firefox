@@ -925,11 +925,11 @@ void MacroAssembler::maxDouble(FloatRegister other, FloatRegister srcDest,
 // Shift functions
 
 void MacroAssembler::lshift32(Register src, Register dest) {
-  // PPC slw uses 6 bits of shift amount; JS requires mod 32.
   UseScratchRegisterScope temps(*this);
   Register masked = temps.Acquire();
   as_rlwinm(masked, src, 0, 27, 31);
   as_slw(dest, dest, masked);
+  as_extsw(dest, dest);
 }
 
 void MacroAssembler::lshift32(Imm32 imm, Register dest) {
@@ -938,6 +938,7 @@ void MacroAssembler::lshift32(Imm32 imm, Register dest) {
 
 void MacroAssembler::lshift32(Imm32 imm, Register src, Register dest) {
   x_slwi(dest, src, imm.value & 0x1f);
+  as_extsw(dest, dest);
 }
 
 void MacroAssembler::flexibleLshift32(Register src, Register dest) {
@@ -971,11 +972,11 @@ void MacroAssembler::flexibleLshiftPtr(Register shift, Register srcDest) {
 }
 
 void MacroAssembler::rshift32(Register src, Register dest) {
-  // PPC srw uses 6 bits of shift amount; JS requires mod 32.
   UseScratchRegisterScope temps(*this);
   Register masked = temps.Acquire();
   as_rlwinm(masked, src, 0, 27, 31);
   as_srw(dest, dest, masked);
+  as_extsw(dest, dest);
 }
 
 void MacroAssembler::rshift32(Imm32 imm, Register dest) {
@@ -984,6 +985,7 @@ void MacroAssembler::rshift32(Imm32 imm, Register dest) {
 
 void MacroAssembler::rshift32(Imm32 imm, Register src, Register dest) {
   x_srwi(dest, src, imm.value & 0x1f);
+  as_extsw(dest, dest);
 }
 
 void MacroAssembler::flexibleRshift32(Register src, Register dest) {
@@ -991,7 +993,6 @@ void MacroAssembler::flexibleRshift32(Register src, Register dest) {
 }
 
 void MacroAssembler::rshift32Arithmetic(Register src, Register dest) {
-  // PPC sraw uses 6 bits of shift amount; JS requires mod 32.
   UseScratchRegisterScope temps(*this);
   Register masked = temps.Acquire();
   as_rlwinm(masked, src, 0, 27, 31);
@@ -1791,13 +1792,14 @@ void MacroAssembler::branchTest32(Condition cond, Register lhs, Register rhs,
                                   Label* label) {
   MOZ_ASSERT(cond == Zero || cond == NonZero || cond == Signed ||
              cond == NotSigned);
-  if (lhs == rhs) {
+  if (lhs != rhs) {
     as_and_(ScratchRegister, lhs, rhs);
+    as_extsw(ScratchRegister, ScratchRegister);
+    as_cmpdi(ScratchRegister, 0);
   } else {
-    as_and_(ScratchRegister, lhs, rhs);
+    as_extsw(ScratchRegister, lhs);
+    as_cmpdi(ScratchRegister, 0);
   }
-  as_extsw(ScratchRegister, ScratchRegister);
-  as_cmpdi(ScratchRegister, 0);
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   ma_b(base, label);
 }
