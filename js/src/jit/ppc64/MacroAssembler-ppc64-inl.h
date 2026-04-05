@@ -60,17 +60,21 @@ void MacroAssembler::move32To64SignExtend(Register src, Register64 dest) {
 }
 
 void MacroAssembler::moveFloat32ToGPR(FloatRegister src, Register dest) {
-  // mfvsrd gets 64 bits. Single float is in upper 32 bits of the FPR.
-  // Shift right 32 to get the float bits into the low 32.
-  as_mfvsrd(dest, src);
+  // FPR holds double-format value (PPC convention). Convert to
+  // single-precision bits in bits 0:31 of the VSR, then extract.
+  as_xscvdpspn(ScratchDoubleReg, src);
+  as_mfvsrd(dest, ScratchDoubleReg);
   x_srdi(dest, dest, 32);
 }
 
 void MacroAssembler::moveGPRToFloat32(Register src, FloatRegister dest) {
-  // mtvsrwz puts word in bits 32:63 of VSR, but we want upper 32 for single.
-  // Use mtvsrws which splats the word to both halves, making FPR single
-  // correct.
+  // mtvsrws splats the 32-bit word to both halves of the VSR, placing
+  // raw single-precision bits in bits 0:31. Then xscvspdpn converts
+  // single-precision (bits 0:31) to double-precision format in the FPR,
+  // matching PPC's convention that FPRs always hold double-format values
+  // (same as lfs would produce).
   as_mtvsrws(dest, src);
+  as_xscvspdpn(dest, dest);
 }
 
 void MacroAssembler::moveFloat16ToGPR(FloatRegister src, Register dest) {
