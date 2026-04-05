@@ -1601,6 +1601,19 @@ void MacroAssembler::branchAdd32(Condition cond, T src, Register dest,
       as_cmpdi(dest, 0);
       ma_b(cond == Signed ? LessThan : GreaterThanOrEqual, overflow);
       break;
+    case CarryClear:
+    case CarrySet: {
+      // Unsigned 32-bit carry detection: save dest, do 32-bit add,
+      // then unsigned-compare result with original. If result < original
+      // (unsigned), a carry occurred.
+      UseScratchRegisterScope temps(asMasm());
+      Register scratch = temps.Acquire();
+      move32(dest, scratch);
+      add32(src, dest);
+      as_cmplw(dest, scratch);
+      ma_b(cond == CarrySet ? LessThan : GreaterThanOrEqual, overflow);
+      break;
+    }
     default:
       MOZ_CRASH("NYI");
   }
@@ -1663,12 +1676,8 @@ void MacroAssembler::branchRshift32(Condition cond, T src, Register dest,
 
 void MacroAssembler::branchNeg32(Condition cond, Register reg, Label* label) {
   MOZ_ASSERT(cond == Overflow);
-  // Use raw 64-bit neg then check if it fits in 32 bits.
-  negPtr(reg);
-  as_extsw(SecondScratchReg, reg);
-  as_cmpd(reg, SecondScratchReg);
-  as_extsw(reg, reg);
-  ma_b(NotEqual, label);
+  neg32(reg);
+  branch32(Equal, reg, Imm32(INT32_MIN), label);
 }
 
 template <typename T>
@@ -1703,6 +1712,19 @@ void MacroAssembler::branchAddPtr(Condition cond, T src, Register dest,
       as_cmpdi(dest, 0);
       ma_b(cond == Signed ? LessThan : GreaterThanOrEqual, label);
       break;
+    case CarryClear:
+    case CarrySet: {
+      // Unsigned 64-bit carry detection: save dest, do 64-bit add,
+      // then unsigned-compare result with original. If result < original
+      // (unsigned), a carry occurred.
+      UseScratchRegisterScope temps(asMasm());
+      Register scratch = temps.Acquire();
+      movePtr(dest, scratch);
+      addPtr(src, dest);
+      as_cmpld(dest, scratch);
+      ma_b(cond == CarrySet ? LessThan : GreaterThanOrEqual, label);
+      break;
+    }
     default:
       MOZ_CRASH("NYI");
   }
