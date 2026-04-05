@@ -492,6 +492,17 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     Condition base =
         static_cast<Condition>(cond & ~(ConditionUnsigned | ConditionZero));
     bool isUnsigned = (cond & ConditionUnsigned) != 0;
+    // ConditionZero-flagged conditions (Signed, NotSigned, Zero, NonZero)
+    // test a single register against zero, not two registers against each
+    // other. Compare against immediate 0.
+    if ((cond & ConditionZero) != 0) {
+      if (is32bit) {
+        as_cmpwi(lhs, 0);
+      } else {
+        as_cmpdi(lhs, 0);
+      }
+      return base;
+    }
     if (is32bit) {
       if (isUnsigned) {
         as_cmplw(lhs, rhs);
