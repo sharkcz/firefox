@@ -1080,6 +1080,13 @@ void SMRegExpMacroAssembler::createStackFrame() {
   masm_.initPseudoStackPtr();
 #endif
 
+#ifdef JS_CODEGEN_PPC64
+  // PPC64's link register is an SPR, not a GPR, so it cannot be included in
+  // SavedNonVolatileRegisters. Save it explicitly before the frame pointer
+  // so that abiret()'s blr can return to the caller after we restore it.
+  masm_.pushReturnAddress();
+#endif
+
   masm_.Push(js::jit::FramePointer);
   masm_.moveStackPtrTo(js::jit::FramePointer);
 
@@ -1308,6 +1315,9 @@ void SMRegExpMacroAssembler::exitHandler() {
   // Perform a plain Ret(), as abiret() will move SP <- PSP and that is wrong.
   masm_.Ret(vixl::lr);
 #else
+#  ifdef JS_CODEGEN_PPC64
+  masm_.popReturnAddress();
+#  endif
   masm_.abiret();
 #endif
 
