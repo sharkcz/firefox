@@ -355,7 +355,7 @@ void CodeGenerator::visitAddIntPtr(LAddIntPtr* ins) {
     if (lhs != dest) {
       masm.movePtr(lhs, dest);
     }
-    masm.addPtr(ImmWord(ToInt64(rhs)), dest);
+    masm.addPtr(ImmWord(ToIntPtr(rhs)), dest);
   } else {
     masm.as_add(dest, lhs, ToRegister(rhs));
   }
@@ -419,7 +419,7 @@ void CodeGenerator::visitSubIntPtr(LSubIntPtr* ins) {
     if (lhs != dest) {
       masm.movePtr(lhs, dest);
     }
-    masm.subPtr(Imm32(ToInt64(rhs)), dest);
+    masm.subPtr(Imm32(ToIntPtr(rhs)), dest);
   } else {
     // as_subf(d, a, b) = b - a
     masm.as_subf(dest, ToRegister(rhs), lhs);
@@ -563,7 +563,7 @@ void CodeGenerator::visitMulIntPtr(LMulIntPtr* ins) {
     if (lhs != dest) {
       masm.movePtr(lhs, dest);
     }
-    masm.mulPtr(ImmWord(ToInt64(rhs)), dest);
+    masm.mulPtr(ImmWord(ToIntPtr(rhs)), dest);
   } else {
     masm.as_mulld(dest, lhs, ToRegister(rhs));
   }
