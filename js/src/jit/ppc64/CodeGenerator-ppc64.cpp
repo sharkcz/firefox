@@ -1131,9 +1131,9 @@ void CodeGenerator::visitShiftIntPtr(LShiftIntPtr* ins) {
 }
 
 void CodeGenerator::visitShiftI64(LShiftI64* lir) {
-  Register lhs = ToRegister(lir->getOperand(0));
-  Register dest = ToRegister(lir->getDef(0));
-  const LAllocation* rhs = lir->getOperand(1);
+  Register lhs = ToRegister64(lir->lhs()).reg;
+  Register dest = ToOutRegister64(lir).reg;
+  const LAllocation* rhs = lir->rhs();
 
   if (rhs->isConstant()) {
     int32_t shift = int32_t(rhs->toConstant()->toInt64()) & 0x3f;
