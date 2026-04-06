@@ -1115,35 +1115,44 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
 
   FaultingCodeOffset load32(const Address& address, Register dest) {
     if (is_intN(address.offset, 16)) {
-      return FaultingCodeOffset(
+      FaultingCodeOffset fco(
           as_lwz(dest, address.base, address.offset).getOffset());
+      as_extsw(dest, dest);
+      return fco;
     }
     UseScratchRegisterScope temps(*this);
     Register scratch = temps.Acquire();
     MOZ_ASSERT(scratch != dest);
     movePtr(ImmWord(address.offset), scratch);
-    return FaultingCodeOffset(as_lwzx(dest, address.base, scratch).getOffset());
+    FaultingCodeOffset fco(as_lwzx(dest, address.base, scratch).getOffset());
+    as_extsw(dest, dest);
+    return fco;
   }
   FaultingCodeOffset load32(const BaseIndex& address, Register dest) {
     UseScratchRegisterScope temps(*this);
     Register scratch = temps.Acquire();
     computeScaledAddress(address, scratch);
     if (is_intN(address.offset, 16)) {
-      return FaultingCodeOffset(
-          as_lwz(dest, scratch, address.offset).getOffset());
+      FaultingCodeOffset fco(as_lwz(dest, scratch, address.offset).getOffset());
+      as_extsw(dest, dest);
+      return fco;
     }
     MOZ_ASSERT(scratch != dest);
     movePtr(ImmWord(address.offset), dest);
     as_add(scratch, scratch, dest);
-    return FaultingCodeOffset(as_lwz(dest, scratch, 0).getOffset());
+    FaultingCodeOffset fco(as_lwz(dest, scratch, 0).getOffset());
+    as_extsw(dest, dest);
+    return fco;
   }
   void load32(AbsoluteAddress address, Register dest) {
     movePtr(ImmWord((uintptr_t)address.addr), dest);
     as_lwz(dest, dest, 0);
+    as_extsw(dest, dest);
   }
   void load32(wasm::SymbolicAddress address, Register dest) {
     movePtr(address, dest);
     as_lwz(dest, dest, 0);
+    as_extsw(dest, dest);
   }
   template <typename S>
   void load32Unaligned(const S& src, Register dest) {
