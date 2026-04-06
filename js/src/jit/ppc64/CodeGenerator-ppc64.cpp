@@ -741,6 +741,7 @@ void CodeGenerator::visitModI(LModI* ins) {
   masm.as_divw(temp, lhs, rhs);
   masm.as_mullw(temp, temp, rhs);
   masm.as_subf(dest, temp, lhs);  // dest = lhs - temp
+  masm.as_extsw(dest, dest);
 
   // If X%Y == 0 and X < 0, the result is -0, and we need to bail out.
   if (mir->canBeNegativeDividend() && !mir->isTruncated()) {

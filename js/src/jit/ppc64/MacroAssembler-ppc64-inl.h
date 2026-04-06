@@ -1072,10 +1072,12 @@ void MacroAssembler::flexibleRshiftPtrArithmetic(Register shift,
 void MacroAssembler::rotateLeft(Register count, Register input, Register dest) {
   // PPC rotlw is rlwnm with full mask: rlwnm dest, input, count, 0, 31
   as_rlwnm(dest, input, count, 0, 31);
+  as_extsw(dest, dest);
 }
 
 void MacroAssembler::rotateLeft(Imm32 count, Register input, Register dest) {
   as_rlwinm(dest, input, count.value & 31, 0, 31);
+  as_extsw(dest, dest);
 }
 
 void MacroAssembler::rotateLeft64(Register count, Register64 src,
@@ -1099,6 +1101,7 @@ void MacroAssembler::rotateRight(Register count, Register input,
   Register scratch = temps.Acquire();
   as_subfic(scratch, count, 32);
   as_rlwnm(dest, input, scratch, 0, 31);
+  as_extsw(dest, dest);
 }
 
 void MacroAssembler::rotateRight(Imm32 count, Register input, Register dest) {

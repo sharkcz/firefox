@@ -1704,6 +1704,8 @@ void MacroAssembler::wasmTruncateDoubleToUInt32(FloatRegister input,
   as_mfvsrd(output, fpscratch);
   // Check upper 32 bits are zero (valid uint32 range).
   x_srdi(scratch, output, 32);
+  // Sign-extend the 32-bit result (uint32 values with bit 31 set need this).
+  as_extsw(output, output);
   as_cmpdi(scratch, 0);
   if (!isSaturating) {
     ma_b(NotEqual, oolEntry);
@@ -1745,6 +1747,8 @@ void MacroAssembler::wasmTruncateFloat32ToUInt32(FloatRegister input,
   as_fctidz(fpscratch, input);
   as_mfvsrd(output, fpscratch);
   x_srdi(scratch, output, 32);
+  // Sign-extend the 32-bit result (uint32 values with bit 31 set need this).
+  as_extsw(output, output);
   as_cmpdi(scratch, 0);
   if (!isSaturating) {
     ma_b(NotEqual, oolEntry);
@@ -1885,6 +1889,8 @@ static void CompareExchange(MacroAssembler& masm,
 
     masm.memoryBarrierAfter(sync);
     masm.bind(&end);
+    // lwarx zero-extends; sign-extend for 32-bit canonical form.
+    masm.as_extsw(output, output);
 
     return;
   }
@@ -2034,6 +2040,8 @@ static void AtomicExchange(MacroAssembler& masm,
     masm.ma_b(Assembler::NotEqual, &again);
 
     masm.memoryBarrierAfter(sync);
+    // lwarx zero-extends; sign-extend for 32-bit canonical form.
+    masm.as_extsw(output, output);
 
     return;
   }
@@ -2194,6 +2202,8 @@ static void AtomicFetchOp(MacroAssembler& masm,
     masm.ma_b(Assembler::NotEqual, &again);
 
     masm.memoryBarrierAfter(sync);
+    // lwarx zero-extends; sign-extend for 32-bit canonical form.
+    masm.as_extsw(output, output);
 
     return;
   }
