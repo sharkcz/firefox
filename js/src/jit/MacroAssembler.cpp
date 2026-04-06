@@ -8516,7 +8516,7 @@ void MacroAssembler::debugAssertCanonicalInt32(Register r) {
     breakpoint();
     bind(&ok);
 #    elif defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
-        defined(JS_CODEGEN_RISCV64)
+        defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_PPC64)
     Label ok;
     UseScratchRegisterScope temps(*this);
     Register scratch = temps.Acquire();
@@ -10555,6 +10555,15 @@ void MacroAssembler::orderedHashTableLookup(Register setOrMapObj,
   Label notFound;
   unboxInt32(Address(setOrMapObj, TableObject::offsetOfLiveCount()), temp1);
   branchTest32(Assembler::Zero, temp1, temp1, &notFound);
+
+#if defined(JS_CODEGEN_PPC64)
+  // If this was preceded by a MoveGroup instruction, the hash may have been
+  // loaded algebraically since it's an Int32 (and thus sign-extended); the
+  // operation doesn't know to keep the upper bits clear, failing the assert.
+  if (isBigInt == IsBigInt::No) {
+    as_rldicl(hash, hash, 0, 32);
+  }
+#endif
 
 #ifdef DEBUG
   PushRegsInMask(LiveRegisterSet(RegisterSet::Volatile()));
