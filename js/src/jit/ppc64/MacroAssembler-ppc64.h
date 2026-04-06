@@ -565,7 +565,31 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   }
 
   Condition ma_cmp(Register lhs, ImmTag rhs, Condition cond) {
-    return ma_cmp(lhs, Imm32(rhs.value), cond);
+    // Tag values on PUNBOX64 are 17-bit (0x1FFF0+), too large for 16-bit
+    // signed or unsigned immediates.  Prefer ScratchRegister (r0) for the
+    // immediate to avoid acquiring from the scratch pool, but fall back to
+    // the pool when lhs is r0 to avoid clobbering it.
+    Condition base =
+        static_cast<Condition>(cond & ~(ConditionUnsigned | ConditionZero));
+    bool isUnsigned = (cond & ConditionUnsigned) != 0;
+    if (lhs == ScratchRegister) {
+      UseScratchRegisterScope temps(*this);
+      Register scratch = temps.Acquire();
+      move32(Imm32(rhs.value), scratch);
+      if (isUnsigned) {
+        as_cmpld(lhs, scratch);
+      } else {
+        as_cmpd(lhs, scratch);
+      }
+    } else {
+      move32(Imm32(rhs.value), ScratchRegister);
+      if (isUnsigned) {
+        as_cmpld(lhs, ScratchRegister);
+      } else {
+        as_cmpd(lhs, ScratchRegister);
+      }
+    }
+    return base;
   }
 
   void ma_mod_mask(Register src, Register dest, Register hold, Register remain,
