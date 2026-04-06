@@ -1792,13 +1792,15 @@ void MacroAssembler::branchTest32(Condition cond, Register lhs, Register rhs,
                                   Label* label) {
   MOZ_ASSERT(cond == Zero || cond == NonZero || cond == Signed ||
              cond == NotSigned);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
   if (lhs != rhs) {
-    as_and_(ScratchRegister, lhs, rhs);
-    as_extsw(ScratchRegister, ScratchRegister);
-    as_cmpdi(ScratchRegister, 0);
+    as_and_(scratch, lhs, rhs);
+    as_extsw(scratch, scratch);
+    as_cmpdi(scratch, 0);
   } else {
-    as_extsw(ScratchRegister, lhs);
-    as_cmpdi(ScratchRegister, 0);
+    as_extsw(scratch, lhs);
+    as_cmpdi(scratch, 0);
   }
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   ma_b(base, label);
@@ -1808,41 +1810,73 @@ void MacroAssembler::branchTest32(Condition cond, Register lhs, Imm32 rhs,
                                   Label* label) {
   MOZ_ASSERT(cond == Zero || cond == NonZero || cond == Signed ||
              cond == NotSigned);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
   if (is_uintN(rhs.value, 16)) {
-    as_andi_rc(ScratchRegister, lhs, rhs.value);
+    as_andi_rc(scratch, lhs, rhs.value);
   } else {
-    move32(rhs, ScratchRegister);
-    as_and_(ScratchRegister, lhs, ScratchRegister);
+    move32(rhs, scratch);
+    as_and_(scratch, lhs, scratch);
   }
-  as_extsw(ScratchRegister, ScratchRegister);
-  as_cmpdi(ScratchRegister, 0);
+  as_extsw(scratch, scratch);
+  as_cmpdi(scratch, 0);
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   ma_b(base, label);
 }
 
 void MacroAssembler::branchTest32(Condition cond, const Address& lhs, Imm32 rhs,
                                   Label* label) {
+  MOZ_ASSERT(cond == Zero || cond == NonZero || cond == Signed ||
+             cond == NotSigned);
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   load32(lhs, scratch);
-  branchTest32(cond, scratch, rhs, label);
+  if (is_uintN(rhs.value, 16)) {
+    as_andi_rc(scratch, scratch, rhs.value);
+  } else {
+    Register scratch2 = temps.Acquire();
+    move32(rhs, scratch2);
+    as_and_(scratch, scratch, scratch2);
+  }
+  as_extsw(scratch, scratch);
+  as_cmpdi(scratch, 0);
+  Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
+  ma_b(base, label);
 }
 
 void MacroAssembler::branchTest32(Condition cond, const AbsoluteAddress& lhs,
                                   Imm32 rhs, Label* label) {
+  MOZ_ASSERT(cond == Zero || cond == NonZero || cond == Signed ||
+             cond == NotSigned);
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   movePtr(ImmWord((uintptr_t)lhs.addr), scratch);
   load32(Address(scratch, 0), scratch);
-  branchTest32(cond, scratch, rhs, label);
+  if (is_uintN(rhs.value, 16)) {
+    as_andi_rc(scratch, scratch, rhs.value);
+  } else {
+    Register scratch2 = temps.Acquire();
+    move32(rhs, scratch2);
+    as_and_(scratch, scratch, scratch2);
+  }
+  as_extsw(scratch, scratch);
+  as_cmpdi(scratch, 0);
+  Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
+  ma_b(base, label);
 }
 
 void MacroAssembler::branchTestPtr(Condition cond, Register lhs, Register rhs,
                                    Label* label) {
   MOZ_ASSERT(cond == Zero || cond == NonZero || cond == Signed ||
              cond == NotSigned);
-  as_and_(ScratchRegister, lhs, rhs);
-  as_cmpdi(ScratchRegister, 0);
+  if (lhs == rhs) {
+    as_cmpdi(lhs, 0);
+  } else {
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    as_and_(scratch, lhs, rhs);
+    as_cmpdi(scratch, 0);
+  }
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   ma_b(base, label);
 }
@@ -1851,13 +1885,15 @@ void MacroAssembler::branchTestPtr(Condition cond, Register lhs, Imm32 rhs,
                                    Label* label) {
   MOZ_ASSERT(cond == Zero || cond == NonZero || cond == Signed ||
              cond == NotSigned);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
   if (is_uintN(rhs.value, 16)) {
-    as_andi_rc(ScratchRegister, lhs, rhs.value);
+    as_andi_rc(scratch, lhs, rhs.value);
   } else {
-    move32(rhs, ScratchRegister);
-    as_and_(ScratchRegister, lhs, ScratchRegister);
+    move32(rhs, scratch);
+    as_and_(scratch, lhs, scratch);
   }
-  as_cmpdi(ScratchRegister, 0);
+  as_cmpdi(scratch, 0);
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   ma_b(base, label);
 }
@@ -1866,9 +1902,11 @@ void MacroAssembler::branchTestPtr(Condition cond, Register lhs, ImmWord rhs,
                                    Label* label) {
   MOZ_ASSERT(cond == Zero || cond == NonZero || cond == Signed ||
              cond == NotSigned);
-  movePtr(rhs, ScratchRegister);
-  as_and_(ScratchRegister, lhs, ScratchRegister);
-  as_cmpdi(ScratchRegister, 0);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  movePtr(rhs, scratch);
+  as_and_(scratch, lhs, scratch);
+  as_cmpdi(scratch, 0);
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   ma_b(base, label);
 }
@@ -1878,7 +1916,16 @@ void MacroAssembler::branchTestPtr(Condition cond, const Address& lhs,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   loadPtr(lhs, scratch);
-  branchTestPtr(cond, scratch, rhs, label);
+  if (is_uintN(rhs.value, 16)) {
+    as_andi_rc(scratch, scratch, rhs.value);
+  } else {
+    Register scratch2 = temps.Acquire();
+    move32(rhs, scratch2);
+    as_and_(scratch, scratch, scratch2);
+  }
+  as_cmpdi(scratch, 0);
+  Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
+  ma_b(base, label);
 }
 
 void MacroAssembler::branchTest64(Condition cond, Register64 lhs,
@@ -1886,8 +1933,10 @@ void MacroAssembler::branchTest64(Condition cond, Register64 lhs,
                                   Label* fail) {
   MOZ_ASSERT(cond == Zero || cond == NonZero || cond == Signed ||
              cond == NotSigned);
-  as_and_(ScratchRegister, lhs.reg, rhs.reg);
-  as_cmpdi(ScratchRegister, 0);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  as_and_(scratch, lhs.reg, rhs.reg);
+  as_cmpdi(scratch, 0);
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   if (fail) {
     ma_b(base, success);
@@ -1901,9 +1950,11 @@ void MacroAssembler::branchTest64(Condition cond, Register64 lhs, Imm64 rhs,
                                   Label* success, Label* fail) {
   MOZ_ASSERT(cond == Zero || cond == NonZero || cond == Signed ||
              cond == NotSigned);
-  movePtr(ImmWord(uint64_t(rhs.value)), ScratchRegister);
-  as_and_(ScratchRegister, lhs.reg, ScratchRegister);
-  as_cmpdi(ScratchRegister, 0);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  movePtr(ImmWord(uint64_t(rhs.value)), scratch);
+  as_and_(scratch, lhs.reg, scratch);
+  as_cmpdi(scratch, 0);
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   if (fail) {
     ma_b(base, success);
@@ -1926,20 +1977,26 @@ void MacroAssembler::branchTestUndefined(Condition cond, Register tag,
 void MacroAssembler::branchTestUndefined(Condition cond,
                                          const ValueOperand& value,
                                          Label* label) {
-  splitTag(value, ScratchRegister);
-  branchTestUndefined(cond, ScratchRegister, label);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  splitTag(value, scratch);
+  branchTestUndefined(cond, scratch, label);
 }
 
 void MacroAssembler::branchTestUndefined(Condition cond, const Address& address,
                                          Label* label) {
-  Register tag = extractTag(address, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(address, scratch);
   branchTestUndefined(cond, tag, label);
 }
 
 void MacroAssembler::branchTestUndefined(Condition cond,
                                          const BaseIndex& address,
                                          Label* label) {
-  Register tag = extractTag(address, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(address, scratch);
   branchTestUndefined(cond, tag, label);
 }
 
@@ -1952,19 +2009,25 @@ void MacroAssembler::branchTestInt32(Condition cond, Register tag,
 
 void MacroAssembler::branchTestInt32(Condition cond, const ValueOperand& value,
                                      Label* label) {
-  splitTag(value, ScratchRegister);
-  branchTestInt32(cond, ScratchRegister, label);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  splitTag(value, scratch);
+  branchTestInt32(cond, scratch, label);
 }
 
 void MacroAssembler::branchTestInt32(Condition cond, const Address& address,
                                      Label* label) {
-  Register tag = extractTag(address, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(address, scratch);
   branchTestInt32(cond, tag, label);
 }
 
 void MacroAssembler::branchTestInt32(Condition cond, const BaseIndex& address,
                                      Label* label) {
-  Register tag = extractTag(address, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(address, scratch);
   branchTestInt32(cond, tag, label);
 }
 
@@ -1987,19 +2050,25 @@ void MacroAssembler::branchTestDouble(Condition cond, Register tag,
 
 void MacroAssembler::branchTestDouble(Condition cond, const ValueOperand& value,
                                       Label* label) {
-  splitTag(value, ScratchRegister);
-  branchTestDouble(cond, ScratchRegister, label);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  splitTag(value, scratch);
+  branchTestDouble(cond, scratch, label);
 }
 
 void MacroAssembler::branchTestDouble(Condition cond, const Address& address,
                                       Label* label) {
-  Register tag = extractTag(address, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(address, scratch);
   branchTestDouble(cond, tag, label);
 }
 
 void MacroAssembler::branchTestDouble(Condition cond, const BaseIndex& address,
                                       Label* label) {
-  Register tag = extractTag(address, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(address, scratch);
   branchTestDouble(cond, tag, label);
 }
 
@@ -2024,8 +2093,10 @@ void MacroAssembler::branchTestNumber(Condition cond, Register tag,
 
 void MacroAssembler::branchTestNumber(Condition cond, const ValueOperand& value,
                                       Label* label) {
-  splitTag(value, ScratchRegister);
-  branchTestNumber(cond, ScratchRegister, label);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  splitTag(value, scratch);
+  branchTestNumber(cond, scratch, label);
 }
 
 void MacroAssembler::branchTestBoolean(Condition cond, Register tag,
@@ -2038,19 +2109,25 @@ void MacroAssembler::branchTestBoolean(Condition cond, Register tag,
 void MacroAssembler::branchTestBoolean(Condition cond,
                                        const ValueOperand& value,
                                        Label* label) {
-  splitTag(value, ScratchRegister);
-  branchTestBoolean(cond, ScratchRegister, label);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  splitTag(value, scratch);
+  branchTestBoolean(cond, scratch, label);
 }
 
 void MacroAssembler::branchTestBoolean(Condition cond, const Address& address,
                                        Label* label) {
-  Register tag = extractTag(address, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(address, scratch);
   branchTestBoolean(cond, tag, label);
 }
 
 void MacroAssembler::branchTestBoolean(Condition cond, const BaseIndex& address,
                                        Label* label) {
-  Register tag = extractTag(address, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(address, scratch);
   branchTestBoolean(cond, tag, label);
 }
 
@@ -2072,19 +2149,25 @@ void MacroAssembler::branchTestString(Condition cond, Register tag,
 
 void MacroAssembler::branchTestString(Condition cond, const ValueOperand& value,
                                       Label* label) {
-  splitTag(value, ScratchRegister);
-  branchTestString(cond, ScratchRegister, label);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  splitTag(value, scratch);
+  branchTestString(cond, scratch, label);
 }
 
 void MacroAssembler::branchTestString(Condition cond, const Address& address,
                                       Label* label) {
-  Register tag = extractTag(address, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(address, scratch);
   branchTestString(cond, tag, label);
 }
 
 void MacroAssembler::branchTestString(Condition cond, const BaseIndex& address,
                                       Label* label) {
-  Register tag = extractTag(address, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(address, scratch);
   branchTestString(cond, tag, label);
 }
 
@@ -2107,19 +2190,25 @@ void MacroAssembler::branchTestSymbol(Condition cond, Register tag,
 
 void MacroAssembler::branchTestSymbol(Condition cond, const ValueOperand& value,
                                       Label* label) {
-  splitTag(value, ScratchRegister);
-  branchTestSymbol(cond, ScratchRegister, label);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  splitTag(value, scratch);
+  branchTestSymbol(cond, scratch, label);
 }
 
 void MacroAssembler::branchTestSymbol(Condition cond, const BaseIndex& address,
                                       Label* label) {
-  Register tag = extractTag(address, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(address, scratch);
   branchTestSymbol(cond, tag, label);
 }
 
 void MacroAssembler::branchTestSymbol(Condition cond, const Address& address,
                                       Label* label) {
-  Register tag = extractTag(address, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(address, scratch);
   branchTestSymbol(cond, tag, label);
 }
 
@@ -2132,19 +2221,25 @@ void MacroAssembler::branchTestBigInt(Condition cond, Register tag,
 
 void MacroAssembler::branchTestBigInt(Condition cond, const ValueOperand& value,
                                       Label* label) {
-  splitTag(value, ScratchRegister);
-  branchTestBigInt(cond, ScratchRegister, label);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  splitTag(value, scratch);
+  branchTestBigInt(cond, scratch, label);
 }
 
 void MacroAssembler::branchTestBigInt(Condition cond, const Address& address,
                                       Label* label) {
-  Register tag = extractTag(address, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(address, scratch);
   branchTestBigInt(cond, tag, label);
 }
 
 void MacroAssembler::branchTestBigInt(Condition cond, const BaseIndex& address,
                                       Label* label) {
-  Register tag = extractTag(address, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(address, scratch);
   branchTestBigInt(cond, tag, label);
 }
 
@@ -2167,19 +2262,25 @@ void MacroAssembler::branchTestNull(Condition cond, Register tag,
 
 void MacroAssembler::branchTestNull(Condition cond, const ValueOperand& value,
                                     Label* label) {
-  splitTag(value, ScratchRegister);
-  branchTestNull(cond, ScratchRegister, label);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  splitTag(value, scratch);
+  branchTestNull(cond, scratch, label);
 }
 
 void MacroAssembler::branchTestNull(Condition cond, const Address& address,
                                     Label* label) {
-  Register tag = extractTag(address, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(address, scratch);
   branchTestNull(cond, tag, label);
 }
 
 void MacroAssembler::branchTestNull(Condition cond, const BaseIndex& address,
                                     Label* label) {
-  Register tag = extractTag(address, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(address, scratch);
   branchTestNull(cond, tag, label);
 }
 
@@ -2192,27 +2293,35 @@ void MacroAssembler::branchTestObject(Condition cond, Register tag,
 
 void MacroAssembler::branchTestObject(Condition cond, const ValueOperand& value,
                                       Label* label) {
-  splitTag(value, ScratchRegister);
-  branchTestObject(cond, ScratchRegister, label);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  splitTag(value, scratch);
+  branchTestObject(cond, scratch, label);
 }
 
 void MacroAssembler::branchTestObject(Condition cond, const Address& address,
                                       Label* label) {
-  Register tag = extractTag(address, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(address, scratch);
   branchTestObject(cond, tag, label);
 }
 
 void MacroAssembler::branchTestObject(Condition cond, const BaseIndex& address,
                                       Label* label) {
-  Register tag = extractTag(address, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(address, scratch);
   branchTestObject(cond, tag, label);
 }
 
 void MacroAssembler::branchTestPrimitive(Condition cond,
                                          const ValueOperand& value,
                                          Label* label) {
-  splitTag(value, ScratchRegister);
-  branchTestPrimitive(cond, ScratchRegister, label);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  splitTag(value, scratch);
+  branchTestPrimitive(cond, scratch, label);
 }
 
 void MacroAssembler::branchTestGCThing(Condition cond, const Address& address,
@@ -2235,7 +2344,9 @@ template <typename T>
 void MacroAssembler::branchTestGCThingImpl(Condition cond, const T& address,
                                            Label* label) {
   MOZ_ASSERT(cond == Equal || cond == NotEqual);
-  Register tag = extractTag(address, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(address, scratch);
   Condition actual = (cond == Equal) ? AboveOrEqual : Below;
   Condition c =
       ma_cmp(tag, Imm32(JS::detail::ValueLowerInclGCThingTag), actual);
@@ -2260,20 +2371,26 @@ void MacroAssembler::branchTestMagic(Condition cond, Register tag,
 
 void MacroAssembler::branchTestMagic(Condition cond, const Address& address,
                                      Label* label) {
-  Register tag = extractTag(address, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(address, scratch);
   branchTestMagic(cond, tag, label);
 }
 
 void MacroAssembler::branchTestMagic(Condition cond, const BaseIndex& address,
                                      Label* label) {
-  Register tag = extractTag(address, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(address, scratch);
   branchTestMagic(cond, tag, label);
 }
 
 void MacroAssembler::branchTestMagic(Condition cond, const ValueOperand& value,
                                      Label* label) {
-  splitTag(value, ScratchRegister);
-  branchTestMagic(cond, ScratchRegister, label);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  splitTag(value, scratch);
+  branchTestMagic(cond, scratch, label);
 }
 
 void MacroAssembler::branchTestMagic(Condition cond, const Address& valaddr,
@@ -2304,7 +2421,9 @@ template <typename T>
 void MacroAssembler::testNumberSet(Condition cond, const T& src,
                                    Register dest) {
   MOZ_ASSERT(cond == Equal || cond == NotEqual);
-  Register tag = extractTag(src, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(src, scratch);
   Condition actual = (cond == Equal) ? BelowOrEqual : Above;
   Condition c = ma_cmp(tag, Imm32(JS::detail::ValueUpperInclNumberTag), actual);
   ma_cmp_set(dest, c);
@@ -2314,7 +2433,9 @@ template <typename T>
 void MacroAssembler::testBooleanSet(Condition cond, const T& src,
                                     Register dest) {
   MOZ_ASSERT(cond == Equal || cond == NotEqual);
-  Register tag = extractTag(src, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(src, scratch);
   Condition c = ma_cmp(tag, ImmTag(JSVAL_TAG_BOOLEAN), cond);
   ma_cmp_set(dest, c);
 }
@@ -2323,7 +2444,9 @@ template <typename T>
 void MacroAssembler::testStringSet(Condition cond, const T& src,
                                    Register dest) {
   MOZ_ASSERT(cond == Equal || cond == NotEqual);
-  Register tag = extractTag(src, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(src, scratch);
   Condition c = ma_cmp(tag, ImmTag(JSVAL_TAG_STRING), cond);
   ma_cmp_set(dest, c);
 }
@@ -2332,7 +2455,9 @@ template <typename T>
 void MacroAssembler::testSymbolSet(Condition cond, const T& src,
                                    Register dest) {
   MOZ_ASSERT(cond == Equal || cond == NotEqual);
-  Register tag = extractTag(src, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(src, scratch);
   Condition c = ma_cmp(tag, ImmTag(JSVAL_TAG_SYMBOL), cond);
   ma_cmp_set(dest, c);
 }
@@ -2341,7 +2466,9 @@ template <typename T>
 void MacroAssembler::testBigIntSet(Condition cond, const T& src,
                                    Register dest) {
   MOZ_ASSERT(cond == Equal || cond == NotEqual);
-  Register tag = extractTag(src, ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  Register tag = extractTag(src, scratch);
   Condition c = ma_cmp(tag, ImmTag(JSVAL_TAG_BIGINT), cond);
   ma_cmp_set(dest, c);
 }
@@ -2454,12 +2581,15 @@ void MacroAssembler::test32LoadPtr(Condition cond, const Address& addr,
   Register scratch = temps.Acquire();
   load32(addr, scratch);
   if (is_uintN(mask.value, 16)) {
-    as_andi_rc(ScratchRegister, scratch, mask.value);
+    as_andi_rc(scratch, scratch, mask.value);
   } else {
-    move32(mask, ScratchRegister);
-    as_and_(ScratchRegister, scratch, ScratchRegister);
+    // Use a nested scope so scratch2 is released before loadPtr below.
+    UseScratchRegisterScope temps2(asMasm());
+    Register scratch2 = temps2.Acquire();
+    move32(mask, scratch2);
+    as_and_(scratch, scratch, scratch2);
   }
-  as_cmpdi(ScratchRegister, 0);
+  as_cmpdi(scratch, 0);
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   loadPtr(src, scratch);
   ma_cmp_move(dest, scratch, base);
@@ -2468,13 +2598,15 @@ void MacroAssembler::test32LoadPtr(Condition cond, const Address& addr,
 void MacroAssembler::test32MovePtr(Condition cond, Register operand, Imm32 mask,
                                    Register src, Register dest) {
   MOZ_ASSERT(cond == Zero || cond == NonZero);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
   if (is_uintN(mask.value, 16)) {
-    as_andi_rc(ScratchRegister, operand, mask.value);
+    as_andi_rc(scratch, operand, mask.value);
   } else {
-    move32(mask, ScratchRegister);
-    as_and_(ScratchRegister, operand, ScratchRegister);
+    move32(mask, scratch);
+    as_and_(scratch, operand, scratch);
   }
-  as_cmpdi(ScratchRegister, 0);
+  as_cmpdi(scratch, 0);
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   ma_cmp_move(dest, src, base);
 }
@@ -2485,7 +2617,16 @@ void MacroAssembler::test32MovePtr(Condition cond, const Address& addr,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   load32(addr, scratch);
-  test32MovePtr(cond, scratch, mask, src, dest);
+  if (is_uintN(mask.value, 16)) {
+    as_andi_rc(scratch, scratch, mask.value);
+  } else {
+    Register scratch2 = temps.Acquire();
+    move32(mask, scratch2);
+    as_and_(scratch, scratch, scratch2);
+  }
+  as_cmpdi(scratch, 0);
+  Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
+  ma_cmp_move(dest, src, base);
 }
 
 // ===============================================================
@@ -2644,9 +2785,10 @@ void MacroAssembler::fallibleUnboxPtr(const ValueOperand& src, Register dest,
                                       JSValueType type, Label* fail) {
   MOZ_ASSERT(type == JSVAL_TYPE_OBJECT || type == JSVAL_TYPE_STRING ||
              type == JSVAL_TYPE_SYMBOL || type == JSVAL_TYPE_BIGINT);
-  splitTag(src, ScratchRegister);
-  Condition c =
-      ma_cmp(ScratchRegister, ImmTag(JSVAL_TYPE_TO_TAG(type)), NotEqual);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  splitTag(src, scratch);
+  Condition c = ma_cmp(scratch, ImmTag(JSVAL_TYPE_TO_TAG(type)), NotEqual);
   ma_b(c, fail);
   unboxNonDouble(src, dest, type);
 }
@@ -2690,11 +2832,13 @@ void MacroAssemblerPPC64Compat::retn(Imm32 n) {
   // Load return address from [SP,0] first, then adjust SP, then return.
   // Must load RA before adjusting SP (like loong64), since the RA is at
   // the current top of stack, not at SP+n.
-  as_ld(ScratchRegister, StackPointer, 0);
+  UseScratchRegisterScope temps(*this);
+  Register scratch = temps.Acquire();
+  as_ld(scratch, StackPointer, 0);
   if (n.value != 0) {
     asMasm().addPtr(Imm32(n.value), StackPointer);
   }
-  xs_mtlr(ScratchRegister);
+  xs_mtlr(scratch);
   as_blr();
 }
 

@@ -49,7 +49,7 @@ void MacroAssemblerPPC64Compat::loadInt32OrDouble(const Address& src,
   Register scratch = temps.Acquire();
   Label notInt, end;
   loadPtr(Address(src.base, src.offset), scratch);
-  Register tag = ScratchRegister;
+  Register tag = temps.Acquire();
   x_srdi(tag, scratch, JSVAL_TAG_SHIFT);
   asMasm().branchTestInt32(Assembler::NotEqual, tag, &notInt);
   as_extsw(scratch, scratch);
@@ -74,28 +74,31 @@ void MacroAssemblerPPC64Compat::loadInt32OrDouble(const BaseIndex& addr,
 
 void MacroAssemblerPPC64Compat::convertUInt32ToDouble(Register src,
                                                       FloatRegister dest) {
-  // Zero-extend uint32 to uint64, then convert int64->double.
-  as_rldicl(ScratchRegister, src, 0, 32);  // clear upper 32 bits
-  as_mtvsrd(dest, ScratchRegister);
+  UseScratchRegisterScope temps(*this);
+  Register scratch = temps.Acquire();
+  as_rldicl(scratch, src, 0, 32);  // clear upper 32 bits
+  as_mtvsrd(dest, scratch);
   as_fcfid(dest, dest);
 }
 
 void MacroAssemblerPPC64Compat::convertUInt32ToFloat32(Register src,
                                                        FloatRegister dest) {
-  as_rldicl(ScratchRegister, src, 0, 32);  // clear upper 32 bits
-  as_mtvsrd(dest, ScratchRegister);
+  UseScratchRegisterScope temps(*this);
+  Register scratch = temps.Acquire();
+  as_rldicl(scratch, src, 0, 32);  // clear upper 32 bits
+  as_mtvsrd(dest, scratch);
   as_fcfids(dest, dest);
 }
 
 void MacroAssemblerPPC64Compat::convertDoubleToInt32(FloatRegister src,
                                                      Register dest, Label* fail,
                                                      bool negativeZeroCheck) {
-  // Check for -0.
   if (negativeZeroCheck) {
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
     as_mfvsrd(dest, src);
-    // -0.0 is 0x8000000000000000. Rotate right 63 to get 1 if negative zero.
-    as_rldicl(ScratchRegister, dest, 1, 63);
-    asMasm().branchPtr(Assembler::Equal, ScratchRegister, ImmWord(1), fail);
+    as_rldicl(scratch, dest, 1, 63);
+    asMasm().branchPtr(Assembler::Equal, scratch, ImmWord(1), fail);
   }
 
   // Truncate to int32 and check exactness by round-tripping.
@@ -114,9 +117,11 @@ void MacroAssemblerPPC64Compat::convertDoubleToPtr(FloatRegister src,
                                                    Register dest, Label* fail,
                                                    bool negativeZeroCheck) {
   if (negativeZeroCheck) {
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
     as_mfvsrd(dest, src);
-    as_rldicl(ScratchRegister, dest, 1, 63);
-    asMasm().branchPtr(Assembler::Equal, ScratchRegister, ImmWord(1), fail);
+    as_rldicl(scratch, dest, 1, 63);
+    asMasm().branchPtr(Assembler::Equal, scratch, ImmWord(1), fail);
   }
 
   // Truncate to int64 and check exactness by round-tripping.
@@ -134,12 +139,11 @@ void MacroAssemblerPPC64Compat::convertFloat32ToInt32(FloatRegister src,
                                                       Label* fail,
                                                       bool negativeZeroCheck) {
   if (negativeZeroCheck) {
-    // On PPC64, FPRs always hold double-format values. Float32 -0.0 is stored
-    // as double -0.0 = 0x8000000000000000. Use the same rotate trick as
-    // convertDoubleToInt32.
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
     as_mfvsrd(dest, src);
-    as_rldicl(ScratchRegister, dest, 1, 63);
-    asMasm().branchPtr(Assembler::Equal, ScratchRegister, ImmWord(1), fail);
+    as_rldicl(scratch, dest, 1, 63);
+    asMasm().branchPtr(Assembler::Equal, scratch, ImmWord(1), fail);
   }
 
   // Truncate float32 to int32 and check by round-trip.
@@ -156,18 +160,21 @@ void MacroAssemblerPPC64Compat::convertFloat32ToInt32(FloatRegister src,
 void MacroAssemblerPPC64Compat::convertUInt64ToDouble(Register src,
                                                       FloatRegister dest) {
   Label positive, done;
-  // If the high bit is set (src >= 2^63), we need special handling.
   as_cmpdi(src, 0);
   ma_b(Assembler::GreaterThanOrEqual, &positive);
 
-  // src is >= 2^63. Halve it, convert, then double.
-  as_rlwinm(ScratchRegister, src, 0, 31, 31);  // scratch = src & 1
-  x_srdi(SecondScratchReg, src, 1);
-  as_or_(SecondScratchReg, SecondScratchReg, ScratchRegister);
-  as_mtvsrd(dest, SecondScratchReg);
-  as_fcfid(dest, dest);
-  asMasm().addDouble(dest, dest);
-  jump(&done);
+  {
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    Register scratch2 = temps.Acquire();
+    as_rlwinm(scratch, src, 0, 31, 31);  // scratch = src & 1
+    x_srdi(scratch2, src, 1);
+    as_or_(scratch2, scratch2, scratch);
+    as_mtvsrd(dest, scratch2);
+    as_fcfid(dest, dest);
+    asMasm().addDouble(dest, dest);
+    jump(&done);
+  }
 
   bind(&positive);
   as_mtvsrd(dest, src);
@@ -573,9 +580,12 @@ void MacroAssembler::callWithABIPre(uint32_t* stackAdjust, bool callFromWasm) {
   reserveStack(stackForCall);
 
   // Save LR. Restore it in callWithABIPost.
-  xs_mflr(ScratchRegister);
-  storePtr(ScratchRegister,
-           Address(StackPointer, stackForCall - sizeof(intptr_t)));
+  {
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    xs_mflr(scratch);
+    storePtr(scratch, Address(StackPointer, stackForCall - sizeof(intptr_t)));
+  }
 
   // Position all arguments.
   {
@@ -593,10 +603,12 @@ void MacroAssembler::callWithABIPre(uint32_t* stackAdjust, bool callFromWasm) {
 }
 
 void MacroAssembler::callWithABIPost(uint32_t stackAdjust, ABIType result) {
-  // Restore LR value (as stored in callWithABIPre).
-  loadPtr(Address(StackPointer, stackAdjust - sizeof(intptr_t)),
-          ScratchRegister);
-  xs_mtlr(ScratchRegister);
+  {
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    loadPtr(Address(StackPointer, stackAdjust - sizeof(intptr_t)), scratch);
+    xs_mtlr(scratch);
+  }
 
   if (dynamicAlignment_) {
     // Restore SP from stack (as stored in setupUnalignedABICall).
@@ -717,12 +729,16 @@ void MacroAssembler::patchNearAddressMove(CodeLocationLabel loc,
 
 // Return address operations (link register architectures).
 void MacroAssembler::pushReturnAddress() {
-  xs_mflr(ScratchRegister);
-  push(ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  xs_mflr(scratch);
+  push(scratch);
 }
 void MacroAssembler::popReturnAddress() {
-  pop(ScratchRegister);
-  xs_mtlr(ScratchRegister);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  pop(scratch);
+  xs_mtlr(scratch);
 }
 
 // ABI setup.
@@ -1542,12 +1558,13 @@ void MacroAssembler::convertUInt64ToDouble(Register64 src, FloatRegister dest,
     UseScratchRegisterScope temps(asMasm());
     Register scratch = temps.Acquire();
     xs_mr(scratch, src.reg);
-    as_rldicl(scratch, scratch, 63, 1);       // scratch = src >> 1
-    as_andi_rc(ScratchRegister, src.reg, 1);  // r0 = src & 1
-    as_or_(scratch, scratch, ScratchRegister);
+    as_rldicl(scratch, scratch, 63, 1);  // scratch = src >> 1
+    Register scratch2 = temps.Acquire();
+    as_andi_rc(scratch2, src.reg, 1);
+    as_or_(scratch, scratch, scratch2);
     as_mtvsrd(dest, scratch);
     as_fcfid(dest, dest);
-    as_fadd(dest, dest, dest);  // multiply by 2
+    as_fadd(dest, dest, dest);
     jump(&done);
   }
   bind(&positive);
@@ -1572,8 +1589,9 @@ void MacroAssembler::convertUInt64ToFloat32(Register64 src, FloatRegister dest,
     Register scratch = temps.Acquire();
     xs_mr(scratch, src.reg);
     as_rldicl(scratch, scratch, 63, 1);
-    as_andi_rc(ScratchRegister, src.reg, 1);
-    as_or_(scratch, scratch, ScratchRegister);
+    Register scratch2 = temps.Acquire();
+    as_andi_rc(scratch2, src.reg, 1);
+    as_or_(scratch, scratch, scratch2);
     as_mtvsrd(dest, scratch);
     as_fcfids(dest, dest);
     as_fadds(dest, dest, dest);
@@ -1651,13 +1669,15 @@ void MacroAssembler::wasmTruncateDoubleToInt32(FloatRegister input,
   as_extsw(output, output);
   if (!isSaturating) {
     // Check for 0x80000000 (overflow marker).
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
     as_cmpwi(output, -1);
     // If output == INT32_MIN, it might be overflow or legitimate.
     // For simplicity, branch to ool if output == INT32_MIN.
     Label notOverflow;
     ma_b(GreaterThan, &notOverflow);
-    as_xoris(ScratchRegister, output, 0x8000);
-    as_cmpwi(ScratchRegister, 0);
+    as_xoris(scratch, output, 0x8000);
+    as_cmpwi(scratch, 0);
     ma_b(Equal, oolEntry);
     bind(&notOverflow);
   }
@@ -1695,11 +1715,13 @@ void MacroAssembler::wasmTruncateFloat32ToInt32(FloatRegister input,
   as_mfvsrd(output, fpscratch);
   as_extsw(output, output);
   if (!isSaturating) {
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
     Label notOverflow;
     as_cmpwi(output, -1);
     ma_b(GreaterThan, &notOverflow);
-    as_xoris(ScratchRegister, output, 0x8000);
-    as_cmpwi(ScratchRegister, 0);
+    as_xoris(scratch, output, 0x8000);
+    as_cmpwi(scratch, 0);
     ma_b(Equal, oolEntry);
     bind(&notOverflow);
   }
@@ -1724,8 +1746,6 @@ void MacroAssembler::wasmTruncateFloat32ToUInt32(FloatRegister input,
     ma_b(NotEqual, oolEntry);
   }
 }
-
-//}}} check_macroassembler_style
 
 void MacroAssemblerPPC64Compat::profilerEnterFrame(Register framePtr,
                                                    Register scratch) {
@@ -1972,8 +1992,6 @@ static void AtomicExchange(MacroAssembler& masm,
                            Register offsetTemp, Register maskTemp,
                            Register output) {
   UseScratchRegisterScope temps(masm);
-  Register scratch = temps.Acquire();
-  Register scratch2 = temps.Acquire();
   bool signExtend = Scalar::isSignedIntType(type);
   unsigned nbytes = Scalar::byteSize(type);
 
@@ -1992,8 +2010,10 @@ static void AtomicExchange(MacroAssembler& masm,
 
   Label again;
 
-  Register memTemp = scratch2;
+  Register memTemp = temps.Acquire();
   masm.computeEffectiveAddress(mem, memTemp);
+
+  Register scratch = temps.Acquire();
 
   if (nbytes == 4) {
     masm.memoryBarrierBefore(sync);
@@ -2112,8 +2132,6 @@ static void AtomicFetchOp(MacroAssembler& masm,
                           Register offsetTemp, Register maskTemp,
                           Register output) {
   UseScratchRegisterScope temps(masm);
-  Register scratch = temps.Acquire();
-  Register scratch2 = temps.Acquire();
   bool signExtend = Scalar::isSignedIntType(type);
   unsigned nbytes = Scalar::byteSize(type);
 
@@ -2132,8 +2150,10 @@ static void AtomicFetchOp(MacroAssembler& masm,
 
   Label again;
 
-  Register memTemp = scratch2;
+  Register memTemp = temps.Acquire();
   masm.computeEffectiveAddress(mem, memTemp);
+
+  Register scratch = temps.Acquire();
 
   if (nbytes == 4) {
     masm.memoryBarrierBefore(sync);
@@ -2784,6 +2804,8 @@ void MacroAssembler::atomicEffectOpJS(Scalar::Type arrayType,
   AtomicEffectOp(*this, nullptr, arrayType, sync, op, mem, value, valueTemp,
                  offsetTemp, maskTemp);
 }
+
+//}}} check_macroassembler_style
 
 }  // namespace jit
 }  // namespace js
