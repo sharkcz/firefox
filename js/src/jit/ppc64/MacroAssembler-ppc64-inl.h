@@ -38,8 +38,7 @@ void MacroAssembler::moveLowDoubleToGPR(FloatRegister src, Register dest) {
 }
 
 void MacroAssembler::move64To32(Register64 src, Register dest) {
-  // Truncate to 32 bits (zero-extend in 64-bit register).
-  as_rlwinm(dest, src.reg, 0, 0, 31);
+  as_extsw(dest, src.reg);
 }
 
 void MacroAssembler::move32To64ZeroExtend(Register src, Register64 dest) {
@@ -129,8 +128,7 @@ void MacroAssembler::loadAbiReturnAddress(Register dest) { xs_mflr(dest); }
 
 void MacroAssembler::not32(Register reg) {
   x_not(reg, reg);
-  // Clear upper 32 bits.
-  as_rldicl(reg, reg, 0, 32);
+  as_extsw(reg, reg);
 }
 
 void MacroAssembler::notPtr(Register reg) { x_not(reg, reg); }
@@ -227,6 +225,7 @@ void MacroAssembler::or32(Imm32 imm, Register dest) {
     move32(imm, scratch);
     as_or_(dest, dest, scratch);
   }
+  as_extsw(dest, dest);
 }
 
 void MacroAssembler::or32(Imm32 imm, Register src, Register dest) {
@@ -733,6 +732,7 @@ void MacroAssembler::abs32(Register src, Register dest) {
   as_srawi(scratch, src, 31);
   as_xor_(dest, src, scratch);
   as_subf(dest, scratch, dest);
+  as_extsw(dest, dest);
 }
 
 void MacroAssembler::absFloat32(FloatRegister src, FloatRegister dest) {

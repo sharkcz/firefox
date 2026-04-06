@@ -770,8 +770,10 @@ void MacroAssembler::flexibleDivMod32(Register lhs, Register rhs,
   } else {
     as_divw(divOutput, lhs, rhs);
   }
+  as_extsw(divOutput, divOutput);
   as_mullw(remOutput, divOutput, rhs);
   as_subf(remOutput, remOutput, lhs);
+  as_extsw(remOutput, remOutput);
 }
 
 void MacroAssembler::shiftIndex32AndAdd(Register indexTemp32, int shift,
@@ -1092,6 +1094,7 @@ void MacroAssembler::flexibleRemainder32(Register lhs, Register rhs,
   }
   as_mullw(scratch, scratch, rhs);
   as_subf(dest, scratch, lhs);
+  as_extsw(dest, dest);
 }
 
 void MacroAssembler::flexibleQuotientPtr(Register lhs, Register rhs,
@@ -1611,6 +1614,7 @@ void MacroAssembler::flexibleQuotient32(
   } else {
     as_divw(dest, lhs, rhs);
   }
+  as_extsw(dest, dest);
 }
 
 void MacroAssembler::oolWasmTruncateCheckF32ToI32(
