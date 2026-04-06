@@ -215,16 +215,16 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 
 **PASS ALL directories:** atomics, auto-regress, cacheir, warp, baseline, wasm, sharedbuf, profiler, inlining, generators, asm.js, arguments, closures, class, collections, environments, parser, errors, dataview, bigint, arrays, fields, for-of, arrow-functions, async, decorators, saved-stacks, self-hosting, xdr, watchtower, fuses, heap-analysis, jaeger, latin1, pic, resist-fingerprinting, self-test, v8-v5, constant-compare, coverage, truthiness, explicit-resource-management, optional-chain, strings, structured-clone, symbol, function, proxy, realms, promise, modules, Date, JSON, Set, ctypes, js_microtask, ion (all 1055), basic (1458 pass, 1 intermittent), gc (all pass at 600s except 2 OOM crashes), debug (all pass at 600s except pre-existing timeout), and all 152 top-level .js files.
 
-**Remaining real failures (~11 total):**
+**Remaining real failures (~13 total, Bug 17 pool exhaustion now fixed):**
 
 | Category | Count | Tests | Notes |
 |----------|-------|-------|-------|
 | Bug 1 (wrong-this) | 2 | testTypedArrayInit.js, arraybuffer-transfer.js | Hard, deprioritized |
 | Bug 9 (heap corruption) | 1 | bug1411294.js | Intermittent, passes standalone |
 | Bug 14 (OOM crashes) | 4 | bug-1224710.js, oomInParseAsmJS.js, bug1263868.js, bug1636306.js | All pass --no-ion |
-| Bug 15 (WarpOracle) | 2 | check-access-binary-trees.js, check-string-fasta.js | Pass --no-ion |
+| Bug 15 (WarpOracle) | 4 | check-access-binary-trees.js, check-string-fasta.js, check-date-format-xparb.js (x2 variants) | Pass --no-ion |
 | Bug 16 (regexp stack) | 1 | over-recursion-with-leaf-nodes.js | Platform issue |
-| Bug 17 (reg pool) | 1 | address-offset-overflow.js | Pass --no-ion |
+| Bug 3 (wrong result) | 1 | address-offset-overflow.js | "got NaN, expected 22" even --no-ion |
 
 **Timeouts (all pass with longer timeout):** ~17 tests in gc/ (9), debug/ (6), basic/ (2) — all oomTest-heavy, pass at 600s.
 
@@ -232,38 +232,97 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 
 ### Known Bugs (Open)
 
-#### Bug 1: Wrong `this` in Ion JIT native getter calls (CRITICAL)
+#### Bug 1: Wrong `this` in CacheIR native getter IC stubs (CRITICAL)
 
-**Status:** Under investigation, Ion-only
-**Tests affected:**
+**Status:** Under investigation — exhaustive static/dynamic analysis completed, root cause still unknown. Need upstream help.
+**Tests affected (44 jstests + 2 jit-tests):**
 - `jit-test/tests/basic/testTypedArrayInit.js` — SEGV
-- `non262/TypedArray/filter-validation.js` — SEGV (MOZ_CRASH invalid UTF-8)
-- `non262/TypedArray/sort_basics.js` — SEGV
-- `non262/TypedArray/of-validation.js` — SEGV
-- `non262/TypedArray/from-iterable-validation.js` — SEGV
-- `non262/TypedArray/constructor-iterable-nonpacked-array.js` — SEGV
-- `non262/TypedArray/constructor-iterable-packed-array.js` — SEGV
+- 44 `non262/TypedArray/` jstests — SEGV (MOZ_CRASH invalid UTF-8)
+  - constructor-iterable-packed-array.js, constructor-iterable-nonpacked-array.js
+  - filter-validation.js, from-iterable-validation.js, of-validation.js, sort_basics.js
+  - and ~38 more
 
-**Symptom:** `TypedArray_byteOffsetGetter` (and similar native getters) receives wrong `this` value. The `this` pointer points to the TypedArray prototype's **dynamic slots array** instead of the TypedArray instance. Memory at `this` contains: `[callee_fn_ptr, 0, another_fn_ptr, 0, ...]` — function pointers interleaved with zeros, which is the prototype's slot storage.
+**Symptom:** Native getters like `TypedArray_lengthGetter` / `TypedArray_byteOffsetGetter` receive a `this` (vp[1]) that is a correctly-tagged OBJECT value (tag 0x1FFFC), but the **payload pointer** points to the wrong object. The corrupt object's first word (`this[0]`) equals the callee function pointer, and subsequent fields have a 0x38-byte stride, suggesting `this` is pointing at IC stub data or a prototype's slot storage rather than the actual TypedArray instance.
 
-**Root cause analysis so far:**
-- Confirmed Ion-only: `--no-ion --baseline-eager` passes all affected tests
-- The `this` value is already wrong BEFORE the generic call trampoline (`generateIonGenericCallStub`) runs — the corruption is in Ion-compiled code that pushes arguments
-- GDB backtrace shows both a baseline IC fallback path (`DoGetPropFallback`) and a direct JIT→native call path
-- Only reproduces with full test harness (shell.js includes), not with minimal standalone scripts
-- First 23 calls to `TypedArray_byteOffsetGetter` succeed with correct class names; call #24 has `FunctionClass` as `this` class
-- Extensive code review of all shared JIT code (CacheIRCompiler, WarpCacheIRTranspiler, BaselineCacheIRCompiler, IonCacheIRCompiler, CodeGenerator) found no PPC64-specific issues
-- Full disassembly analysis of `generateIonGenericCallStub` / `generateIonGenericCallNativeFunction` confirmed ABI call setup is correct (cx=r3, argc=r4, vp=r5)
+**Isolation testing:**
+- `--no-ion --no-baseline` (interpreter only): PASS
+- `--no-ion` (baseline only): PASS
+- `--no-baseline` (ion only): PASS
+- Both JITs enabled (default): CRASH
+- `--cache-ir-stubs=off`: PASS
+- **Conclusion: CacheIR stubs are the problem, but only when both JITs are active**
 
-**Relevant code paths:**
-- `generateIonGenericCallStub`: CodeGenerator.cpp:6544-6683
-- `generateIonGenericCallNativeFunction`: CodeGenerator.cpp:6818-6882
-- `TypedArray_byteOffsetGetter`: TypedArrayObject.cpp:1775+
-- PPC64 IC registers: SharedICRegisters-ppc64.h — R0=r5, R1=r15, R2=r4, ICTailCallReg=r8, ICStubReg=r7
+**Confirmed: Baseline IC path, not Ion IC path:**
+- Compile-time fprintf in `IonCacheIRCompiler::emitCallNativeGetterResult` never fires
+- Compile-time fprintf in `BaselineCacheIRCompiler::emitCallNativeGetterResult` fires:
+  `receiver=r4, ICStubReg=r7, getterOffset=72`
+
+**ARM64 reference comparison:**
+- 561 calls to `TypedArray_lengthGetter`, ALL correct on ARM64
+- 372 calls on PPC64, first 371 correct, **last call has corrupt `this`**
+
+**Investigation attempts (all inconclusive):**
+
+1. **Exhaustive static analysis of all code paths in IC stub for native getter:**
+   All verified correct — `unboxNonDouble`, `tagValue`, `ImmShiftedTag`, `WriteLoad64Instructions`,
+   CacheIR register allocator (`useValueRegister`, `useRegister`, `allocateRegister`),
+   `AutoSaveLiveRegisters`, `PushRegsInMask`/`PopRegsInMask`, `pushValue`, `callWithABIPre/Post`,
+   `setupUnalignedABICall`.
+
+2. **`branchTest*` audit:** All PPC64 `branchTest*` functions verified clean — none have r0 clobber issues.
+
+3. **Runtime JIT tag checks in `emitCallNativeGetterResult`:**
+   Two runtime checks added (push r11, extract tag, compare to 0x1FFFC, breakpoint if wrong, pop r11):
+   - Check #1: Right after `useValueRegister` returns receiver in r4 — **PASSED** (tag correct)
+   - Check #2: After `stubFrame.enter` and `loadPtr(getterAddr, scratch)` — **PASSED** (tag still correct)
+   - **Conclusion: The receiver value is correct when the JIT code pushes it onto the stack.**
+
+4. **VM wrapper (`generateVMWrapper` in Trampoline-ppc64.cpp) analysis:**
+   Traced full stack layout: `argDisp = ExitFrameLayout::Size() = 24`. arg0 (callee) at [FP+24],
+   arg1 (receiver) at [FP+32], both passed as `WordByRef` (Handle). Verified correct.
+
+5. **`CallNativeGetter` (VMFunctions.cpp:1628-1645):** Creates local `vp[2]`, copies callee and
+   receiver from Handles, calls `natfun(cx, 0, vp.begin())`. The corruption is in `vp[1]`.
+
+6. **CacheIR operand flow analysis:** Traced how operand 0 transitions from ValueReg(r5) through
+   `guardToObject` → `guardShape` (unbox to PayloadReg) → `useValueRegister` (re-box via
+   `tagValue` into r4). The `receiverId` and `objId` share the same operand `.id()`.
+
+7. **ICStubReg (r7) conflict check:** r7 is NOT in `NonAllocatableMask` (normal — same on ARM64,
+   LoongArch64, RISC-V64). Explicitly excluded by `BaselineICAvailableGeneralRegs` at BaselineIC.cpp:127.
+
+8. **`EmitBaselineEnterStubFrame` check:** Verified it does NOT touch r4 (the receiver register).
+
+**Key contradictions:**
+- The receiver value is correct in the JIT-emitted code at Push time (runtime checks pass)
+- But `CallNativeGetter` receives a corrupt receiver via Handle
+- The Handle should point to the stack slot where we pushed the correct value
+- **Something between the Push and the actual native getter call corrupts the stack-stored value, OR the Handle itself points to the wrong stack location**
+
+**Theories remaining:**
+1. **Stack misalignment/corruption in the VM call trampoline** — the Handle address calculation
+   could be off by a stack slot, pointing to IC stub data instead of the pushed receiver
+2. **`callVM`/`EmitBaselineCallVM` interaction with stub frame** — the stub frame might push
+   extra data that shifts the expected stack offsets
+3. **Re-entrant IC attachment** — the IC stub is being re-compiled/moved while executing,
+   and a stale ICStubReg pointer causes subsequent stub calls to load wrong data
+4. **JIT → Baseline transition issue** — when Ion bails out to Baseline, the Baseline frame
+   might have incorrect IC state
+
+**What has NOT been investigated:**
+- Disassembly of the actual generated IC stub code (JIT-emitted machine code)
+- GDB session stepping through the IC stub execution at the instruction level
+- Whether the Baseline frame setup correctly positions R0 for the IC stub entry
+- Whether `discardStack(masm)` (which adjusts for CacheIR stack tracking) emits correct
+  stack adjustments
+- Whether the `AutoStubFrame::enter` stack setup is correct for PPC64 (shadow stack space,
+  alignment requirements)
 
 **Reproducer:**
 ```
-obj-sm-ppc64/dist/bin/js --baseline-eager -f js/src/tests/non262/shell.js -f js/src/tests/non262/TypedArray/shell.js -f js/src/tests/non262/TypedArray/filter-validation.js
+obj-sm-ppc64/dist/bin/js -f js/src/tests/shell.js -f js/src/tests/non262/shell.js \
+  -f js/src/tests/non262/TypedArray/shell.js \
+  -f js/src/tests/non262/TypedArray/constructor-iterable-packed-array.js
 ```
 
 #### Bug 2: WarpOracle IC hash bailout loop (toSpliced-dense.js)
@@ -454,11 +513,15 @@ sync                        # barrier after
 **Test:** `regexp/over-recursion-with-leaf-nodes.js` — `[unhandlable oom] RegExpCompiler`
 **Notes:** Crashes even with --no-ion. PPC64 stack frames are larger (ELFv2 ABI minimum 32 bytes) so recursive regexp compilation exhausts the stack sooner. May need a stack size adjustment or is simply a platform limitation.
 
-#### Bug 17: Register pool exhaustion (1 test)
+#### Bug 17: Register pool exhaustion [FIXED]
 
-**Status:** Open, needs investigation
-**Test:** `large-arraybuffers/address-offset-overflow.js` — `!available_->empty()` at Assembler-ppc64.cpp:1860 (passes with --no-ion)
-**Notes:** Runs out of scratch registers during Ion compilation of large array buffer addressing. PPC64 has fewer allocatable registers than some other architectures due to reserved registers (r0, r1, r2, r13). May need to optimize register usage in specific addressing modes.
+**Status:** Fixed — scratch register pool refactoring
+**Test:** `large-arraybuffers/address-offset-overflow.js` — previously hit `!available_->empty()` at Assembler-ppc64.cpp:1860
+**Root cause:** Multiple nested MacroAssembler calls each acquired scratch registers from the pool (r11, r12), exhausting it. Three fixes applied:
+1. `ma_cmp(Register, ImmTag, Condition)` now uses `ScratchRegister` (r0) directly instead of acquiring from pool — tag values are 17-bit and always need a temp register, so every tag comparison was consuming a pool register
+2. `extractTag(BaseIndex, scratch)` conditionally acquires from pool only when `scratch == ScratchRegister` (r0) — avoids double-acquire when caller already holds a pool register
+3. Deferred scratch allocation in `AtomicExchange`/`AtomicFetchOp` — acquire second scratch after `computeEffectiveAddress()` instead of before (matches upstream Bug 2008301 fix for loong64/riscv64)
+**Notes:** The test now fails with "got NaN, expected 22" (recategorized under Bug 3, wrong result) instead of a pool exhaustion crash. `check-date-format-xparb.js` also no longer pool-exhausts (recategorized under Bug 15, WarpOracle).
 
 ## Phase 4: WASM Integration
 
@@ -506,6 +569,120 @@ Not needed for initial bring-up on real PPC64 hardware. Required for cross-devel
 7. **Phase 3d** -- CodeGenerator, Lowering, MacroAssembler stubs (77 non-wasm) [DONE]
 8. **Phase 4** -- WASM (fresh implementation modeled on LA64)
 9. Build, test on ppc64le hardware, iterate
+
+## Remote Build/Test Environment
+
+### PPC64LE Build Box
+
+- **Host:** `tle@192.168.1.247`
+- **Architecture:** ppc64le (POWER9+, ISA v3.0B, ELFv2 ABI)
+- **OS:** Linux (64-bit, 65536-byte pages)
+- **RAM:** ~63.4 GiB
+- **CPU:** 32 cores
+- **Shell:** fish
+- **Compilers:** clang/clang++ 22.1.1, rustc 1.96.0-nightly, cargo 1.96.0-nightly
+- **Source path:** `/home/tle/Work/firefox`
+- **Object directory:** `/home/tle/Work/firefox/obj-powerpc64le-unknown-linux-gnu`
+
+### Syncing Source to Remote
+
+From the local Mac (darwin), rsync changes to the remote. The `--delete` flag removes
+files on the remote that don't exist locally, including `mozconfig`, so it must be
+recreated after each rsync.
+
+```sh
+# Rsync (from local Mac)
+rsync -az --delete --exclude='.git' --exclude='obj-*' \
+  /Users/tle/Work/firefox/ tle@192.168.1.247:/home/tle/Work/firefox/
+
+# Recreate mozconfig on remote (fish shell doesn't support heredoc)
+ssh tle@192.168.1.247 'printf "ac_add_options --enable-application=js\nac_add_options --enable-debug\nac_add_options --disable-optimize\nac_add_options --disable-tests\nac_add_options --disable-jemalloc\nmk_add_options AUTOCONF=/usr/bin/autoconf\n" > /home/tle/Work/firefox/mozconfig'
+```
+
+### Building the JS Engine (Standalone SpiderMonkey)
+
+The mozconfig selects `--enable-application=js` for a standalone SpiderMonkey build
+(no browser chrome, no DOM, no Gecko). Key flags:
+
+| Flag | Purpose |
+|------|---------|
+| `--enable-application=js` | Build only the JS engine, not the full browser |
+| `--enable-debug` | Debug assertions enabled (MOZ_DEBUG) |
+| `--disable-optimize` | No optimization (easier debugging) |
+| `--disable-tests` | Skip building test harnesses (faster build) |
+| `--disable-jemalloc` | Use system malloc (avoids jemalloc ppc64 issues) |
+
+```sh
+# On the remote box:
+cd /home/tle/Work/firefox
+./mach build
+```
+
+A full rebuild takes ~2.5 minutes on 32 cores. Incremental rebuilds after editing
+JIT `.h`/`.cpp` files are much faster. The built shell binary is at:
+```
+obj-powerpc64le-unknown-linux-gnu/dist/bin/js
+```
+
+For C++/Rust only changes (no front-end JS/HTML):
+```sh
+./mach build binaries
+```
+
+### Running Tests
+
+**jit-tests** (JIT-specific, ~13,400 tests):
+```sh
+# Via jit_test.py directly (mach jit-test requires --disable-tests to be off)
+python3 js/src/jit-test/jit_test.py obj-powerpc64le-unknown-linux-gnu/dist/bin/js
+
+# With custom timeout (default 150s is too short for some debug-mode oomTests)
+python3 js/src/jit-test/jit_test.py --timeout 300 obj-powerpc64le-unknown-linux-gnu/dist/bin/js
+
+# Run a specific test
+python3 js/src/jit-test/jit_test.py obj-powerpc64le-unknown-linux-gnu/dist/bin/js basic/testTypedArrayInit.js
+
+# Run a specific directory
+python3 js/src/jit-test/jit_test.py obj-powerpc64le-unknown-linux-gnu/dist/bin/js ion/
+
+# With JIT flags (e.g., baseline-only, ion-eager)
+python3 js/src/jit-test/jit_test.py --jitflags=--no-ion obj-powerpc64le-unknown-linux-gnu/dist/bin/js
+```
+
+**jstests** (ECMAScript conformance, ~50,000 tests):
+```sh
+python3 js/src/tests/jstests.py obj-powerpc64le-unknown-linux-gnu/dist/bin/js
+
+# With timeout
+python3 js/src/tests/jstests.py --timeout 300 obj-powerpc64le-unknown-linux-gnu/dist/bin/js
+
+# Specific test
+python3 js/src/tests/jstests.py obj-powerpc64le-unknown-linux-gnu/dist/bin/js non262/TypedArray/filter-validation.js
+```
+
+**Running the JS shell interactively:**
+```sh
+obj-powerpc64le-unknown-linux-gnu/dist/bin/js
+# or with specific flags:
+obj-powerpc64le-unknown-linux-gnu/dist/bin/js --baseline-eager --no-ion
+```
+
+**Running a script:**
+```sh
+obj-powerpc64le-unknown-linux-gnu/dist/bin/js path/to/script.js
+```
+
+### Notes
+
+- `./mach jit-test` and `./mach jstests` require `--disable-tests` to NOT be set in
+  mozconfig. Since we build with `--disable-tests`, use the Python scripts directly.
+- `./mach build` output is saved automatically; use `./mach show-log` to review it.
+  Never pipe `./mach` output through `tail`/`grep`/`head`.
+- The remote uses fish shell, so bash-specific syntax (heredocs, `&&` chaining) may
+  not work over ssh. Use `printf` or `bash -c '...'` for complex commands.
+- Known GCC 16 issues with DOM bindings don't affect standalone SM builds (clang is used).
+
+---
 
 ## Estimated Total Effort
 
