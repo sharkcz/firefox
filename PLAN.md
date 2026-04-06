@@ -489,15 +489,14 @@ sync                        # barrier after
 
 **Status:** Resolved — fixed by earlier commits. auto-regress/ suite passes all tests.
 
-#### Bug 14: OOM crashes under Ion compilation (4 tests)
+#### Bug 14: OOM crashes under Ion compilation (4 tests) [FIXED]
 
-**Status:** Open, low priority
+**Status:** Fixed — all 4 tests pass consistently (5/5 runs each). Likely fixed by earlier commits.
 **Tests:**
-- `gc/bug-1224710.js` — SEGV in oomTest+asm.js (passes with --no-ion)
-- `gc/oomInParseAsmJS.js` — SEGV in oomTest+asm.js (passes with --no-ion)
-- `basic/bug1263868.js` — SEGV in oomTest+entryPoints (passes with --no-ion)
-- `bug1636306.js` — intermittent oomTest crash (already has --no-ion directive; passes individually 5/5 times)
-**Notes:** All involve oomTest simulating OOM during Ion/asm.js compilation. Likely OOM recovery paths that don't properly handle PPC64 state cleanup. Low priority — these are stress tests for edge-case OOM handling.
+- `gc/bug-1224710.js` — previously SEGV in oomTest+asm.js
+- `gc/oomInParseAsmJS.js` — previously SEGV in oomTest+asm.js
+- `basic/bug1263868.js` — previously SEGV in oomTest+entryPoints
+- `bug1636306.js` — previously intermittent (already has --no-ion directive)
 
 #### Bug 15: WarpOracle resource exhaustion assertion (2 tests)
 
@@ -507,11 +506,10 @@ sync                        # barrier after
 - `sunspider/check-string-fasta.js` — same assertion (passes with --no-ion)
 **Notes:** Ion compilation exhausts resources during Warp oracle phase. May be related to Bug 2 (repeated bailout/recompile loop) or PPC64 code size being larger than other architectures, consuming more memory during compilation.
 
-#### Bug 16: RegExp stack overflow (1 test)
+#### Bug 16: RegExp stack overflow (1 test) [FIXED]
 
-**Status:** Open, platform issue (not JIT)
-**Test:** `regexp/over-recursion-with-leaf-nodes.js` — `[unhandlable oom] RegExpCompiler`
-**Notes:** Crashes even with --no-ion. PPC64 stack frames are larger (ELFv2 ABI minimum 32 bytes) so recursive regexp compilation exhausts the stack sooner. May need a stack size adjustment or is simply a platform limitation.
+**Status:** Fixed — no longer reproducible (passes 5/5 in all JIT modes). Likely fixed by earlier commits (scratch register refactoring or stack-related fixes).
+**Test:** `regexp/over-recursion-with-leaf-nodes.js` — previously `[unhandlable oom] RegExpCompiler`
 
 #### Bug 17: Register pool exhaustion [FIXED]
 
