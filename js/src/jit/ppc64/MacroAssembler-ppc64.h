@@ -1271,8 +1271,16 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     as_mtvsrd(dest, scratch);
   }
   void loadConstantFloat32(float f, FloatRegister dest) {
-    loadConstantDouble(double(f), dest);
-    as_frsp(dest, dest);
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    union {
+      float f;
+      uint32_t u;
+    } u;
+    u.f = f;
+    movePtr(ImmWord(u.u), scratch);
+    as_mtvsrws(dest, scratch);
+    as_xscvspdpn(dest, dest);
   }
 
   void notBoolean(const ValueOperand& val) {
