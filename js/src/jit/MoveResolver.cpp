@@ -57,6 +57,12 @@ bool MoveResolver::addMove(const MoveOperand& from, const MoveOperand& to,
                            MoveOp::Type type) {
   // Assert that we're not doing no-op moves.
   MOZ_ASSERT(!(from == to));
+  // On architectures where FloatRegister has multiple kinds (Single/Double)
+  // sharing the same physical register, the register allocator can generate
+  // moves between different views of the same register. Skip these.
+  if (from.aliases(to)) {
+    return true;
+  }
   PendingMove* pm = movePool_.allocate(from, to, type);
   if (!pm) {
     return false;

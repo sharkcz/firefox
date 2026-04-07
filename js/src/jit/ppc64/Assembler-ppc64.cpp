@@ -29,7 +29,7 @@ ABIArg ABIArgGenerator::next(MIRType type) {
     case MIRType::WasmAnyRef:
     case MIRType::WasmArrayData:
     case MIRType::StackResults: {
-      if (intRegIndex_ == NumIntArgRegs) {
+      if (intRegIndex_ >= NumIntArgRegs) {
         current_ = ABIArg(stackOffset_);
         stackOffset_ += sizeof(uintptr_t);
         break;
@@ -50,8 +50,11 @@ ABIArg ABIArgGenerator::next(MIRType type) {
           type == MIRType::Double ? FloatRegisters::Double
                                   : FloatRegisters::Single));
       floatRegIndex_++;
-      // ELFv2 ABI: each FP arg also consumes a GPR slot.
-      intRegIndex_++;
+      // ELFv2 ABI: each FP arg also consumes a GPR slot (shadow).
+      // Cap at NumIntArgRegs so subsequent int args go to the stack.
+      if (intRegIndex_ < NumIntArgRegs) {
+        intRegIndex_++;
+      }
       break;
     }
     default:
