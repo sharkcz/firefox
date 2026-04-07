@@ -466,6 +466,17 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     }
   }
 
+  // If cond == 0, move src to dst; otherwise dst is unchanged.
+  void moveIfZero(Register dst, Register src, Register cond) {
+    as_cmpdi(cond, 0);
+    as_isel(dst, src, dst, Equal, cr0);
+  }
+
+  void ma_add32TestCarry(Condition cond, Register rd, Register rs, Imm32 imm,
+                         Label* overflow);
+  void ma_addPtrTestCarry(Condition cond, Register rd, Register rs, ImmWord imm,
+                          Label* overflow);
+
   // Issue the correct compare instruction for the given condition and
   // operand sizes. Returns the condition to use with ma_b or ma_cmp_set
   // (usually the same, but unsigned conditions use cmpl* variants).
@@ -823,18 +834,15 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   void boxValue(JSValueType type, Register src, Register dest) {
     MOZ_ASSERT(src != dest);
     MOZ_ASSERT(type != JSVAL_TYPE_UNDEFINED && type != JSVAL_TYPE_NULL);
-    UseScratchRegisterScope temps(*this);
-    Register scratch = temps.Acquire();
-    MOZ_ASSERT(scratch != dest && scratch != src);
-    movePtr(ImmShiftedTag(type), scratch);
     if (type == JSVAL_TYPE_INT32 || type == JSVAL_TYPE_BOOLEAN ||
         type == JSVAL_TYPE_MAGIC) {
       as_rldicl(dest, src, 0, 32);  // zero-extend payload to 32 bits
-      as_or_(dest, dest, scratch);
+      movePtr(ImmShiftedTag(type), ScratchRegister);
+      as_or_(dest, dest, ScratchRegister);
     } else {
-      // Pointer payload: OR tag with pointer.
+      movePtr(ImmShiftedTag(type), ScratchRegister);
       xs_mr(dest, src);
-      as_or_(dest, dest, scratch);
+      as_or_(dest, dest, ScratchRegister);
     }
   }
   void boxValue(Register type, Register src, Register dest) {
@@ -1653,6 +1661,23 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
 
   void profilerEnterFrame(Register framePtr, Register scratch);
   void profilerExitFrame();
+
+  void outOfLineWasmTruncateToInt32Check(
+      FloatRegister input, Register output, MIRType fromType, TruncFlags flags,
+      Label* rejoin, const wasm::TrapSiteDesc& trapSiteDesc);
+  void outOfLineWasmTruncateToInt64Check(
+      FloatRegister input, Register64 output, MIRType fromType,
+      TruncFlags flags, Label* rejoin, const wasm::TrapSiteDesc& trapSiteDesc);
+
+  void wasmLoadImpl(const wasm::MemoryAccessDesc& access, Register memoryBase,
+                    Register ptr, Register ptrScratch, AnyRegister output);
+  void wasmStoreImpl(const wasm::MemoryAccessDesc& access, AnyRegister value,
+                     Register memoryBase, Register ptr, Register ptrScratch);
+  void wasmLoadI64Impl(const wasm::MemoryAccessDesc& access,
+                       Register memoryBase, Register ptr, Register ptrScratch,
+                       Register64 output);
+  void wasmStoreI64Impl(const wasm::MemoryAccessDesc& access, Register64 value,
+                        Register memoryBase, Register ptr, Register ptrScratch);
 };
 
 typedef MacroAssemblerPPC64Compat MacroAssemblerSpecific;

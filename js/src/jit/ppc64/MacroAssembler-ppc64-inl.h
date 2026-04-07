@@ -515,15 +515,19 @@ void MacroAssembler::addFloat32(FloatRegister src, FloatRegister dest) {
 
 CodeOffset MacroAssembler::sub32FromStackPtrWithPatch(Register dest) {
   CodeOffset offset = CodeOffset(currentOffset());
-  // Emit 5-instruction load of 0 into dest; will be patched later.
-  movePtr(ImmWord(0), dest);
+  BufferOffset bo = writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  WriteLoad64Instructions((Instruction*)editSrc(bo), dest, 0);
   as_subf(dest, dest, StackPointer);
   return offset;
 }
 
 void MacroAssembler::patchSub32FromStackPtr(CodeOffset offset, Imm32 imm) {
   Instruction* inst = (Instruction*)editSrc(BufferOffset(offset.offset()));
-  WriteLoad64Instructions(inst, InvalidReg, uint64_t(int64_t(imm.value)));
+  UpdateLoad64Value(inst, uint64_t(int64_t(imm.value)));
 }
 
 void MacroAssembler::subPtr(Register src, Register dest) {
@@ -711,6 +715,56 @@ void MacroAssembler::divFloat32(FloatRegister src, FloatRegister dest) {
 
 void MacroAssembler::divDouble(FloatRegister src, FloatRegister dest) {
   as_fdiv(dest, dest, src);
+}
+
+void MacroAssembler::quotient32(Register lhs, Register rhs, Register dest,
+                                bool isUnsigned) {
+  if (isUnsigned) {
+    as_divwu(dest, lhs, rhs);
+  } else {
+    as_divw(dest, lhs, rhs);
+  }
+  as_extsw(dest, dest);
+}
+
+void MacroAssembler::quotient64(Register lhs, Register rhs, Register dest,
+                                bool isUnsigned) {
+  if (isUnsigned) {
+    as_divdu(dest, lhs, rhs);
+  } else {
+    as_divd(dest, lhs, rhs);
+  }
+}
+
+void MacroAssembler::remainder32(Register lhs, Register rhs, Register dest,
+                                 bool isUnsigned) {
+  // PPC64 has no hardware modulus. Synthesize: dest = lhs - (lhs/rhs)*rhs
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  if (isUnsigned) {
+    as_divwu(scratch, lhs, rhs);
+    as_mullw(scratch, scratch, rhs);
+  } else {
+    as_divw(scratch, lhs, rhs);
+    as_mullw(scratch, scratch, rhs);
+  }
+  // subf rd, ra, rb computes rd = rb - ra
+  as_subf(dest, scratch, lhs);
+  as_extsw(dest, dest);
+}
+
+void MacroAssembler::remainder64(Register lhs, Register rhs, Register dest,
+                                 bool isUnsigned) {
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  if (isUnsigned) {
+    as_divdu(scratch, lhs, rhs);
+    as_mulld(scratch, scratch, rhs);
+  } else {
+    as_divd(scratch, lhs, rhs);
+    as_mulld(scratch, scratch, rhs);
+  }
+  as_subf(dest, scratch, lhs);
 }
 
 void MacroAssembler::neg64(Register64 reg) { as_neg(reg.reg, reg.reg); }
@@ -2822,6 +2876,15 @@ void MacroAssembler::wasmAddSubI128HI64(Register lhsLo, Register lhsHi,
     // subfe: rd = rb + ~ra + CA.
     as_subfc(output, rhsLo, lhsLo);  // output = lhsLo - rhsLo, CA = ~borrow
     as_subfe(output, rhsHi, lhsHi);  // output = lhsHi - rhsHi - borrow
+  }
+}
+
+void MacroAssembler::wasmMulI64WideHI64(Register lhs, Register rhs,
+                                        Register output, bool isSigned) {
+  if (isSigned) {
+    as_mulhd(output, lhs, rhs);
+  } else {
+    as_mulhdu(output, lhs, rhs);
   }
 }
 

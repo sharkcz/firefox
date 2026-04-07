@@ -120,7 +120,9 @@ static constexpr Register RabaldrScratchI32 = CallTempReg2;
 
 #ifdef JS_CODEGEN_PPC64
 #  define RABALDR_SCRATCH_I32
-static constexpr Register RabaldrScratchI32 = CallTempReg2;
+// Use r25 (callee-saved, non-arg, not used by any wasm infrastructure)
+// instead of CallTempReg2 (r10) which is IntArgReg7.
+static constexpr Register RabaldrScratchI32 = r25;
 #endif
 
 #ifdef RABALDR_SCRATCH_F32_ALIASES_F64

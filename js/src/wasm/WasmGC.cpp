@@ -444,6 +444,11 @@ bool wasm::IsPlausibleStackMapKey(const uint8_t* nextPC) {
             insn[-1] == 0x00000013 /* addi zero, zero, 0 */) ||  // jal; nop
            (insn[-1] == 0x00100073 &&
             (insn[-2] & kITypeMask) == RO_CSRRWI)));  // wasm trap
+#  elif defined(JS_CODEGEN_PPC64)
+  // TODO: Implement complete validation. For now return true like MIPS64 and
+  // LoongArch64 since we don't yet enumerate all instruction patterns that
+  // can precede stack map entries.
+  return true;
 #  else
   MOZ_CRASH("IsValidStackMapKey: requires implementation on this platform");
 #  endif

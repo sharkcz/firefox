@@ -139,25 +139,22 @@
  *      to the Ion version of the function.  Hence lazy tier-up is achieved.
  */
 
-// PPC64 does not yet support the wasm baseline compiler.
-#if !defined(JS_CODEGEN_PPC64)
+#include "wasm/WasmBaselineCompile.h"
 
-#  include "wasm/WasmBaselineCompile.h"
+#include "wasm/WasmAnyRef.h"
+#include "wasm/WasmBCClass.h"
+#include "wasm/WasmBCDefs.h"
+#include "wasm/WasmBCFrame.h"
+#include "wasm/WasmBCRegDefs.h"
+#include "wasm/WasmBCStk.h"
+#include "wasm/WasmValType.h"
 
-#  include "wasm/WasmAnyRef.h"
-#  include "wasm/WasmBCClass.h"
-#  include "wasm/WasmBCDefs.h"
-#  include "wasm/WasmBCFrame.h"
-#  include "wasm/WasmBCRegDefs.h"
-#  include "wasm/WasmBCStk.h"
-#  include "wasm/WasmValType.h"
-
-#  include "jit/MacroAssembler-inl.h"
-#  include "wasm/WasmBCClass-inl.h"
-#  include "wasm/WasmBCCodegen-inl.h"
-#  include "wasm/WasmBCRegDefs-inl.h"
-#  include "wasm/WasmBCRegMgmt-inl.h"
-#  include "wasm/WasmBCStkMgmt-inl.h"
+#include "jit/MacroAssembler-inl.h"
+#include "wasm/WasmBCClass-inl.h"
+#include "wasm/WasmBCCodegen-inl.h"
+#include "wasm/WasmBCRegDefs-inl.h"
+#include "wasm/WasmBCRegMgmt-inl.h"
+#include "wasm/WasmBCStkMgmt-inl.h"
 
 namespace js {
 namespace wasm {
@@ -259,12 +256,12 @@ bool BaseCompiler::generateOutOfLineCode() {
 // Sundry code generation.
 
 bool BaseCompiler::addInterruptCheck() {
-#  ifdef RABALDR_PIN_INSTANCE
+#ifdef RABALDR_PIN_INSTANCE
   Register tmp(InstanceReg);
-#  else
+#else
   ScratchI32 tmp(*this);
   fr.loadInstancePtr(tmp);
-#  endif
+#endif
   Label ok;
   masm.branch32(Assembler::Equal,
                 Address(tmp, wasm::Instance::offsetOfInterrupt()), Imm32(0),
@@ -323,10 +320,10 @@ void BaseCompiler::jumpTable(const LabelVector& labels, Label* theTable) {
   // constant pool entries.
   masm.flush();
 
-#  if defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_ARM64)
+#if defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_ARM64)
   // Prevent nop sequences to appear in the jump table.
   AutoForbidNops afn(&masm);
-#  endif
+#endif
   masm.bind(theTable);
 
   for (const auto& label : labels) {
@@ -341,7 +338,7 @@ void BaseCompiler::tableSwitch(Label* theTable, RegI32 switchValue,
                                Label* dispatchCode) {
   masm.bind(dispatchCode);
 
-#  if defined(JS_CODEGEN_X64) || defined(JS_CODEGEN_X86)
+#if defined(JS_CODEGEN_X64) || defined(JS_CODEGEN_X86)
   ScratchI32 scratch(*this);
   CodeLabel tableCl;
 
@@ -351,7 +348,7 @@ void BaseCompiler::tableSwitch(Label* theTable, RegI32 switchValue,
   masm.addCodeLabel(tableCl);
 
   masm.jmp(Operand(scratch, switchValue, ScalePointer));
-#  elif defined(JS_CODEGEN_ARM)
+#elif defined(JS_CODEGEN_ARM)
   // Flush constant pools: offset must reflect the distance from the MOV
   // to the start of the table; as the address of the MOV is given by the
   // label, nothing must come between the bind() and the ma_mov().
@@ -378,8 +375,8 @@ void BaseCompiler::tableSwitch(Label* theTable, RegI32 switchValue,
   // Jump indirect via table element.
   masm.ma_ldr(DTRAddr(scratch, DtrRegImmShift(switchValue, LSL, 2)), pc, Offset,
               Assembler::Always);
-#  elif defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
-      defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
+    defined(JS_CODEGEN_RISCV64)
   ScratchI32 scratch(*this);
   CodeLabel tableCl;
 
@@ -389,7 +386,17 @@ void BaseCompiler::tableSwitch(Label* theTable, RegI32 switchValue,
   masm.addCodeLabel(tableCl);
 
   masm.branchToComputedAddress(BaseIndex(scratch, switchValue, ScalePointer));
-#  elif defined(JS_CODEGEN_ARM64)
+#elif defined(JS_CODEGEN_PPC64)
+  ScratchI32 scratch(*this);
+  CodeLabel tableCl;
+
+  masm.mov(&tableCl, scratch);
+
+  tableCl.target()->bind(theTable->offset());
+  masm.addCodeLabel(tableCl);
+
+  masm.branchToComputedAddress(BaseIndex(scratch, switchValue, ScalePointer));
+#elif defined(JS_CODEGEN_ARM64)
   AutoForbidPoolsAndNops afp(&masm,
                              /* number of instructions in scope = */ 4);
 
@@ -401,9 +408,9 @@ void BaseCompiler::tableSwitch(Label* theTable, RegI32 switchValue,
   masm.Add(s, s, Operand(v, vixl::LSL, 3));
   masm.Ldr(s, MemOperand(s, 0));
   masm.Br(s);
-#  else
+#else
   MOZ_CRASH("BaseCompiler platform hook: tableSwitch");
-#  endif
+#endif
 }
 
 // Helpers for accessing the "baseline scratch" areas: all targets
@@ -423,14 +430,14 @@ void BaseCompiler::unstashWord(RegPtr instancePtr, size_t index, RegPtr r) {
 }
 
 // Helpers for accessing the "baseline scratch" areas: X86 only
-#  ifdef JS_CODEGEN_X86
+#ifdef JS_CODEGEN_X86
 void BaseCompiler::stashI64(RegPtr regForInstance, RegI64 r) {
   static_assert(sizeof(uintptr_t) == 4);
   MOZ_ASSERT(Instance::sizeOfBaselineScratchWords() >= 8);
   MOZ_ASSERT(regForInstance != r.low && regForInstance != r.high);
-#    ifdef RABALDR_PIN_INSTANCE
-#      error "Pinned instance not expected"
-#    endif
+#  ifdef RABALDR_PIN_INSTANCE
+#    error "Pinned instance not expected"
+#  endif
   fr.loadInstancePtr(regForInstance);
   masm.store32(
       r.low, Address(regForInstance, Instance::offsetOfBaselineScratchWords()));
@@ -441,9 +448,9 @@ void BaseCompiler::stashI64(RegPtr regForInstance, RegI64 r) {
 void BaseCompiler::unstashI64(RegPtr regForInstance, RegI64 r) {
   static_assert(sizeof(uintptr_t) == 4);
   MOZ_ASSERT(Instance::sizeOfBaselineScratchWords() >= 8);
-#    ifdef RABALDR_PIN_INSTANCE
-#      error "Pinned instance not expected"
-#    endif
+#  ifdef RABALDR_PIN_INSTANCE
+#    error "Pinned instance not expected"
+#  endif
   fr.loadInstancePtr(regForInstance);
   if (regForInstance == r.low) {
     masm.load32(
@@ -461,7 +468,7 @@ void BaseCompiler::unstashI64(RegPtr regForInstance, RegI64 r) {
         r.high);
   }
 }
-#  endif
+#endif
 
 // Given the bytecode size of a block (a complete function body, or a loop
 // body), return the required downwards step for the associated hotness
@@ -535,10 +542,10 @@ bool BaseCompiler::beginFunction() {
   // we have the invariant that all observable Frames in a debugEnabled
   // Module have valid DebugFrames.
   if (compilerEnv_.debugEnabled()) {
-#  ifdef JS_CODEGEN_ARM64
+#ifdef JS_CODEGEN_ARM64
     static_assert(DebugFrame::offsetOfFrame() % WasmStackAlignment == 0,
                   "aligned");
-#  endif
+#endif
     masm.reserveStack(DebugFrame::offsetOfFrame());
     if (!stackMapGenerator_.machineStackTracker.pushNonGCPointers(
             DebugFrame::offsetOfFrame() / sizeof(void*))) {
@@ -655,11 +662,11 @@ bool BaseCompiler::beginFunction() {
       case MIRType::Float32:
         fr.storeLocalF32(RegF32(i->fpu()), l);
         break;
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
       case MIRType::Simd128:
         fr.storeLocalV128(RegV128(i->fpu()), l);
         break;
-#  endif
+#endif
       default:
         MOZ_CRASH("Function argument type");
     }
@@ -745,20 +752,20 @@ bool BaseCompiler::endFunction() {
     restoreRegisterReturnValues(resultType);
   }
 
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
   // To satisy instance extent invariant we need to reload InstanceReg because
   // baseline can clobber it.
   fr.loadInstancePtr(InstanceReg);
-#  endif
+#endif
   perfSpewer_.recordOffset(masm, "Epilogue");
   GenerateFunctionEpilogue(masm, fr.fixedAllocSize(), &offsets_);
 
-#  if defined(JS_ION_PERF)
+#if defined(JS_ION_PERF)
   // FIXME - profiling code missing.  No bug for this.
 
   // Note the end of the inline code and start of the OOL code.
   // gen->perfSpewer().noteEndInlineCode(masm);
-#  endif
+#endif
   JitSpew(JitSpew_Codegen, "# endFunction: end of function epilogue");
 
   JitSpew(JitSpew_Codegen, "# endFunction: start of OOL code");
@@ -823,9 +830,9 @@ void BaseCompiler::insertBreakablePoint(CallSiteKind kind) {
   // registers.
   MOZ_ASSERT(!hasLiveRegsOnStk());
 
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
   fr.loadInstancePtr(InstanceReg);
-#  endif
+#endif
 
   // The breakpoint code must call the breakpoint handler installed on the
   // instance if it is not null.  There is one breakable point before
@@ -846,7 +853,7 @@ void BaseCompiler::insertBreakablePoint(CallSiteKind kind) {
   //
   // The conditional call goes to a stub attached to the function that performs
   // further filtering before calling the breakpoint handler.
-#  if defined(JS_CODEGEN_X64)
+#if defined(JS_CODEGEN_X64)
   // REX 83 MODRM OFFS IB
   static_assert(Instance::offsetOfDebugStub() < 128);
   masm.cmpq(Imm32(0),
@@ -864,7 +871,7 @@ void BaseCompiler::insertBreakablePoint(CallSiteKind kind) {
 
   // Branch destination
   MOZ_ASSERT_IF(!masm.oom(), masm.currentOffset() == uint32_t(L.offset()));
-#  elif defined(JS_CODEGEN_X86)
+#elif defined(JS_CODEGEN_X86)
   // 83 MODRM OFFS IB
   static_assert(Instance::offsetOfDebugStub() < 128);
   masm.cmpl(Imm32(0),
@@ -882,7 +889,7 @@ void BaseCompiler::insertBreakablePoint(CallSiteKind kind) {
 
   // Branch destination
   MOZ_ASSERT_IF(!masm.oom(), masm.currentOffset() == uint32_t(L.offset()));
-#  elif defined(JS_CODEGEN_ARM64)
+#elif defined(JS_CODEGEN_ARM64)
   ScratchPtr scratch(*this);
   ARMRegister tmp(scratch, 64);
   Label L;
@@ -893,15 +900,15 @@ void BaseCompiler::insertBreakablePoint(CallSiteKind kind) {
   masm.append(CallSiteDesc(iter_.lastOpcodeOffset(), kind),
               CodeOffset(masm.currentOffset()));
   masm.bind(&L);
-#  elif defined(JS_CODEGEN_ARM)
+#elif defined(JS_CODEGEN_ARM)
   ScratchPtr scratch(*this);
   masm.loadPtr(Address(InstanceReg, Instance::offsetOfDebugStub()), scratch);
   masm.ma_orr(scratch, scratch, SetCC);
   masm.ma_bl(&perFunctionDebugStub_, Assembler::NonZero);
   masm.append(CallSiteDesc(iter_.lastOpcodeOffset(), kind),
               CodeOffset(masm.currentOffset()));
-#  elif defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_MIPS64) || \
-      defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_MIPS64) || \
+    defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_PPC64)
   ScratchPtr scratch(*this);
   Label L;
   masm.loadPtr(Address(InstanceReg, Instance::offsetOfDebugStub()), scratch);
@@ -909,9 +916,9 @@ void BaseCompiler::insertBreakablePoint(CallSiteKind kind) {
   const CodeOffset retAddr = masm.call(&perFunctionDebugStub_);
   masm.append(CallSiteDesc(iter_.lastOpcodeOffset(), kind), retAddr);
   masm.bind(&L);
-#  else
+#else
   MOZ_CRASH("BaseCompiler platform hook: insertBreakablePoint");
-#  endif
+#endif
 }
 
 void BaseCompiler::insertPerFunctionDebugStub() {
@@ -929,7 +936,7 @@ void BaseCompiler::insertPerFunctionDebugStub() {
   Label L;
   masm.bind(&perFunctionDebugStub_);
 
-#  if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
+#if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
   {
     ScratchPtr scratch(*this);
 
@@ -945,7 +952,7 @@ void BaseCompiler::insertPerFunctionDebugStub() {
     // Fast path: return to the execution.
     masm.ret();
   }
-#  elif defined(JS_CODEGEN_ARM64)
+#elif defined(JS_CODEGEN_ARM64)
   {
     ScratchPtr scratch(*this);
 
@@ -956,7 +963,7 @@ void BaseCompiler::insertPerFunctionDebugStub() {
                       Imm32(1 << (func_.index % 32)), &L);
     masm.abiret();
   }
-#  elif defined(JS_CODEGEN_ARM)
+#elif defined(JS_CODEGEN_ARM)
   {
     // We must be careful not to use the SecondScratchRegister, which usually
     // is LR, as LR is live here.  This means avoiding masm abstractions such
@@ -974,8 +981,8 @@ void BaseCompiler::insertPerFunctionDebugStub() {
     masm.ma_tst(tmp2, Imm32(1 << func_.index % 32), tmp1, Assembler::Always);
     masm.ma_bx(lr, Assembler::Zero);
   }
-#  elif defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_MIPS64) || \
-      defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_MIPS64) || \
+    defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_PPC64)
   {
     ScratchPtr scratch(*this);
 
@@ -986,9 +993,9 @@ void BaseCompiler::insertPerFunctionDebugStub() {
                       Imm32(1 << (func_.index % 32)), &L);
     masm.abiret();
   }
-#  else
+#else
   MOZ_CRASH("BaseCompiler platform hook: endFunction");
-#  endif
+#endif
 
   // Jump to the per-module debug stub, which calls onwards to C++ land.
   masm.bind(&L);
@@ -1002,11 +1009,11 @@ void BaseCompiler::saveRegisterReturnValues(const ResultType& resultType) {
   for (ABIResultIter i(resultType); !i.done(); i.next()) {
     const ABIResult result = i.cur();
     if (!result.inRegister()) {
-#  ifdef DEBUG
+#ifdef DEBUG
       for (i.next(); !i.done(); i.next()) {
         MOZ_ASSERT(!i.cur().inRegister());
       }
-#  endif
+#endif
       break;
     }
 
@@ -1036,12 +1043,12 @@ void BaseCompiler::saveRegisterReturnValues(const ResultType& resultType) {
         break;
       }
       case ValType::V128:
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
         masm.storeUnalignedSimd128(RegV128(result.fpr()), dest);
         break;
-#  else
+#else
         MOZ_CRASH("No SIMD support");
-#  endif
+#endif
     }
     registerResultIdx++;
   }
@@ -1054,11 +1061,11 @@ void BaseCompiler::restoreRegisterReturnValues(const ResultType& resultType) {
   for (ABIResultIter i(resultType); !i.done(); i.next()) {
     const ABIResult result = i.cur();
     if (!result.inRegister()) {
-#  ifdef DEBUG
+#ifdef DEBUG
       for (i.next(); !i.done(); i.next()) {
         MOZ_ASSERT(!i.cur().inRegister());
       }
-#  endif
+#endif
       break;
     }
     size_t resultOffset =
@@ -1081,12 +1088,12 @@ void BaseCompiler::restoreRegisterReturnValues(const ResultType& resultType) {
         masm.loadPtr(src, RegRef(result.gpr()));
         break;
       case ValType::V128:
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
         masm.loadUnalignedSimd128(src, RegV128(result.fpr()));
         break;
-#  else
+#else
         MOZ_CRASH("No SIMD support");
-#  endif
+#endif
     }
   }
 }
@@ -1126,40 +1133,40 @@ class OutOfLineRequestTierUp : public OutOfLineCode {
     // official InstanceReg at this point, but InstanceReg itself might hold
     // arbitrary other live data.  Hence, if necessary, swap `instance_` and
     // InstanceReg before the call and swap them back after it.
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
     if (Register(instance_) != InstanceReg) {
-#    ifdef JS_CODEGEN_X86
+#  ifdef JS_CODEGEN_X86
       // On x86_32 this is easy.
       masm->xchgl(instance_, InstanceReg);
-#    elif JS_CODEGEN_ARM
+#  elif JS_CODEGEN_ARM
       masm->mov(instance_,
                 scratch_.value());  // note, destination is second arg
       masm->mov(InstanceReg, instance_);
       masm->mov(scratch_.value(), InstanceReg);
-#    else
+#  else
       MOZ_CRASH("BaseCompiler::OutOfLineRequestTierUp #1");
-#    endif
-    }
 #  endif
+    }
+#endif
     // Call the stub
     const CodeOffset retAddr =
         masm->call(Address(InstanceReg, Instance::offsetOfRequestTierUpStub()));
     masm->append(CallSiteDesc(lastOpcodeOffset_, CallSiteKind::RequestTierUp),
                  retAddr);
     // And swap again, if we swapped above.
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
     if (Register(instance_) != InstanceReg) {
-#    ifdef JS_CODEGEN_X86
+#  ifdef JS_CODEGEN_X86
       masm->xchgl(instance_, InstanceReg);
-#    elif JS_CODEGEN_ARM
+#  elif JS_CODEGEN_ARM
       masm->mov(instance_, scratch_.value());
       masm->mov(InstanceReg, instance_);
       masm->mov(scratch_.value(), InstanceReg);
-#    else
+#  else
       MOZ_CRASH("BaseCompiler::OutOfLineRequestTierUp #2");
-#    endif
-    }
 #  endif
+    }
+#endif
 
     masm->jump(rejoin());
   }
@@ -1194,23 +1201,23 @@ Maybe<CodeOffset> BaseCompiler::addHotnessCheck() {
   // all live registers.
   MOZ_ASSERT(!hasLiveRegsOnStk());
 
-#  ifdef RABALDR_PIN_INSTANCE
+#ifdef RABALDR_PIN_INSTANCE
   Register instance(InstanceReg);
-#  else
+#else
   // This seems to assume that any non-RABALDR_PIN_INSTANCE target is 32-bit
   ScratchI32 instance(*this);
   fr.loadInstancePtr(instance);
-#  endif
+#endif
 
   Address addressOfCounter = Address(
       instance, wasm::Instance::offsetInData(
                     codeMeta_.offsetOfFuncDefInstanceData(func_.index)));
 
-#  if JS_CODEGEN_ARM
+#if JS_CODEGEN_ARM
   Maybe<RegI32> scratch = Some(needI32());
-#  else
+#else
   Maybe<RegI32> scratch = Nothing();
-#  endif
+#endif
 
   OutOfLineCode* ool = addOutOfLineCode(new (alloc_) OutOfLineRequestTierUp(
       instance, scratch, iter_.lastOpcodeOffset()));
@@ -1297,11 +1304,11 @@ void BaseCompiler::popRegisterResults(ABIResultIter& iter) {
         popRef(RegRef(result.gpr()));
         break;
       case ValType::V128:
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
         popV128(RegV128(result.fpr()));
-#  else
+#else
         MOZ_CRASH("No SIMD support");
-#  endif
+#endif
     }
   }
 }
@@ -1405,12 +1412,12 @@ void BaseCompiler::popStackResults(ABIResultIter& iter, StackHeight stackBase) {
     Stk& v = stk_.back();
     switch (v.kind()) {
       case Stk::ConstI32:
-#  if defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
-      defined(JS_CODEGEN_RISCV64)
+#if defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
+    defined(JS_CODEGEN_RISCV64)
         fr.storeImmediatePtrToStack(v.i32val_, resultHeight, temp);
-#  else
+#else
         fr.storeImmediatePtrToStack(uint32_t(v.i32val_), resultHeight, temp);
-#  endif
+#endif
         break;
       case Stk::ConstF32:
         fr.storeImmediateF32ToStack(v.f32val_, resultHeight, temp);
@@ -1421,11 +1428,11 @@ void BaseCompiler::popStackResults(ABIResultIter& iter, StackHeight stackBase) {
       case Stk::ConstF64:
         fr.storeImmediateF64ToStack(v.f64val_, resultHeight, temp);
         break;
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
       case Stk::ConstV128:
         fr.storeImmediateV128ToStack(v.v128val_, resultHeight, temp);
         break;
-#  endif
+#endif
       case Stk::ConstRef:
         fr.storeImmediatePtrToStack(v.refval_, resultHeight, temp);
         break;
@@ -1548,12 +1555,12 @@ bool BaseCompiler::pushResults(ResultType type, StackHeight resultsBase) {
         pushI64(RegI64(result.gpr64()));
         break;
       case ValType::V128:
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
         pushV128(RegV128(result.fpr()));
         break;
-#  else
+#else
         MOZ_CRASH("No SIMD support");
-#  endif
+#endif
       case ValType::F32:
         pushF32(RegF32(result.fpr()));
         break;
@@ -1626,11 +1633,11 @@ void BaseCompiler::shuffleStackResultsBeforeBranch(StackHeight srcHeight,
     MOZ_ASSERT(stk_.length() >= type.length());
     ABIResultIter iter(type);
     for (; !iter.done(); iter.next()) {
-#  ifdef DEBUG
+#ifdef DEBUG
       const ABIResult& result = iter.cur();
       const Stk& v = stk_[stk_.length() - iter.index() - 1];
       MOZ_ASSERT(v.isMem() == result.onStack());
-#  endif
+#endif
     }
 
     stackResultBytes = iter.stackBytesConsumedSoFar();
@@ -1726,6 +1733,13 @@ void BaseCompiler::passArg(ValType type, const Stk& arg, FunctionCall* call) {
                                       argLoc.offsetFromArgBase()));
       } else {
         loadI32(arg, RegI32(argLoc.gpr()));
+#ifdef JS_CODEGEN_PPC64
+        // addi can sign-extend, which yields wrong values when the C++
+        // callee expects a uint32_t. Clear the upper 32 bits.
+        if (call->abiKind == ABIKind::System) {
+          masm.as_rldicl(argLoc.gpr(), argLoc.gpr(), 0, 32);
+        }
+#endif
       }
       break;
     }
@@ -1733,25 +1747,25 @@ void BaseCompiler::passArg(ValType type, const Stk& arg, FunctionCall* call) {
       ABIArg argLoc = call->abi.next(MIRType::Int64);
       if (argLoc.kind() == ABIArg::Stack) {
         ScratchI32 scratch(*this);
-#  ifdef JS_PUNBOX64
+#ifdef JS_PUNBOX64
         loadI64(arg, fromI32(scratch));
         masm.storePtr(scratch, Address(masm.getStackPointer(),
                                        argLoc.offsetFromArgBase()));
-#  else
+#else
         loadI64Low(arg, scratch);
         masm.store32(scratch, LowWord(Address(masm.getStackPointer(),
                                               argLoc.offsetFromArgBase())));
         loadI64High(arg, scratch);
         masm.store32(scratch, HighWord(Address(masm.getStackPointer(),
                                                argLoc.offsetFromArgBase())));
-#  endif
+#endif
       } else {
         loadI64(arg, RegI64(argLoc.gpr64()));
       }
       break;
     }
     case ValType::V128: {
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
       ABIArg argLoc = call->abi.next(MIRType::Simd128);
       switch (argLoc.kind()) {
         case ABIArg::Stack: {
@@ -1769,18 +1783,18 @@ void BaseCompiler::passArg(ValType type, const Stk& arg, FunctionCall* call) {
           loadV128(arg, RegV128(argLoc.fpu()));
           break;
         }
-#    if defined(JS_CODEGEN_REGISTER_PAIR)
+#  if defined(JS_CODEGEN_REGISTER_PAIR)
         case ABIArg::GPR_PAIR: {
           MOZ_CRASH("Unexpected parameter passing discipline");
         }
-#    endif
+#  endif
         case ABIArg::Uninitialized:
           MOZ_CRASH("Uninitialized ABIArg kind");
       }
       break;
-#  else
+#else
       MOZ_CRASH("No SIMD support");
-#  endif
+#endif
     }
     case ValType::F64: {
       ABIArg argLoc = call->abi.next(MIRType::Double);
@@ -1792,18 +1806,18 @@ void BaseCompiler::passArg(ValType type, const Stk& arg, FunctionCall* call) {
                                             argLoc.offsetFromArgBase()));
           break;
         }
-#  if defined(JS_CODEGEN_REGISTER_PAIR)
+#if defined(JS_CODEGEN_REGISTER_PAIR)
         case ABIArg::GPR_PAIR: {
-#    if defined(JS_CODEGEN_ARM)
+#  if defined(JS_CODEGEN_ARM)
           ScratchF64 scratch(*this);
           loadF64(arg, scratch);
           masm.ma_vxfer(scratch, argLoc.evenGpr(), argLoc.oddGpr());
           break;
-#    else
+#  else
           MOZ_CRASH("BaseCompiler platform hook: passArg F64 pair");
-#    endif
-        }
 #  endif
+        }
+#endif
         case ABIArg::FPU: {
           loadF64(arg, RegF64(argLoc.fpu()));
           break;
@@ -1836,11 +1850,11 @@ void BaseCompiler::passArg(ValType type, const Stk& arg, FunctionCall* call) {
           loadF32(arg, RegF32(argLoc.fpu()));
           break;
         }
-#  if defined(JS_CODEGEN_REGISTER_PAIR)
+#if defined(JS_CODEGEN_REGISTER_PAIR)
         case ABIArg::GPR_PAIR: {
           MOZ_CRASH("Unexpected parameter passing discipline");
         }
-#  endif
+#endif
         case ABIArg::Uninitialized:
           MOZ_CRASH("Uninitialized ABIArg kind");
       }
@@ -1899,9 +1913,9 @@ bool BaseCompiler::emitCallArgs(const ValTypeVector& argTypes, T results,
     }
   }
 
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
   fr.loadInstancePtr(InstanceReg);
-#  endif
+#endif
   return true;
 }
 
@@ -1994,13 +2008,13 @@ void BaseCompiler::pushBuiltinCallResult(const FunctionCall& call,
       pushF64(rv);
       break;
     }
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
     case MIRType::Simd128: {
       RegV128 rv = captureReturnedV128(call);
       pushV128(rv);
       break;
     }
-#  endif
+#endif
     case MIRType::WasmAnyRef: {
       RegRef rv = captureReturnedRef();
       pushRef(rv);
@@ -2068,12 +2082,12 @@ bool BaseCompiler::callIndirect(uint32_t funcTypeIndex, uint32_t tableIndex,
   }
 
   if (table.addressType() == AddressType::I64) {
-#  ifdef JS_PUNBOX64
+#ifdef JS_PUNBOX64
     RegI64 indexReg = RegI64(Register64(WasmTableCallIndexReg));
-#  else
+#else
     RegI64 indexReg =
         RegI64(Register64(WasmTableCallScratchReg0, WasmTableCallIndexReg));
-#  endif
+#endif
     loadI64(indexVal, indexReg);
     masm.branch64(
         Assembler::Condition::BelowOrEqual,
@@ -2092,7 +2106,7 @@ bool BaseCompiler::callIndirect(uint32_t funcTypeIndex, uint32_t tableIndex,
   }
 
   Label* nullCheckFailed = nullptr;
-#  ifndef WASM_HAS_HEAPREG
+#ifndef WASM_HAS_HEAPREG
   StackMap* nullTrapStackMap;
   if (!createAbortingOutOfLineTrapStackMap(&nullTrapStackMap)) {
     return false;
@@ -2103,7 +2117,7 @@ bool BaseCompiler::callIndirect(uint32_t funcTypeIndex, uint32_t tableIndex,
     return false;
   }
   nullCheckFailed = nullref->entry();
-#  endif
+#endif
   if (!tailCall) {
     masm.wasmCallIndirect(desc, callee, nullCheckFailed, fastCallOffset,
                           slowCallOffset);
@@ -2257,10 +2271,10 @@ CodeOffset BaseCompiler::builtinCall(SymbolicAddress builtin,
 CodeOffset BaseCompiler::builtinInstanceMethodCall(
     const SymbolicAddressSignature& builtin, const ABIArg& instanceArg,
     const FunctionCall& call) {
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
   // Builtin method calls assume the instance register has been set.
   fr.loadInstancePtr(InstanceReg);
-#  endif
+#endif
   CallSiteDesc desc(bytecodeOffset(), CallSiteKind::Symbolic);
   return masm.wasmCallBuiltinInstanceMethod(desc, instanceArg, builtin.identity,
                                             builtin.failureMode,
@@ -2373,98 +2387,100 @@ void BaseCompiler::finishTryNote(size_t tryNoteIndex) {
 // operation being targeted.
 
 RegI32 BaseCompiler::needRotate64Temp() {
-#  if defined(JS_CODEGEN_X86)
+#if defined(JS_CODEGEN_X86)
   return needI32();
-#  elif defined(JS_CODEGEN_X64) || defined(JS_CODEGEN_ARM) ||    \
-      defined(JS_CODEGEN_ARM64) || defined(JS_CODEGEN_MIPS64) || \
-      defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_X64) || defined(JS_CODEGEN_ARM) ||    \
+    defined(JS_CODEGEN_ARM64) || defined(JS_CODEGEN_MIPS64) || \
+    defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64)
   return RegI32::Invalid();
-#  else
+#else
   MOZ_CRASH("BaseCompiler platform hook: needRotate64Temp");
-#  endif
+#endif
 }
 
 void BaseCompiler::popAndAllocateForDivAndRemI32(RegI32* r0, RegI32* r1,
                                                  RegI32* reserved) {
-#  if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
+#if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
   // r0 must be eax, and edx will be clobbered.
   need2xI32(specific_.eax, specific_.edx);
   *r1 = popI32();
   *r0 = popI32ToSpecific(specific_.eax);
   *reserved = specific_.edx;
-#  else
+#else
   pop2xI32(r0, r1);
-#  endif
+#endif
 }
 
 static void QuotientI32(MacroAssembler& masm, RegI32 rs, RegI32 rsd,
                         RegI32 reserved, IsUnsigned isUnsigned) {
-#  if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
+#if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
   masm.quotient32(rsd, rs, rsd, reserved, isUnsigned);
-#  else
+#else
   masm.quotient32(rsd, rs, rsd, isUnsigned);
-#  endif
+#endif
 }
 
 static void RemainderI32(MacroAssembler& masm, RegI32 rs, RegI32 rsd,
                          RegI32 reserved, IsUnsigned isUnsigned) {
-#  if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
+#if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
   masm.remainder32(rsd, rs, rsd, reserved, isUnsigned);
-#  else
+#else
   masm.remainder32(rsd, rs, rsd, isUnsigned);
-#  endif
+#endif
 }
 
 void BaseCompiler::popAndAllocateForMulI64(RegI64* r0, RegI64* r1,
                                            RegI32* temp) {
-#  if defined(JS_CODEGEN_X64)
+#if defined(JS_CODEGEN_X64)
   pop2xI64(r0, r1);
-#  elif defined(JS_CODEGEN_X86)
+#elif defined(JS_CODEGEN_X86)
   // lhsDest must be edx:eax and rhs must not be that.
   needI64(specific_.edx_eax);
   *r1 = popI64();
   *r0 = popI64ToSpecific(specific_.edx_eax);
   *temp = needI32();
-#  elif defined(JS_CODEGEN_MIPS64)
+#elif defined(JS_CODEGEN_MIPS64)
   pop2xI64(r0, r1);
-#  elif defined(JS_CODEGEN_ARM)
+#elif defined(JS_CODEGEN_ARM)
   pop2xI64(r0, r1);
   *temp = needI32();
-#  elif defined(JS_CODEGEN_ARM64)
+#elif defined(JS_CODEGEN_ARM64)
   pop2xI64(r0, r1);
-#  elif defined(JS_CODEGEN_LOONG64)
+#elif defined(JS_CODEGEN_LOONG64)
   pop2xI64(r0, r1);
-#  elif defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_RISCV64)
   pop2xI64(r0, r1);
-#  else
+#elif defined(JS_CODEGEN_PPC64)
+  pop2xI64(r0, r1);
+#else
   MOZ_CRASH("BaseCompiler porting interface: popAndAllocateForMulI64");
-#  endif
+#endif
 }
 
-#  ifndef RABALDR_INT_DIV_I64_CALLOUT
+#ifndef RABALDR_INT_DIV_I64_CALLOUT
 
 void BaseCompiler::popAndAllocateForDivAndRemI64(RegI64* r0, RegI64* r1,
                                                  RegI64* reserved,
                                                  IsRemainder isRemainder) {
-#    if defined(JS_CODEGEN_X64)
+#  if defined(JS_CODEGEN_X64)
   // r0 must be rax, and rdx will be clobbered.
   need2xI64(specific_.rax, specific_.rdx);
   *r1 = popI64();
   *r0 = popI64ToSpecific(specific_.rax);
   *reserved = specific_.rdx;
-#    elif defined(JS_CODEGEN_ARM64)
+#  elif defined(JS_CODEGEN_ARM64)
   pop2xI64(r0, r1);
   if (isRemainder) {
     *reserved = needI64();
   }
-#    else
+#  else
   pop2xI64(r0, r1);
-#    endif
+#  endif
 }
 
 static void QuotientI64(MacroAssembler& masm, RegI64 rhs, RegI64 srcDest,
                         RegI64 reserved, IsUnsigned isUnsigned) {
-#    if defined(JS_CODEGEN_X64)
+#  if defined(JS_CODEGEN_X64)
   // The caller must set up the following situation.
   MOZ_ASSERT(srcDest.reg == rax);
   MOZ_ASSERT(reserved.reg == rdx);
@@ -2475,16 +2491,16 @@ static void QuotientI64(MacroAssembler& masm, RegI64 rhs, RegI64 srcDest,
     masm.cqo();
     masm.idivq(rhs.reg);
   }
-#    elif !defined(JS_CODEGEN_NONE) && !defined(JS_CODEGEN_WASM32)
+#  elif !defined(JS_CODEGEN_NONE) && !defined(JS_CODEGEN_WASM32)
   masm.quotient64(srcDest.reg, rhs.reg, srcDest.reg, isUnsigned);
-#    else
+#  else
   MOZ_CRASH("BaseCompiler platform hook: quotientI64");
-#    endif
+#  endif
 }
 
 static void RemainderI64(MacroAssembler& masm, RegI64 rhs, RegI64 srcDest,
                          RegI64 reserved, IsUnsigned isUnsigned) {
-#    if defined(JS_CODEGEN_X64)
+#  if defined(JS_CODEGEN_X64)
   // The caller must set up the following situation.
   MOZ_ASSERT(srcDest.reg == rax);
   MOZ_ASSERT(reserved.reg == rdx);
@@ -2497,101 +2513,101 @@ static void RemainderI64(MacroAssembler& masm, RegI64 rhs, RegI64 srcDest,
     masm.idivq(rhs.reg);
   }
   masm.movq(rdx, rax);
-#    elif !defined(JS_CODEGEN_NONE) && !defined(JS_CODEGEN_WASM32)
+#  elif !defined(JS_CODEGEN_NONE) && !defined(JS_CODEGEN_WASM32)
   masm.remainder64(srcDest.reg, rhs.reg, srcDest.reg, isUnsigned);
-#    else
+#  else
   MOZ_CRASH("BaseCompiler platform hook: remainderI64");
-#    endif
+#  endif
 }
 
-#  endif  // RABALDR_INT_DIV_I64_CALLOUT
+#endif  // RABALDR_INT_DIV_I64_CALLOUT
 
 RegI32 BaseCompiler::popI32RhsForShift() {
-#  if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
+#if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
   // r1 must be ecx for a variable shift, unless BMI2 is available.
   if (!Assembler::HasBMI2()) {
     return popI32(specific_.ecx);
   }
-#  endif
+#endif
   RegI32 r = popI32();
-#  if defined(JS_CODEGEN_ARM)
+#if defined(JS_CODEGEN_ARM)
   masm.and32(Imm32(31), r);
-#  endif
+#endif
   return r;
 }
 
 RegI32 BaseCompiler::popI32RhsForShiftI64() {
-#  if defined(JS_CODEGEN_X86)
+#if defined(JS_CODEGEN_X86)
   // A limitation in the x86 masm requires ecx here
   return popI32(specific_.ecx);
-#  elif defined(JS_CODEGEN_X64)
+#elif defined(JS_CODEGEN_X64)
   if (!Assembler::HasBMI2()) {
     return popI32(specific_.ecx);
   }
   return popI32();
-#  else
+#else
   return popI32();
-#  endif
+#endif
 }
 
 RegI64 BaseCompiler::popI64RhsForShift() {
-#  if defined(JS_CODEGEN_X86)
+#if defined(JS_CODEGEN_X86)
   // r1 must be ecx for a variable shift.
   needI32(specific_.ecx);
   return popI64ToSpecific(widenI32(specific_.ecx));
-#  else
-#    if defined(JS_CODEGEN_X64)
+#else
+#  if defined(JS_CODEGEN_X64)
   // r1 must be rcx for a variable shift, unless BMI2 is available.
   if (!Assembler::HasBMI2()) {
     needI64(specific_.rcx);
     return popI64ToSpecific(specific_.rcx);
   }
-#    endif
+#  endif
   // No masking is necessary on 64-bit platforms, and on arm32 the masm
   // implementation masks.
   return popI64();
-#  endif
+#endif
 }
 
 RegI32 BaseCompiler::popI32RhsForRotate() {
-#  if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
+#if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
   // r1 must be ecx for a variable rotate.
   return popI32(specific_.ecx);
-#  else
+#else
   return popI32();
-#  endif
+#endif
 }
 
 RegI64 BaseCompiler::popI64RhsForRotate() {
-#  if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
+#if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
   // r1 must be ecx for a variable rotate.
   needI32(specific_.ecx);
   return popI64ToSpecific(widenI32(specific_.ecx));
-#  else
+#else
   return popI64();
-#  endif
+#endif
 }
 
 void BaseCompiler::popI32ForSignExtendI64(RegI64* r0) {
-#  if defined(JS_CODEGEN_X86)
+#if defined(JS_CODEGEN_X86)
   // r0 must be edx:eax for cdq
   need2xI32(specific_.edx, specific_.eax);
   *r0 = specific_.edx_eax;
   popI32ToSpecific(specific_.eax);
-#  else
+#else
   *r0 = widenI32(popI32());
-#  endif
+#endif
 }
 
 void BaseCompiler::popI64ForSignExtendI64(RegI64* r0) {
-#  if defined(JS_CODEGEN_X86)
+#if defined(JS_CODEGEN_X86)
   // r0 must be edx:eax for cdq
   need2xI32(specific_.edx, specific_.eax);
   // Low on top, high underneath
   *r0 = popI64ToSpecific(specific_.edx_eax);
-#  else
+#else
   *r0 = popI64();
-#  endif
+#endif
 }
 
 class OutOfLineTruncateCheckF32OrF64ToI32 : public OutOfLineCode {
@@ -2676,14 +2692,14 @@ class OutOfLineTruncateCheckF32OrF64ToI64 : public OutOfLineCode {
   }
 };
 
-#  ifndef RABALDR_FLOAT_TO_I64_CALLOUT
+#ifndef RABALDR_FLOAT_TO_I64_CALLOUT
 
 RegF64 BaseCompiler::needTempForFloatingToI64(TruncFlags flags) {
-#    if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
+#  if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
   if (flags & TRUNC_UNSIGNED) {
     return needF64();
   }
-#    endif
+#  endif
   return RegF64::Invalid();
 }
 
@@ -2725,18 +2741,18 @@ bool BaseCompiler::truncateF64ToI64(RegF64 src, RegI64 dest, TruncFlags flags,
   return true;
 }
 
-#  endif  // RABALDR_FLOAT_TO_I64_CALLOUT
+#endif  // RABALDR_FLOAT_TO_I64_CALLOUT
 
-#  ifndef RABALDR_I64_TO_FLOAT_CALLOUT
+#ifndef RABALDR_I64_TO_FLOAT_CALLOUT
 
 RegI32 BaseCompiler::needConvertI64ToFloatTemp(ValType to, bool isUnsigned) {
   bool needs = false;
   if (to == ValType::F64) {
     needs = isUnsigned && masm.convertUInt64ToDoubleNeedsTemp();
   } else {
-#    if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
+#  if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
     needs = true;
-#    endif
+#  endif
   }
   return needs ? needI32() : RegI32::Invalid();
 }
@@ -2759,7 +2775,7 @@ void BaseCompiler::convertI64ToF64(RegI64 src, bool isUnsigned, RegF64 dest,
   }
 }
 
-#  endif  // RABALDR_I64_TO_FLOAT_CALLOUT
+#endif  // RABALDR_I64_TO_FLOAT_CALLOUT
 
 //////////////////////////////////////////////////////////////////////
 //
@@ -2767,11 +2783,11 @@ void BaseCompiler::convertI64ToF64(RegI64 src, bool isUnsigned, RegF64 dest,
 
 Address BaseCompiler::addressOfGlobalVar(const GlobalDesc& global, RegPtr tmp) {
   uint32_t globalToInstanceOffset = Instance::offsetInData(global.offset());
-#  ifdef RABALDR_PIN_INSTANCE
+#ifdef RABALDR_PIN_INSTANCE
   movePtr(RegPtr(InstanceReg), tmp);
-#  else
+#else
   fr.loadInstancePtr(tmp);
-#  endif
+#endif
   if (global.isIndirect()) {
     masm.loadPtr(Address(tmp, globalToInstanceOffset), tmp);
     return Address(tmp, 0);
@@ -2863,15 +2879,18 @@ static void CtzI32(MacroAssembler& masm, RegI32 rsd) {
 
 // Currently common to PopcntI32 and PopcntI64
 static RegI32 PopcntTemp(BaseCompiler& bc) {
-#  if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
+#if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
   return AssemblerX86Shared::HasPOPCNT() ? RegI32::Invalid() : bc.needI32();
-#  elif defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_ARM64) ||    \
-      defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
-      defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_ARM64) ||    \
+    defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
+    defined(JS_CODEGEN_RISCV64)
   return bc.needI32();
-#  else
+#elif defined(JS_CODEGEN_PPC64)
+  // PPC64 has native popcntd/popcntw; no temp register needed.
+  return RegI32::Invalid();
+#else
   MOZ_CRASH("BaseCompiler platform hook: PopcntTemp");
-#  endif
+#endif
 }
 
 static void PopcntI32(BaseCompiler& bc, RegI32 rsd, RegI32 temp) {
@@ -2999,13 +3018,13 @@ static void ShrUImmI64(MacroAssembler& masm, int64_t c, RegI64 rsd) {
 }
 
 static void EqzI64(MacroAssembler& masm, RegI64 rs, RegI32 rd) {
-#  ifdef JS_PUNBOX64
+#ifdef JS_PUNBOX64
   masm.cmpPtrSet(Assembler::Equal, rs.reg, ImmWord(0), rd);
-#  else
+#else
   MOZ_ASSERT(rs.low == rd);
   masm.or32(rs.high, rs.low);
   masm.cmp32Set(Assembler::Equal, rs.low, Imm32(0), rd);
-#  endif
+#endif
 }
 
 static void AddF64(MacroAssembler& masm, RegF64 rs, RegF64 rsd) {
@@ -3028,11 +3047,11 @@ static void MinF64(BaseCompiler& bc, RegF64 rs, RegF64 rsd) {
   // Convert signaling NaN to quiet NaNs.
   //
   // TODO / OPTIMIZE (bug 1316824): see comment in MinF32.
-#  ifdef RABALDR_SCRATCH_F64
+#ifdef RABALDR_SCRATCH_F64
   ScratchF64 zero(bc.ra);
-#  else
+#else
   ScratchF64 zero(bc.masm);
-#  endif
+#endif
   bc.masm.loadConstantDouble(0, zero);
   bc.masm.subDouble(zero, rsd);
   bc.masm.subDouble(zero, rs);
@@ -3043,11 +3062,11 @@ static void MaxF64(BaseCompiler& bc, RegF64 rs, RegF64 rsd) {
   // Convert signaling NaN to quiet NaNs.
   //
   // TODO / OPTIMIZE (bug 1316824): see comment in MinF32.
-#  ifdef RABALDR_SCRATCH_F64
+#ifdef RABALDR_SCRATCH_F64
   ScratchF64 zero(bc.ra);
-#  else
+#else
   ScratchF64 zero(bc.masm);
-#  endif
+#endif
   bc.masm.loadConstantDouble(0, zero);
   bc.masm.subDouble(zero, rsd);
   bc.masm.subDouble(zero, rs);
@@ -3095,11 +3114,11 @@ static void MinF32(BaseCompiler& bc, RegF32 rs, RegF32 rsd) {
   //
   // TODO / OPTIMIZE (bug 1316824): Don't do this if one of the operands
   // is known to be a constant.
-#  ifdef RABALDR_SCRATCH_F32
+#ifdef RABALDR_SCRATCH_F32
   ScratchF32 zero(bc.ra);
-#  else
+#else
   ScratchF32 zero(bc.masm);
-#  endif
+#endif
   bc.masm.loadConstantFloat32(0.f, zero);
   bc.masm.subFloat32(zero, rsd);
   bc.masm.subFloat32(zero, rs);
@@ -3110,11 +3129,11 @@ static void MaxF32(BaseCompiler& bc, RegF32 rs, RegF32 rsd) {
   // Convert signaling NaN to quiet NaNs.
   //
   // TODO / OPTIMIZE (bug 1316824): see comment in MinF32.
-#  ifdef RABALDR_SCRATCH_F32
+#ifdef RABALDR_SCRATCH_F32
   ScratchF32 zero(bc.ra);
-#  else
+#else
   ScratchF32 zero(bc.masm);
-#  endif
+#endif
   bc.masm.loadConstantFloat32(0.f, zero);
   bc.masm.subFloat32(zero, rsd);
   bc.masm.subFloat32(zero, rs);
@@ -3141,7 +3160,7 @@ static void SqrtF32(MacroAssembler& masm, RegF32 rsd) {
   masm.sqrtFloat32(rsd, rsd);
 }
 
-#  ifndef RABALDR_I64_TO_FLOAT_CALLOUT
+#ifndef RABALDR_I64_TO_FLOAT_CALLOUT
 static void ConvertI64ToF32(MacroAssembler& masm, RegI64 rs, RegF32 rd) {
   masm.convertInt64ToFloat32(rs, rd);
 }
@@ -3149,7 +3168,7 @@ static void ConvertI64ToF32(MacroAssembler& masm, RegI64 rs, RegF32 rd) {
 static void ConvertI64ToF64(MacroAssembler& masm, RegI64 rs, RegF64 rd) {
   masm.convertInt64ToDouble(rs, rd);
 }
-#  endif
+#endif
 
 static void ReinterpretF32AsI32(MacroAssembler& masm, RegF32 rs, RegI32 rd) {
   masm.moveFloat32ToGPR(rs, rd);
@@ -3192,14 +3211,14 @@ static void ReinterpretI64AsF64(MacroAssembler& masm, RegI64 rs, RegF64 rd) {
 }
 
 static void ExtendI32_8(BaseCompiler& bc, RegI32 rsd) {
-#  ifdef JS_CODEGEN_X86
+#ifdef JS_CODEGEN_X86
   if (!bc.ra.isSingleByteI32(rsd)) {
     ScratchI8 scratch(bc.ra);
     bc.masm.move32(rsd, scratch);
     bc.masm.move8SignExtend(scratch, rsd);
     return;
   }
-#  endif
+#endif
   bc.masm.move8SignExtend(rsd, rsd);
 }
 
@@ -3331,7 +3350,7 @@ void BaseCompiler::emitRemainderU32() {
   }
 }
 
-#  ifndef RABALDR_INT_DIV_I64_CALLOUT
+#ifndef RABALDR_INT_DIV_I64_CALLOUT
 void BaseCompiler::emitQuotientI64() {
   int64_t c;
   uint_fast8_t power;
@@ -3428,7 +3447,7 @@ void BaseCompiler::emitRemainderU64() {
     pushI64(r);
   }
 }
-#  endif  // RABALDR_INT_DIV_I64_CALLOUT
+#endif  // RABALDR_INT_DIV_I64_CALLOUT
 
 void BaseCompiler::emitRotrI64() {
   int64_t c;
@@ -3502,7 +3521,7 @@ bool BaseCompiler::emitTruncateF64ToI32() {
   return true;
 }
 
-#  ifndef RABALDR_FLOAT_TO_I64_CALLOUT
+#ifndef RABALDR_FLOAT_TO_I64_CALLOUT
 template <TruncFlags flags>
 bool BaseCompiler::emitTruncateF32ToI64() {
   RegF32 rs = popF32();
@@ -3530,7 +3549,7 @@ bool BaseCompiler::emitTruncateF64ToI64() {
   pushI64(rd);
   return true;
 }
-#  endif  // RABALDR_FLOAT_TO_I64_CALLOUT
+#endif  // RABALDR_FLOAT_TO_I64_CALLOUT
 
 void BaseCompiler::emitExtendI64_8() {
   RegI64 r;
@@ -3567,7 +3586,7 @@ void BaseCompiler::emitExtendU32ToI64() {
   pushI64(rd);
 }
 
-#  ifndef RABALDR_I64_TO_FLOAT_CALLOUT
+#ifndef RABALDR_I64_TO_FLOAT_CALLOUT
 void BaseCompiler::emitConvertU64ToF32() {
   RegI64 rs = popI64();
   RegF32 rd = needF32();
@@ -3587,7 +3606,7 @@ void BaseCompiler::emitConvertU64ToF64() {
   freeI64(rs);
   pushF64(rd);
 }
-#  endif  // RABALDR_I64_TO_FLOAT_CALLOUT
+#endif  // RABALDR_I64_TO_FLOAT_CALLOUT
 
 ////////////////////////////////////////////////////////////
 //
@@ -3764,14 +3783,14 @@ bool BaseCompiler::sniffConditionalControlCmp(Cond compareOp,
   MOZ_ASSERT(latentOp_ == LatentOp::None,
              "Latent comparison state not properly reset");
 
-#  ifdef JS_CODEGEN_X86
+#ifdef JS_CODEGEN_X86
   // On x86, latent i64 binary comparisons use too many registers: the
   // reserved join register and the lhs and rhs operands require six, but we
   // only have five.
   if (operandType == ValType::I64) {
     return false;
   }
-#  endif
+#endif
 
   // No optimization for pointer compares yet.
   if (operandType.isRefRepr()) {
@@ -4624,9 +4643,9 @@ bool BaseCompiler::emitTryTable() {
   // handling resume method. We keep it alive for use in loading the tag for
   // each catch handler.
   RegPtr instance = RegPtr(InstanceReg);
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
   needPtr(instance);
-#  endif
+#endif
 
   // Load exception and tag from instance, clearing it in the process.
   RegRef exn;
@@ -4654,9 +4673,9 @@ bool BaseCompiler::emitTryTable() {
       // Free all of the other registers
       freeRef(exnTag);
       freeRef(catchTag);
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
       freePtr(instance);
-#  endif
+#endif
 
       // Pop the results needed for the target branch and perform the jump
       popBlockResults(labelParams, target.stackHeight, ContinuationKind::Jump);
@@ -4683,9 +4702,9 @@ bool BaseCompiler::emitTryTable() {
     // The tags and instance are dead after we've had a match, free them
     freeRef(exnTag);
     freeRef(catchTag);
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
     freePtr(instance);
-#  endif
+#endif
 
     // Allocate a register to hold the exception data pointer
     RegPtr data = needPtr();
@@ -4729,14 +4748,14 @@ bool BaseCompiler::emitTryTable() {
           break;
         }
         case ValType::V128: {
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
           RegV128 reg = needV128();
           masm.loadUnalignedSimd128(Address(data, offset), reg);
           pushV128(reg);
           break;
-#  else
+#else
           MOZ_CRASH("No SIMD support");
-#  endif
+#endif
         }
         case ValType::Ref: {
           RegRef reg = needRef();
@@ -4771,18 +4790,18 @@ bool BaseCompiler::emitTryTable() {
     needRef(exn);
     needRef(exnTag);
     needRef(catchTag);
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
     needPtr(instance);
-#  endif
+#endif
   }
 
   if (!hadCatchAll) {
     // Free all registers, except for the exception
     freeRef(exnTag);
     freeRef(catchTag);
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
     freePtr(instance);
-#  endif
+#endif
 
     // If none of the tag checks succeed and there is no catch_all,
     // then we rethrow the exception
@@ -4794,9 +4813,9 @@ bool BaseCompiler::emitTryTable() {
     MOZ_ASSERT(isAvailableRef(exn));
     MOZ_ASSERT(isAvailableRef(exnTag));
     MOZ_ASSERT(isAvailableRef(catchTag));
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
     MOZ_ASSERT(isAvailablePtr(instance));
-#  endif
+#endif
   }
 
   // Reset stack height for skipLandingPad, and bind it
@@ -4946,14 +4965,14 @@ bool BaseCompiler::emitCatch() {
         break;
       }
       case ValType::V128: {
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
         RegV128 reg = needV128();
         masm.loadUnalignedSimd128(Address(data, offset), reg);
         pushV128(reg);
         break;
-#  else
+#else
         MOZ_CRASH("No SIMD support");
-#  endif
+#endif
       }
       case ValType::Ref: {
         RegRef reg = needRef();
@@ -5189,17 +5208,17 @@ bool BaseCompiler::emitThrow() {
   const TagOffsetVector& offsets = tagDesc.type->exceptionArgOffsets();
 
   // Load the tag object
-#  ifdef RABALDR_PIN_INSTANCE
+#ifdef RABALDR_PIN_INSTANCE
   RegPtr instance(InstanceReg);
-#  else
+#else
   RegPtr instance = needPtr();
   fr.loadInstancePtr(instance);
-#  endif
+#endif
   RegRef tag = needRef();
   loadTag(instance, tagIndex, tag);
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
   freePtr(instance);
-#  endif
+#endif
 
   // Create the new exception object that we will throw.
   pushRef(tag);
@@ -5243,14 +5262,14 @@ bool BaseCompiler::emitThrow() {
         break;
       }
       case ValType::V128: {
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
         RegV128 reg = popV128();
         masm.storeUnalignedSimd128(reg, Address(data, offset));
         freeV128(reg);
         break;
-#  else
+#else
         MOZ_CRASH("No SIMD support");
-#  endif
+#endif
       }
       case ValType::Ref: {
         RegPtr valueAddr(PreBarrierReg);
@@ -5790,7 +5809,7 @@ bool BaseCompiler::emitUnaryMathBuiltinCall(SymbolicAddress callee,
   return true;
 }
 
-#  ifdef RABALDR_INT_DIV_I64_CALLOUT
+#ifdef RABALDR_INT_DIV_I64_CALLOUT
 bool BaseCompiler::emitDivOrModI64BuiltinCall(SymbolicAddress callee,
                                               ValType operandType) {
   MOZ_ASSERT(operandType == ValType::I64);
@@ -5830,9 +5849,9 @@ bool BaseCompiler::emitDivOrModI64BuiltinCall(SymbolicAddress callee,
   pushI64(srcDest);
   return true;
 }
-#  endif  // RABALDR_INT_DIV_I64_CALLOUT
+#endif  // RABALDR_INT_DIV_I64_CALLOUT
 
-#  ifdef RABALDR_I64_TO_FLOAT_CALLOUT
+#ifdef RABALDR_I64_TO_FLOAT_CALLOUT
 bool BaseCompiler::emitConvertInt64ToFloatingCallout(SymbolicAddress callee,
                                                      ValType operandType,
                                                      ValType resultType) {
@@ -5843,12 +5862,12 @@ bool BaseCompiler::emitConvertInt64ToFloatingCallout(SymbolicAddress callee,
   FunctionCall call(ABIKind::Wasm, RestoreState::None);
 
   masm.setupWasmABICall(callee);
-#    ifdef JS_PUNBOX64
+#  ifdef JS_PUNBOX64
   MOZ_CRASH("BaseCompiler platform hook: emitConvertInt64ToFloatingCallout");
-#    else
+#  else
   masm.passABIArg(input.high);
   masm.passABIArg(input.low);
-#    endif
+#  endif
   CodeOffset raOffset = masm.callWithABI(
       bytecodeOffset(), callee, mozilla::Some(fr.getInstancePtrOffset()),
       resultType == ValType::F32 ? ABIType::Float32 : ABIType::Float64);
@@ -5866,9 +5885,9 @@ bool BaseCompiler::emitConvertInt64ToFloatingCallout(SymbolicAddress callee,
 
   return true;
 }
-#  endif  // RABALDR_I64_TO_FLOAT_CALLOUT
+#endif  // RABALDR_I64_TO_FLOAT_CALLOUT
 
-#  ifdef RABALDR_FLOAT_TO_I64_CALLOUT
+#ifdef RABALDR_FLOAT_TO_I64_CALLOUT
 // `Callee` always takes a double, so a float32 input must be converted.
 bool BaseCompiler::emitConvertFloatingToInt64Callout(SymbolicAddress callee,
                                                      ValType operandType,
@@ -5937,7 +5956,7 @@ bool BaseCompiler::emitConvertFloatingToInt64Callout(SymbolicAddress callee,
 
   return true;
 }
-#  endif  // RABALDR_FLOAT_TO_I64_CALLOUT
+#endif  // RABALDR_FLOAT_TO_I64_CALLOUT
 
 bool BaseCompiler::emitGetLocal() {
   uint32_t slot;
@@ -5961,12 +5980,12 @@ bool BaseCompiler::emitGetLocal() {
       pushLocalI64(slot);
       break;
     case ValType::V128:
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
       pushLocalV128(slot);
       break;
-#  else
+#else
       MOZ_CRASH("No SIMD support");
-#  endif
+#endif
     case ValType::F64:
       pushLocalF64(slot);
       break;
@@ -6034,7 +6053,7 @@ bool BaseCompiler::emitSetOrTeeLocal(uint32_t slot) {
       break;
     }
     case ValType::V128: {
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
       RegV128 rv = popV128();
       syncLocal(slot);
       fr.storeLocalV128(rv, localFromSlot(slot, MIRType::Simd128));
@@ -6044,9 +6063,9 @@ bool BaseCompiler::emitSetOrTeeLocal(uint32_t slot) {
         pushV128(rv);
       }
       break;
-#  else
+#else
       MOZ_CRASH("No SIMD support");
-#  endif
+#endif
     }
     case ValType::Ref: {
       RegRef rv = popRef();
@@ -6112,11 +6131,11 @@ bool BaseCompiler::emitGetGlobal() {
       case ValType::Ref:
         pushRef(intptr_t(value.ref().forCompiledCode()));
         break;
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
       case ValType::V128:
         pushV128(value.v128());
         break;
-#  endif
+#endif
       default:
         MOZ_CRASH("Global constant type");
     }
@@ -6159,7 +6178,7 @@ bool BaseCompiler::emitGetGlobal() {
       pushRef(rv);
       break;
     }
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
     case ValType::V128: {
       RegV128 rv = needV128();
       ScratchPtr tmp(*this);
@@ -6167,7 +6186,7 @@ bool BaseCompiler::emitGetGlobal() {
       pushV128(rv);
       break;
     }
-#  endif
+#endif
     default:
       MOZ_CRASH("Global variable type");
       break;
@@ -6234,7 +6253,7 @@ bool BaseCompiler::emitSetGlobal() {
       freeRef(rv);
       break;
     }
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
     case ValType::V128: {
       RegV128 rv = popV128();
       ScratchPtr tmp(*this);
@@ -6242,7 +6261,7 @@ bool BaseCompiler::emitSetGlobal() {
       freeV128(rv);
       break;
     }
-#  endif
+#endif
     default:
       MOZ_CRASH("Global variable type");
       break;
@@ -6315,7 +6334,7 @@ bool BaseCompiler::emitSelect(bool typed) {
       break;
     }
     case ValType::I64: {
-#  ifdef JS_CODEGEN_X86
+#ifdef JS_CODEGEN_X86
       // There may be as many as four Int64 values in registers at a time: two
       // for the latent branch operands, and two for the true/false values we
       // normally pop before executing the branch.  On x86 this is one value
@@ -6342,7 +6361,7 @@ bool BaseCompiler::emitSelect(bool typed) {
       freeI32(temp);
       freeI64(rs);
       pushI64(r);
-#  else
+#else
       RegI64 r, rs;
       pop2xI64(&r, &rs);
       if (!emitBranchPerform(&b)) {
@@ -6352,7 +6371,7 @@ bool BaseCompiler::emitSelect(bool typed) {
       masm.bind(&done);
       freeI64(rs);
       pushI64(r);
-#  endif
+#endif
       break;
     }
     case ValType::F32: {
@@ -6379,7 +6398,7 @@ bool BaseCompiler::emitSelect(bool typed) {
       pushF64(r);
       break;
     }
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
     case ValType::V128: {
       RegV128 r, rs;
       pop2xV128(&r, &rs);
@@ -6392,7 +6411,7 @@ bool BaseCompiler::emitSelect(bool typed) {
       pushV128(r);
       break;
     }
-#  endif
+#endif
     case ValType::Ref: {
       RegRef r, rs;
       pop2xRef(&r, &rs);
@@ -6851,27 +6870,27 @@ bool BaseCompiler::memCopyCall(uint32_t dstMemIndex, uint32_t srcMemIndex) {
 
   // Pop the operands off of the stack and widen them
   RegI64 len = popAddressToInt64(lenAddressType);
-#  ifdef JS_CODEGEN_X86
+#ifdef JS_CODEGEN_X86
   {
     // Stash the length value to prevent running out of registers
     ScratchPtr scratch(*this);
     stashI64(scratch, len);
     freeI64(len);
   }
-#  endif
+#endif
   RegI64 srcIndex = popAddressToInt64(srcAddressType);
   RegI64 dstIndex = popAddressToInt64(dstAddressType);
 
   pushI64(dstIndex);
   pushI64(srcIndex);
-#  ifdef JS_CODEGEN_X86
+#ifdef JS_CODEGEN_X86
   {
     // Unstash the length value and push it back on the stack
     ScratchPtr scratch(*this);
     len = needI64();
     unstashI64(scratch, len);
   }
-#  endif
+#endif
   pushI64(len);
   pushI32(dstMemIndex);
   pushI32(srcMemIndex);
@@ -7161,9 +7180,9 @@ bool BaseCompiler::emitTableSetAnyRef(uint32_t tableIndex) {
 
   // x86 is one register too short for this operation, shuffle `value` back
   // onto the stack until it is needed.
-#  ifdef JS_CODEGEN_X86
+#ifdef JS_CODEGEN_X86
   pushRef(value);
-#  endif
+#endif
 
   fr.loadInstancePtr(instance);
   emitTableBoundsCheck(tableIndex, address, instance);
@@ -7175,9 +7194,9 @@ bool BaseCompiler::emitTableSetAnyRef(uint32_t tableIndex) {
   freePtr(elements);
   freePtr(instance);
 
-#  ifdef JS_CODEGEN_X86
+#ifdef JS_CODEGEN_X86
   value = popRef();
-#  endif
+#endif
 
   if (!emitBarrieredStore(Nothing(), valueAddr, value, PreBarrierKind::Normal,
                           PostBarrierKind::Precise)) {
@@ -7200,7 +7219,7 @@ bool BaseCompiler::emitI64AddSub128(bool isAdd) {
     return true;
   }
 
-#  ifdef JS_64BIT
+#ifdef JS_64BIT
   // All 64-bit targets.  Produce inline code.
   RegI64 temp = needI64();
   RegI64 xHi, xLo, yHi, yLo;
@@ -7224,7 +7243,7 @@ bool BaseCompiler::emitI64AddSub128(bool isAdd) {
   freeI64(xLo);
   freeI64(yLo);
 
-#  else
+#else
   // All 32-bit targets.  Call a helper function; doing it inline is too
   // difficult, given x86_32's lack of registers.  The arguments and return
   // value are passed in Instance::baselineScratchWords_[0..7]; see
@@ -7264,7 +7283,7 @@ bool BaseCompiler::emitI64AddSub128(bool isAdd) {
   pushI64(reg64);  // zHi
 
   freePtr(instance);
-#  endif  // JS_64BIT
+#endif  // JS_64BIT
 
   return true;
 }
@@ -7278,7 +7297,7 @@ bool BaseCompiler::emitI64MulWide(bool isSigned) {
     return true;
   }
 
-#  ifdef JS_CODEGEN_X64
+#ifdef JS_CODEGEN_X64
   // 64-bit Intel implementation.  Produce inline code.  The inputs need to be
   // in rax/rdx, and we also need three temporaries.
   need2xI64(specific_.rax, specific_.rdx);
@@ -7312,7 +7331,7 @@ bool BaseCompiler::emitI64MulWide(bool isSigned) {
   free(y);
   free(x);
 
-#  elif JS_64BIT
+#elif JS_64BIT
   // All other 64-bit targets.  Produce inline code.  We need just one
   // temporary.
   RegI64 y = popI64();
@@ -7331,7 +7350,7 @@ bool BaseCompiler::emitI64MulWide(bool isSigned) {
   free(x);
   free(y);
 
-#  else
+#else
   // All 32-bit targets.  Call a helper function.  The arguments and return
   // value are passed in Instance::baselineScratchWords_[0..4]; see
   // Instance::mulI64Wide for details.
@@ -7370,7 +7389,7 @@ bool BaseCompiler::emitI64MulWide(bool isSigned) {
   pushI64(reg64);  // zHi
 
   freePtr(instance);
-#  endif  // JS_64BIT
+#endif  // JS_64BIT
 
   return true;
 }
@@ -7394,26 +7413,26 @@ void BaseCompiler::emitPreBarrier(RegPtr valueAddr) {
   Label skipBarrier;
   ScratchPtr scratch(*this);
 
-#  ifdef RABALDR_PIN_INSTANCE
+#ifdef RABALDR_PIN_INSTANCE
   Register instance(InstanceReg);
-#  else
+#else
   Register instance(scratch);
   fr.loadInstancePtr(instance);
-#  endif
+#endif
 
   EmitWasmPreBarrierGuard(masm, instance, scratch, Address(valueAddr, 0),
                           &skipBarrier, mozilla::Nothing());
 
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
   fr.loadInstancePtr(instance);
-#  endif
-#  ifdef JS_CODEGEN_ARM64
+#endif
+#ifdef JS_CODEGEN_ARM64
   // The prebarrier stub assumes the PseudoStackPointer is set up.  It is OK
   // to just move the sp to x20 here because x20 is not being used by the
   // baseline compiler and need not be saved or restored.
   MOZ_ASSERT(!GeneralRegisterSet::All().hasRegisterIndex(x28.asUnsized()));
   masm.Mov(x28, sp);
-#  endif
+#endif
   // The prebarrier call preserves all volatile registers
   EmitWasmPreBarrierCallImmediate(masm, instance, scratch, valueAddr,
                                   /*valueOffset=*/0);
@@ -7432,12 +7451,12 @@ bool BaseCompiler::emitPostBarrierWholeCell(RegRef object, RegRef value,
   EmitWasmPostBarrierGuard(masm, mozilla::Some(object), temp, value,
                            &skipBarrier);
 
-#  ifdef RABALDR_PIN_INSTANCE
+#ifdef RABALDR_PIN_INSTANCE
   Register instance(InstanceReg);
-#  else
+#else
   Register instance(temp);
   fr.loadInstancePtr(instance);
-#  endif
+#endif
   CheckWholeCellLastElementCache(masm, instance, object, temp, &skipBarrier);
 
   movePtr(RegPtr(object), temp);
@@ -7582,13 +7601,13 @@ void BaseCompiler::emitBarrieredClear(RegPtr valueAddr) {
 RegPtr BaseCompiler::loadAllocSiteInstanceData(uint32_t allocSiteIndex) {
   RegPtr rp = needPtr();
   RegPtr instance;
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
   instance = rp;
   fr.loadInstancePtr(instance);
-#  else
+#else
   // We can use the pinned instance register.
   instance = RegPtr(InstanceReg);
-#  endif
+#endif
   masm.loadPtr(Address(instance, Instance::offsetOfAllocSites()), rp);
 
   ScratchI32 scratch(*this);
@@ -7607,15 +7626,15 @@ bool BaseCompiler::readAllocSiteIndex(uint32_t* index) {
 RegPtr BaseCompiler::loadSuperTypeVector(uint32_t typeIndex) {
   RegPtr rp = needPtr();
   RegPtr instance;
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
   // We need to load the instance register, but can use the destination
   // register as a temporary.
   instance = rp;
   fr.loadInstancePtr(rp);
-#  else
+#else
   // We can use the pinned instance register.
   instance = RegPtr(InstanceReg);
-#  endif
+#endif
   masm.loadPtr(
       Address(instance, Instance::offsetInData(
                             codeMeta_.offsetOfSuperTypeVector(typeIndex))),
@@ -7712,14 +7731,14 @@ void BaseCompiler::emitGcGet(StorageType type, FieldWideningOp wideningOp,
     case StorageType::I64: {
       MOZ_ASSERT(wideningOp == FieldWideningOp::None);
       RegI64 r = needI64();
-#  ifdef JS_64BIT
+#ifdef JS_64BIT
       FaultingCodeOffset fco = masm.load64(src, r);
       NullCheckPolicy::emitTrapSite(this, fco, TrapMachineInsn::Load64);
-#  else
+#else
       FaultingCodeOffsetPair fcop = masm.load64(src, r);
       NullCheckPolicy::emitTrapSite(this, fcop.first, TrapMachineInsn::Load32);
       NullCheckPolicy::emitTrapSite(this, fcop.second, TrapMachineInsn::Load32);
-#  endif
+#endif
       pushI64(r);
       break;
     }
@@ -7739,7 +7758,7 @@ void BaseCompiler::emitGcGet(StorageType type, FieldWideningOp wideningOp,
       pushF64(r);
       break;
     }
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
     case StorageType::V128: {
       MOZ_ASSERT(wideningOp == FieldWideningOp::None);
       RegV128 r = needV128();
@@ -7748,7 +7767,7 @@ void BaseCompiler::emitGcGet(StorageType type, FieldWideningOp wideningOp,
       pushV128(r);
       break;
     }
-#  endif
+#endif
     case StorageType::Ref: {
       MOZ_ASSERT(wideningOp == FieldWideningOp::None);
       RegRef r = needRef();
@@ -7783,15 +7802,15 @@ void BaseCompiler::emitGcSetScalar(const T& dst, StorageType type,
       break;
     }
     case StorageType::I64: {
-#  ifdef JS_64BIT
+#ifdef JS_64BIT
       FaultingCodeOffset fco = masm.store64(value.i64(), dst);
       NullCheckPolicy::emitTrapSite(this, fco, TrapMachineInsn::Store64);
-#  else
+#else
       FaultingCodeOffsetPair fcop = masm.store64(value.i64(), dst);
       NullCheckPolicy::emitTrapSite(this, fcop.first, TrapMachineInsn::Store32);
       NullCheckPolicy::emitTrapSite(this, fcop.second,
                                     TrapMachineInsn::Store32);
-#  endif
+#endif
       break;
     }
     case StorageType::F32: {
@@ -7804,13 +7823,13 @@ void BaseCompiler::emitGcSetScalar(const T& dst, StorageType type,
       NullCheckPolicy::emitTrapSite(this, fco, TrapMachineInsn::Store64);
       break;
     }
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
     case StorageType::V128: {
       FaultingCodeOffset fco = masm.storeUnalignedSimd128(value.v128(), dst);
       NullCheckPolicy::emitTrapSite(this, fco, TrapMachineInsn::Store128);
       break;
     }
-#  endif
+#endif
     default: {
       MOZ_CRASH("Unexpected field type");
     }
@@ -7936,14 +7955,14 @@ bool BaseCompiler::emitStructAlloc(uint32_t typeIndex, RegRef* object,
     RegPtr instance;
     *object = RegRef(ReturnReg);
     needRef(*object);
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
     // We reuse the result register for the instance.
     instance = needPtr();
     fr.loadInstancePtr(instance);
-#  else
+#else
     // We can use the pinned instance register.
     instance = RegPtr(InstanceReg);
-#  endif
+#endif
 
     RegPtr allocSite = loadAllocSiteInstanceData(allocSiteIndex);
 
@@ -7962,9 +7981,9 @@ bool BaseCompiler::emitStructAlloc(uint32_t typeIndex, RegRef* object,
     masm.jump(&success);
 
     masm.bind(&fail);
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
     freePtr(instance);
-#  endif
+#endif
     freeRef(*object);
     pushI32(int32_t(typeIndex));
     pushPtr(allocSite);
@@ -8216,15 +8235,15 @@ bool BaseCompiler::emitArrayAlloc(uint32_t typeIndex, RegRef object,
   sync();
 
   RegPtr instance;
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
   // We reuse the object register for the instance. This is ok because object is
   // not live until instance is dead.
   instance = needPtr();
   fr.loadInstancePtr(instance);
-#  else
+#else
   // We can use the pinned instance register.
   instance = RegPtr(InstanceReg);
-#  endif
+#endif
 
   RegPtr allocSite = loadAllocSiteInstanceData(allocSiteIndex);
 
@@ -8241,9 +8260,9 @@ bool BaseCompiler::emitArrayAlloc(uint32_t typeIndex, RegRef object,
   masm.jump(&success);
 
   masm.bind(&fail);
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
   freePtr(instance);
-#  endif
+#endif
   freeRef(object);
   pushI32(numElements);
   pushI32(int32_t(typeIndex));
@@ -8289,15 +8308,15 @@ bool BaseCompiler::emitArrayAllocFixed(uint32_t typeIndex, RegRef object,
   sync();
 
   RegPtr instance;
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
   // We reuse the object register for the instance. This is ok because object is
   // not live until instance is dead.
   instance = needPtr();
   fr.loadInstancePtr(instance);
-#  else
+#else
   // We can use the pinned instance register.
   instance = RegPtr(InstanceReg);
-#  endif
+#endif
 
   RegPtr allocSite = loadAllocSiteInstanceData(allocSiteIndex);
   RegPtr temp1 = needPtr();
@@ -8317,9 +8336,9 @@ bool BaseCompiler::emitArrayAllocFixed(uint32_t typeIndex, RegRef object,
   masm.jump(&success);
 
   masm.bind(&fail);
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
   freePtr(instance);
-#  endif
+#endif
   freeRef(object);
   pushI32(numElements);
   pushI32(int32_t(typeIndex));
@@ -8838,12 +8857,12 @@ bool BaseCompiler::emitArrayFill() {
   }
 
   // Set up a pointer to the Instance, so we can do manual spills/reloads
-#  ifdef RABALDR_PIN_INSTANCE
+#ifdef RABALDR_PIN_INSTANCE
   RegPtr instancePtr = RegPtr(InstanceReg);
-#  else
+#else
   RegPtr instancePtr = needPtr();
   fr.loadInstancePtr(instancePtr);
-#  endif
+#endif
 
   // Pull operands off the instance stack and stash the non-Any ones
   RegI32 numElements = popI32();
@@ -8877,11 +8896,11 @@ bool BaseCompiler::emitArrayFill() {
   // 3: instancePtr arrayNumElements index
 
   // Reload numElements into the reg that currently holds instancePtr
-#  ifdef RABALDR_PIN_INSTANCE
+#ifdef RABALDR_PIN_INSTANCE
   numElements = needI32();
-#  else
+#else
   numElements = RegI32(instancePtr);
-#  endif
+#endif
   unstashWord(instancePtr, 0, RegPtr(numElements));
   instancePtr = RegPtr::Invalid();
   // 3: arrayNumElements index numElements
@@ -8906,12 +8925,12 @@ bool BaseCompiler::emitArrayFill() {
   // 1: index
 
   // Re-set-up the instance pointer; we had to ditch it earlier.
-#  ifdef RABALDR_PIN_INSTANCE
+#ifdef RABALDR_PIN_INSTANCE
   instancePtr = RegPtr(InstanceReg);
-#  else
+#else
   instancePtr = needPtr();
   fr.loadInstancePtr(instancePtr);
-#  endif
+#endif
   // 2: index instancePtr
 
   // Reload rp
@@ -8920,12 +8939,12 @@ bool BaseCompiler::emitArrayFill() {
   // 3: index instancePtr rp
 
   // Drop instancePtr
-#  ifdef RABALDR_PIN_INSTANCE
+#ifdef RABALDR_PIN_INSTANCE
   instancePtr = RegPtr::Invalid();
-#  else
+#else
   freePtr(instancePtr);
   instancePtr = RegPtr::Invalid();
-#  endif
+#endif
   // 2: index rp
 
   // Acquire the data pointer from the object
@@ -8940,9 +8959,9 @@ bool BaseCompiler::emitArrayFill() {
     masm.lshift32(Imm32(shift), index);
     // `index` is a 32 bit value, so we must zero-extend it to 64 bits before
     // adding it on to `rdata`.
-#  ifdef JS_64BIT
+#ifdef JS_64BIT
     masm.move32To64ZeroExtend(index, widenI32(index));
-#  endif
+#endif
   }
   masm.addPtr(index, rdata);
   // `index` is not used after this point.
@@ -8958,24 +8977,24 @@ bool BaseCompiler::emitArrayFill() {
   // 2: rp rdata
 
   // Re-re-set-up the instance pointer; we had to ditch it earlier.
-#  ifdef RABALDR_PIN_INSTANCE
+#ifdef RABALDR_PIN_INSTANCE
   instancePtr = RegPtr(InstanceReg);
-#  else
+#else
   instancePtr = needPtr();
   fr.loadInstancePtr(instancePtr);
-#  endif
+#endif
   // 3: rp rdata instancePtr
 
   // And reload numElements.
-#  ifdef RABALDR_PIN_INSTANCE
+#ifdef RABALDR_PIN_INSTANCE
   numElements = needI32();
   unstashWord(instancePtr, 0, RegPtr(numElements));
   instancePtr = RegPtr::Invalid();
-#  else
+#else
   numElements = RegI32(instancePtr);
   unstashWord(instancePtr, 0, RegPtr(numElements));
   instancePtr = RegPtr::Invalid();
-#  endif
+#endif
   // 3: numElements rp rdata
 
   // Free the barrier reg after we've allocated all registers
@@ -9244,7 +9263,7 @@ bool BaseCompiler::emitExternConvertAny() {
 //
 // SIMD and Relaxed SIMD.
 
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
 
 // Emitter trampolines used by abstracted SIMD operations.  Naming here follows
 // the SIMD spec pretty closely.
@@ -9353,17 +9372,17 @@ static void MulF32x4(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
   masm.mulFloat32x4(rsd, rs, rsd);
 }
 
-#    if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
+#  if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
 static void MulI64x2(MacroAssembler& masm, RegV128 rs, RegV128 rsd,
                      RegV128 temp) {
   masm.mulInt64x2(rsd, rs, rsd, temp);
 }
-#    elif defined(JS_CODEGEN_ARM64)
+#  elif defined(JS_CODEGEN_ARM64)
 static void MulI64x2(MacroAssembler& masm, RegV128 rs, RegV128 rsd,
                      RegV128 temp1, RegV128 temp2) {
   masm.mulInt64x2(rsd, rs, rsd, temp1, temp2);
 }
-#    endif
+#  endif
 
 static void MulF64x2(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
   masm.mulFloat64x2(rsd, rs, rsd);
@@ -9377,7 +9396,7 @@ static void DivF64x2(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
   masm.divFloat64x2(rsd, rs, rsd);
 }
 
-#    if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
+#  if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
 static void MinF32x4(MacroAssembler& masm, RegV128 rs, RegV128 rsd,
                      RegV128 temp1, RegV128 temp2) {
   masm.minFloat32x4(rsd, rs, rsd, temp1, temp2);
@@ -9417,7 +9436,7 @@ static void PMaxF64x2(MacroAssembler& masm, RegV128 rsd, RegV128 rs,
                       RhsDestOp) {
   masm.pseudoMaxFloat64x2(rsd, rs);
 }
-#    elif defined(JS_CODEGEN_ARM64)
+#  elif defined(JS_CODEGEN_ARM64)
 static void MinF32x4(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
   masm.minFloat32x4(rs, rsd);
 }
@@ -9449,7 +9468,7 @@ static void PMaxF32x4(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
 static void PMaxF64x2(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
   masm.pseudoMaxFloat64x2(rs, rsd);
 }
-#    endif
+#  endif
 
 static void DotI16x8(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
   masm.widenDotInt16x8(rsd, rs, rsd);
@@ -9522,7 +9541,7 @@ static void CmpI32x4(MacroAssembler& masm, Assembler::Condition cond,
   masm.compareInt32x4(cond, rs, rsd);
 }
 
-#    if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
+#  if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
 static void CmpI64x2ForEquality(MacroAssembler& masm, Assembler::Condition cond,
                                 RegV128 rs, RegV128 rsd) {
   masm.compareForEqualityInt64x2(cond, rsd, rs, rsd);
@@ -9533,7 +9552,7 @@ static void CmpI64x2ForOrdering(MacroAssembler& masm, Assembler::Condition cond,
                                 RegV128 temp2) {
   masm.compareForOrderingInt64x2(cond, rsd, rs, rsd, temp1, temp2);
 }
-#    else
+#  else
 static void CmpI64x2ForEquality(MacroAssembler& masm, Assembler::Condition cond,
                                 RegV128 rs, RegV128 rsd) {
   masm.compareInt64x2(cond, rs, rsd);
@@ -9543,7 +9562,7 @@ static void CmpI64x2ForOrdering(MacroAssembler& masm, Assembler::Condition cond,
                                 RegV128 rs, RegV128 rsd) {
   masm.compareInt64x2(cond, rs, rsd);
 }
-#    endif  // JS_CODEGEN_X86 || JS_CODEGEN_X64
+#  endif  // JS_CODEGEN_X86 || JS_CODEGEN_X64
 
 static void CmpUI8x16(MacroAssembler& masm, Assembler::Condition cond,
                       RegV128 rs, RegV128 rsd) {
@@ -9674,7 +9693,7 @@ static void ShiftOpMask(MacroAssembler& masm, SimdOp op, RegI32 in,
   }
 }
 
-#    if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
+#  if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
 static void ShiftLeftI8x16(MacroAssembler& masm, RegI32 rs, RegV128 rsd,
                            RegI32 temp1, RegV128 temp2) {
   ShiftOpMask(masm, SimdOp::I8x16Shl, rs, temp1);
@@ -9740,7 +9759,7 @@ static void ShiftRightUI64x2(MacroAssembler& masm, RegI32 rs, RegV128 rsd,
   ShiftOpMask(masm, SimdOp::I64x2ShrU, rs, temp);
   masm.unsignedRightShiftInt64x2(temp, rsd);
 }
-#    elif defined(JS_CODEGEN_ARM64)
+#  elif defined(JS_CODEGEN_ARM64)
 static void ShiftLeftI8x16(MacroAssembler& masm, RegI32 rs, RegV128 rsd,
                            RegI32 temp) {
   ShiftOpMask(masm, SimdOp::I8x16Shl, rs, temp);
@@ -9812,7 +9831,7 @@ static void ShiftRightUI64x2(MacroAssembler& masm, RegI32 rs, RegV128 rsd,
   ShiftOpMask(masm, SimdOp::I64x2ShrU, rs, temp);
   masm.unsignedRightShiftInt64x2(rsd, temp, rsd);
 }
-#    endif
+#  endif
 
 static void AverageUI8x16(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
   masm.unsignedAverageInt8x16(rsd, rs, rsd);
@@ -9934,16 +9953,16 @@ static void WidenHighUI32x4(MacroAssembler& masm, RegV128 rs, RegV128 rd) {
   masm.unsignedWidenHighInt32x4(rs, rd);
 }
 
-#    if defined(JS_CODEGEN_ARM64)
+#  if defined(JS_CODEGEN_ARM64)
 static void PopcntI8x16(MacroAssembler& masm, RegV128 rs, RegV128 rd) {
   masm.popcntInt8x16(rs, rd);
 }
-#    else
+#  else
 static void PopcntI8x16(MacroAssembler& masm, RegV128 rs, RegV128 rd,
                         RegV128 temp) {
   masm.popcntInt8x16(rs, rd, temp);
 }
-#    endif  // JS_CODEGEN_ARM64
+#  endif  // JS_CODEGEN_ARM64
 
 static void AbsI8x16(MacroAssembler& masm, RegV128 rs, RegV128 rd) {
   masm.absInt8x16(rs, rd);
@@ -10076,7 +10095,7 @@ static void AllTrueI64x2(MacroAssembler& masm, RegV128 rs, RegI32 rd) {
   masm.allTrueInt64x2(rs, rd);
 }
 
-#    if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
+#  if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
 static void BitmaskI8x16(MacroAssembler& masm, RegV128 rs, RegI32 rd) {
   masm.bitmaskInt8x16(rs, rd);
 }
@@ -10092,7 +10111,7 @@ static void BitmaskI32x4(MacroAssembler& masm, RegV128 rs, RegI32 rd) {
 static void BitmaskI64x2(MacroAssembler& masm, RegV128 rs, RegI32 rd) {
   masm.bitmaskInt64x2(rs, rd);
 }
-#    elif defined(JS_CODEGEN_ARM64)
+#  elif defined(JS_CODEGEN_ARM64)
 static void BitmaskI8x16(MacroAssembler& masm, RegV128 rs, RegI32 rd,
                          RegV128 temp) {
   masm.bitmaskInt8x16(rs, rd, temp);
@@ -10112,7 +10131,7 @@ static void BitmaskI64x2(MacroAssembler& masm, RegV128 rs, RegI32 rd,
                          RegV128 temp) {
   masm.bitmaskInt64x2(rs, rd, temp);
 }
-#    endif
+#  endif
 
 static void Swizzle(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
   masm.swizzleInt8x16(rsd, rs, rsd);
@@ -10130,16 +10149,16 @@ static void ConvertF32x4ToI32x4(MacroAssembler& masm, RegV128 rs, RegV128 rd) {
   masm.truncSatFloat32x4ToInt32x4(rs, rd);
 }
 
-#    if defined(JS_CODEGEN_ARM64)
+#  if defined(JS_CODEGEN_ARM64)
 static void ConvertF32x4ToUI32x4(MacroAssembler& masm, RegV128 rs, RegV128 rd) {
   masm.unsignedTruncSatFloat32x4ToInt32x4(rs, rd);
 }
-#    else
+#  else
 static void ConvertF32x4ToUI32x4(MacroAssembler& masm, RegV128 rs, RegV128 rd,
                                  RegV128 temp) {
   masm.unsignedTruncSatFloat32x4ToInt32x4(rs, rd, temp);
 }
-#    endif  // JS_CODEGEN_ARM64
+#  endif  // JS_CODEGEN_ARM64
 
 static void ConvertI32x4ToF64x2(MacroAssembler& masm, RegV128 rs, RegV128 rd) {
   masm.convertInt32x4ToFloat64x2(rs, rd);
@@ -10167,14 +10186,14 @@ static void PromoteF32x4ToF64x2(MacroAssembler& masm, RegV128 rs, RegV128 rd) {
   masm.convertFloat32x4ToFloat64x2(rs, rd);
 }
 
-#    if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
+#  if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
 static void BitselectV128(MacroAssembler& masm, RegV128 rhs, RegV128 control,
                           RegV128 lhsDest, RegV128 temp) {
   // Ideally, we would have temp=control, and we can probably get away with
   // just doing that, but don't worry about it yet.
   masm.bitwiseSelectSimd128(control, lhsDest, rhs, lhsDest, temp);
 }
-#    elif defined(JS_CODEGEN_ARM64)
+#  elif defined(JS_CODEGEN_ARM64)
 static void BitselectV128(MacroAssembler& masm, RegV128 rhs, RegV128 control,
                           RegV128 lhsDest, RegV128 temp) {
   // The masm interface is not great for the baseline compiler here, but it's
@@ -10183,9 +10202,9 @@ static void BitselectV128(MacroAssembler& masm, RegV128 rhs, RegV128 control,
   masm.bitwiseSelectSimd128(lhsDest, rhs, temp);
   masm.moveSimd128(temp, lhsDest);
 }
-#    endif
+#  endif
 
-#    ifdef ENABLE_WASM_RELAXED_SIMD
+#  ifdef ENABLE_WASM_RELAXED_SIMD
 static void RelaxedMaddF32x4(MacroAssembler& masm, RegV128 rs1, RegV128 rs2,
                              RegV128 rsd) {
   masm.fmaFloat32x4(rs1, rs2, rsd);
@@ -10258,18 +10277,18 @@ void BaseCompiler::emitDotI8x16I7x16AddS() {
   RegV128 rsd = popV128();
   RegV128 rs0, rs1;
   pop2xV128(&rs0, &rs1);
-#      if defined(JS_CODEGEN_ARM64)
+#    if defined(JS_CODEGEN_ARM64)
   RegV128 temp = needV128();
   masm.dotInt8x16Int7x16ThenAdd(rs0, rs1, rsd, temp);
   freeV128(temp);
-#      else
+#    else
   masm.dotInt8x16Int7x16ThenAdd(rs0, rs1, rsd);
-#      endif
+#    endif
   freeV128(rs1);
   freeV128(rs0);
   pushV128(rsd);
 }
-#    endif  // ENABLE_WASM_RELAXED_SIMD
+#  endif  // ENABLE_WASM_RELAXED_SIMD
 
 void BaseCompiler::emitVectorAndNot() {
   // We want x & ~y but the available operation is ~x & y, so reverse the
@@ -10414,7 +10433,7 @@ bool BaseCompiler::emitVectorShuffle() {
   return true;
 }
 
-#    if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
+#  if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
 bool BaseCompiler::emitVectorShiftRightI64x2() {
   Nothing unused_a, unused_b;
 
@@ -10442,9 +10461,9 @@ bool BaseCompiler::emitVectorShiftRightI64x2() {
 
   return true;
 }
-#    endif
+#  endif
 
-#    ifdef ENABLE_WASM_RELAXED_SIMD
+#  ifdef ENABLE_WASM_RELAXED_SIMD
 bool BaseCompiler::emitVectorLaneSelect() {
   Nothing unused_a, unused_b, unused_c;
 
@@ -10456,7 +10475,7 @@ bool BaseCompiler::emitVectorLaneSelect() {
     return true;
   }
 
-#      if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
+#    if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
   RegV128 mask = popV128(RegV128(vmm0));
   RegV128 rhsDest = popV128();
   RegV128 lhs = popV128();
@@ -10464,7 +10483,7 @@ bool BaseCompiler::emitVectorLaneSelect() {
   freeV128(lhs);
   freeV128(mask);
   pushV128(rhsDest);
-#      elif defined(JS_CODEGEN_ARM64)
+#    elif defined(JS_CODEGEN_ARM64)
   RegV128 maskDest = popV128();
   RegV128 rhs = popV128();
   RegV128 lhs = popV128();
@@ -10472,12 +10491,12 @@ bool BaseCompiler::emitVectorLaneSelect() {
   freeV128(lhs);
   freeV128(rhs);
   pushV128(maskDest);
-#      endif
+#    endif
 
   return true;
 }
-#    endif  // ENABLE_WASM_RELAXED_SIMD
-#  endif    // ENABLE_WASM_SIMD
+#  endif  // ENABLE_WASM_RELAXED_SIMD
+#endif    // ENABLE_WASM_SIMD
 
 //////////////////////////////////////////////////////////////////////////////
 //
@@ -10519,11 +10538,11 @@ bool BaseCompiler::emitBody() {
 
   initControl(controlItem(), ResultType::Empty());
 
-#  ifdef JS_ION_PERF
+#ifdef JS_ION_PERF
   bool spewerEnabled = perfSpewer_.needsToRecordInstruction();
-#  else
+#else
   bool spewerEnabled = false;
-#  endif
+#endif
   bool debugEnabled = compilerEnv_.debugEnabled();
   // Fold the debug and profiler checks into a single bool.
   bool hasPerInstrCheck = spewerEnabled || debugEnabled;
@@ -10534,131 +10553,131 @@ bool BaseCompiler::emitBody() {
     (void)unused_b;
     (void)unused_c;
 
-#  ifdef DEBUG
+#ifdef DEBUG
     performRegisterLeakCheck();
     assertStackInvariants();
-#  endif
+#endif
 
-#  define dispatchBinary0(doEmit, type)             \
-    iter_.readBinary(type, &unused_a, &unused_b) && \
-        (deadCode_ || (doEmit(), true))
+#define dispatchBinary0(doEmit, type)             \
+  iter_.readBinary(type, &unused_a, &unused_b) && \
+      (deadCode_ || (doEmit(), true))
 
-#  define dispatchBinary1(arg1, type)               \
-    iter_.readBinary(type, &unused_a, &unused_b) && \
-        (deadCode_ || (emitBinop(arg1), true))
+#define dispatchBinary1(arg1, type)               \
+  iter_.readBinary(type, &unused_a, &unused_b) && \
+      (deadCode_ || (emitBinop(arg1), true))
 
-#  define dispatchBinary2(arg1, arg2, type)         \
-    iter_.readBinary(type, &unused_a, &unused_b) && \
-        (deadCode_ || (emitBinop(arg1, arg2), true))
+#define dispatchBinary2(arg1, arg2, type)         \
+  iter_.readBinary(type, &unused_a, &unused_b) && \
+      (deadCode_ || (emitBinop(arg1, arg2), true))
 
-#  define dispatchBinary3(arg1, arg2, arg3, type)   \
-    iter_.readBinary(type, &unused_a, &unused_b) && \
-        (deadCode_ || (emitBinop(arg1, arg2, arg3), true))
+#define dispatchBinary3(arg1, arg2, arg3, type)   \
+  iter_.readBinary(type, &unused_a, &unused_b) && \
+      (deadCode_ || (emitBinop(arg1, arg2, arg3), true))
 
-#  define dispatchUnary0(doEmit, type) \
-    iter_.readUnary(type, &unused_a) && (deadCode_ || (doEmit(), true))
+#define dispatchUnary0(doEmit, type) \
+  iter_.readUnary(type, &unused_a) && (deadCode_ || (doEmit(), true))
 
-#  define dispatchUnary1(arg1, type) \
-    iter_.readUnary(type, &unused_a) && (deadCode_ || (emitUnop(arg1), true))
+#define dispatchUnary1(arg1, type) \
+  iter_.readUnary(type, &unused_a) && (deadCode_ || (emitUnop(arg1), true))
 
-#  define dispatchUnary2(arg1, arg2, type) \
-    iter_.readUnary(type, &unused_a) &&    \
-        (deadCode_ || (emitUnop(arg1, arg2), true))
+#define dispatchUnary2(arg1, arg2, type) \
+  iter_.readUnary(type, &unused_a) &&    \
+      (deadCode_ || (emitUnop(arg1, arg2), true))
 
-#  define dispatchTernary0(doEmit, type)                        \
-    iter_.readTernary(type, &unused_a, &unused_b, &unused_c) && \
-        (deadCode_ || (doEmit(), true))
+#define dispatchTernary0(doEmit, type)                        \
+  iter_.readTernary(type, &unused_a, &unused_b, &unused_c) && \
+      (deadCode_ || (doEmit(), true))
 
-#  define dispatchTernary1(arg1, type)                          \
-    iter_.readTernary(type, &unused_a, &unused_b, &unused_c) && \
-        (deadCode_ || (emitTernary(arg1), true))
+#define dispatchTernary1(arg1, type)                          \
+  iter_.readTernary(type, &unused_a, &unused_b, &unused_c) && \
+      (deadCode_ || (emitTernary(arg1), true))
 
-#  define dispatchTernary2(arg1, type)                          \
-    iter_.readTernary(type, &unused_a, &unused_b, &unused_c) && \
-        (deadCode_ || (emitTernaryResultLast(arg1), true))
+#define dispatchTernary2(arg1, type)                          \
+  iter_.readTernary(type, &unused_a, &unused_b, &unused_c) && \
+      (deadCode_ || (emitTernaryResultLast(arg1), true))
 
-#  define dispatchComparison0(doEmit, operandType, compareOp)  \
-    iter_.readComparison(operandType, &unused_a, &unused_b) && \
-        (deadCode_ || (doEmit(compareOp, operandType), true))
+#define dispatchComparison0(doEmit, operandType, compareOp)  \
+  iter_.readComparison(operandType, &unused_a, &unused_b) && \
+      (deadCode_ || (doEmit(compareOp, operandType), true))
 
-#  define dispatchConversion0(doEmit, inType, outType)  \
-    iter_.readConversion(inType, outType, &unused_a) && \
-        (deadCode_ || (doEmit(), true))
+#define dispatchConversion0(doEmit, inType, outType)  \
+  iter_.readConversion(inType, outType, &unused_a) && \
+      (deadCode_ || (doEmit(), true))
 
-#  define dispatchConversion1(arg1, inType, outType)    \
-    iter_.readConversion(inType, outType, &unused_a) && \
-        (deadCode_ || (emitUnop(arg1), true))
+#define dispatchConversion1(arg1, inType, outType)    \
+  iter_.readConversion(inType, outType, &unused_a) && \
+      (deadCode_ || (emitUnop(arg1), true))
 
-#  define dispatchConversionOOM(doEmit, inType, outType) \
-    iter_.readConversion(inType, outType, &unused_a) && (deadCode_ || doEmit())
+#define dispatchConversionOOM(doEmit, inType, outType) \
+  iter_.readConversion(inType, outType, &unused_a) && (deadCode_ || doEmit())
 
-#  define dispatchCalloutConversionOOM(doEmit, symbol, inType, outType) \
-    iter_.readConversion(inType, outType, &unused_a) &&                 \
-        (deadCode_ || doEmit(symbol, inType, outType))
+#define dispatchCalloutConversionOOM(doEmit, symbol, inType, outType) \
+  iter_.readConversion(inType, outType, &unused_a) &&                 \
+      (deadCode_ || doEmit(symbol, inType, outType))
 
-#  define dispatchIntDivCallout(doEmit, symbol, type) \
-    iter_.readBinary(type, &unused_a, &unused_b) &&   \
-        (deadCode_ || doEmit(symbol, type))
+#define dispatchIntDivCallout(doEmit, symbol, type) \
+  iter_.readBinary(type, &unused_a, &unused_b) &&   \
+      (deadCode_ || doEmit(symbol, type))
 
-#  define dispatchVectorBinary(op)                           \
-    iter_.readBinary(ValType::V128, &unused_a, &unused_b) && \
-        (deadCode_ || (emitBinop(op), true))
+#define dispatchVectorBinary(op)                           \
+  iter_.readBinary(ValType::V128, &unused_a, &unused_b) && \
+      (deadCode_ || (emitBinop(op), true))
 
-#  define dispatchVectorUnary(op)                \
-    iter_.readUnary(ValType::V128, &unused_a) && \
-        (deadCode_ || (emitUnop(op), true))
+#define dispatchVectorUnary(op)                \
+  iter_.readUnary(ValType::V128, &unused_a) && \
+      (deadCode_ || (emitUnop(op), true))
 
-#  define dispatchVectorComparison(op, compareOp)            \
-    iter_.readBinary(ValType::V128, &unused_a, &unused_b) && \
-        (deadCode_ || (emitBinop(compareOp, op), true))
+#define dispatchVectorComparison(op, compareOp)            \
+  iter_.readBinary(ValType::V128, &unused_a, &unused_b) && \
+      (deadCode_ || (emitBinop(compareOp, op), true))
 
-#  define dispatchVectorVariableShift(op)          \
-    iter_.readVectorShift(&unused_a, &unused_b) && \
-        (deadCode_ || (emitBinop(op), true))
+#define dispatchVectorVariableShift(op)          \
+  iter_.readVectorShift(&unused_a, &unused_b) && \
+      (deadCode_ || (emitBinop(op), true))
 
-#  define dispatchExtractLane(op, outType, laneLimit)                   \
-    iter_.readExtractLane(outType, laneLimit, &laneIndex, &unused_a) && \
-        (deadCode_ || (emitUnop(laneIndex, op), true))
+#define dispatchExtractLane(op, outType, laneLimit)                   \
+  iter_.readExtractLane(outType, laneLimit, &laneIndex, &unused_a) && \
+      (deadCode_ || (emitUnop(laneIndex, op), true))
 
-#  define dispatchReplaceLane(op, inType, laneLimit)                \
-    iter_.readReplaceLane(inType, laneLimit, &laneIndex, &unused_a, \
-                          &unused_b) &&                             \
-        (deadCode_ || (emitBinop(laneIndex, op), true))
+#define dispatchReplaceLane(op, inType, laneLimit)                \
+  iter_.readReplaceLane(inType, laneLimit, &laneIndex, &unused_a, \
+                        &unused_b) &&                             \
+      (deadCode_ || (emitBinop(laneIndex, op), true))
 
-#  define dispatchSplat(op, inType)                           \
-    iter_.readConversion(inType, ValType::V128, &unused_a) && \
-        (deadCode_ || (emitUnop(op), true))
+#define dispatchSplat(op, inType)                           \
+  iter_.readConversion(inType, ValType::V128, &unused_a) && \
+      (deadCode_ || (emitUnop(op), true))
 
-#  define dispatchVectorReduction(op)                               \
-    iter_.readConversion(ValType::V128, ValType::I32, &unused_a) && \
-        (deadCode_ || (emitUnop(op), true))
+#define dispatchVectorReduction(op)                               \
+  iter_.readConversion(ValType::V128, ValType::I32, &unused_a) && \
+      (deadCode_ || (emitUnop(op), true))
 
-#  ifdef DEBUG
+#ifdef DEBUG
     // Check that the number of ref-typed entries in the operand stack matches
     // reality.
-#    define CHECK_POINTER_COUNT                                             \
-      do {                                                                  \
-        MOZ_ASSERT(countMemRefsOnStk() == stackMapGenerator_.memRefsOnStk); \
-      } while (0)
-#  else
-#    define CHECK_POINTER_COUNT \
-      do {                      \
-      } while (0)
-#  endif
+#  define CHECK_POINTER_COUNT                                             \
+    do {                                                                  \
+      MOZ_ASSERT(countMemRefsOnStk() == stackMapGenerator_.memRefsOnStk); \
+    } while (0)
+#else
+#  define CHECK_POINTER_COUNT \
+    do {                      \
+    } while (0)
+#endif
 
-#  define CHECK(E) \
-    if (!(E)) return false
-#  define NEXT()           \
-    {                      \
-      CHECK_POINTER_COUNT; \
-      continue;            \
-    }
-#  define CHECK_NEXT(E)     \
-    if (!(E)) return false; \
-    {                       \
-      CHECK_POINTER_COUNT;  \
-      continue;             \
-    }
+#define CHECK(E) \
+  if (!(E)) return false
+#define NEXT()           \
+  {                      \
+    CHECK_POINTER_COUNT; \
+    continue;            \
+  }
+#define CHECK_NEXT(E)     \
+  if (!(E)) return false; \
+  {                       \
+    CHECK_POINTER_COUNT;  \
+    continue;             \
+  }
 
     // Opcodes that push more than MaxPushesPerOpcode (anything with multiple
     // results) will perform additional reservation.
@@ -10687,11 +10706,11 @@ bool BaseCompiler::emitBody() {
         }
       }
 
-#  ifdef JS_ION_PERF
+#ifdef JS_ION_PERF
       if (spewerEnabled) {
         perfSpewer_.recordInstruction(masm, op);
       }
-#  endif
+#endif
     }
 
     // Going below framePushedAtEntryToBody would imply that we've
@@ -10903,75 +10922,75 @@ bool BaseCompiler::emitBody() {
       case uint16_t(Op::I64Mul):
         CHECK_NEXT(dispatchBinary0(emitMultiplyI64, ValType::I64));
       case uint16_t(Op::I64DivS):
-#  ifdef RABALDR_INT_DIV_I64_CALLOUT
+#ifdef RABALDR_INT_DIV_I64_CALLOUT
         CHECK_NEXT(dispatchIntDivCallout(
             emitDivOrModI64BuiltinCall, SymbolicAddress::DivI64, ValType::I64));
-#  else
+#else
         CHECK_NEXT(dispatchBinary0(emitQuotientI64, ValType::I64));
-#  endif
+#endif
       case uint16_t(Op::I64DivU):
-#  ifdef RABALDR_INT_DIV_I64_CALLOUT
+#ifdef RABALDR_INT_DIV_I64_CALLOUT
         CHECK_NEXT(dispatchIntDivCallout(emitDivOrModI64BuiltinCall,
                                          SymbolicAddress::UDivI64,
                                          ValType::I64));
-#  else
+#else
         CHECK_NEXT(dispatchBinary0(emitQuotientU64, ValType::I64));
-#  endif
+#endif
       case uint16_t(Op::I64RemS):
-#  ifdef RABALDR_INT_DIV_I64_CALLOUT
+#ifdef RABALDR_INT_DIV_I64_CALLOUT
         CHECK_NEXT(dispatchIntDivCallout(
             emitDivOrModI64BuiltinCall, SymbolicAddress::ModI64, ValType::I64));
-#  else
+#else
         CHECK_NEXT(dispatchBinary0(emitRemainderI64, ValType::I64));
-#  endif
+#endif
       case uint16_t(Op::I64RemU):
-#  ifdef RABALDR_INT_DIV_I64_CALLOUT
+#ifdef RABALDR_INT_DIV_I64_CALLOUT
         CHECK_NEXT(dispatchIntDivCallout(emitDivOrModI64BuiltinCall,
                                          SymbolicAddress::UModI64,
                                          ValType::I64));
-#  else
+#else
         CHECK_NEXT(dispatchBinary0(emitRemainderU64, ValType::I64));
-#  endif
+#endif
       case uint16_t(Op::I64TruncF32S):
-#  ifdef RABALDR_FLOAT_TO_I64_CALLOUT
+#ifdef RABALDR_FLOAT_TO_I64_CALLOUT
         CHECK_NEXT(
             dispatchCalloutConversionOOM(emitConvertFloatingToInt64Callout,
                                          SymbolicAddress::TruncateDoubleToInt64,
                                          ValType::F32, ValType::I64));
-#  else
+#else
         CHECK_NEXT(dispatchConversionOOM(emitTruncateF32ToI64<0>, ValType::F32,
                                          ValType::I64));
-#  endif
+#endif
       case uint16_t(Op::I64TruncF32U):
-#  ifdef RABALDR_FLOAT_TO_I64_CALLOUT
+#ifdef RABALDR_FLOAT_TO_I64_CALLOUT
         CHECK_NEXT(dispatchCalloutConversionOOM(
             emitConvertFloatingToInt64Callout,
             SymbolicAddress::TruncateDoubleToUint64, ValType::F32,
             ValType::I64));
-#  else
+#else
         CHECK_NEXT(dispatchConversionOOM(emitTruncateF32ToI64<TRUNC_UNSIGNED>,
                                          ValType::F32, ValType::I64));
-#  endif
+#endif
       case uint16_t(Op::I64TruncF64S):
-#  ifdef RABALDR_FLOAT_TO_I64_CALLOUT
+#ifdef RABALDR_FLOAT_TO_I64_CALLOUT
         CHECK_NEXT(
             dispatchCalloutConversionOOM(emitConvertFloatingToInt64Callout,
                                          SymbolicAddress::TruncateDoubleToInt64,
                                          ValType::F64, ValType::I64));
-#  else
+#else
         CHECK_NEXT(dispatchConversionOOM(emitTruncateF64ToI64<0>, ValType::F64,
                                          ValType::I64));
-#  endif
+#endif
       case uint16_t(Op::I64TruncF64U):
-#  ifdef RABALDR_FLOAT_TO_I64_CALLOUT
+#ifdef RABALDR_FLOAT_TO_I64_CALLOUT
         CHECK_NEXT(dispatchCalloutConversionOOM(
             emitConvertFloatingToInt64Callout,
             SymbolicAddress::TruncateDoubleToUint64, ValType::F64,
             ValType::I64));
-#  else
+#else
         CHECK_NEXT(dispatchConversionOOM(emitTruncateF64ToI64<TRUNC_UNSIGNED>,
                                          ValType::F64, ValType::I64));
-#  endif
+#endif
       case uint16_t(Op::I64ExtendI32S):
         CHECK_NEXT(dispatchConversion0(emitExtendI32ToI64, ValType::I32,
                                        ValType::I64));
@@ -11075,23 +11094,23 @@ bool BaseCompiler::emitBody() {
         CHECK_NEXT(
             dispatchConversion1(ConvertU32ToF32, ValType::I32, ValType::F32));
       case uint16_t(Op::F32ConvertI64S):
-#  ifdef RABALDR_I64_TO_FLOAT_CALLOUT
+#ifdef RABALDR_I64_TO_FLOAT_CALLOUT
         CHECK_NEXT(dispatchCalloutConversionOOM(
             emitConvertInt64ToFloatingCallout, SymbolicAddress::Int64ToFloat32,
             ValType::I64, ValType::F32));
-#  else
+#else
         CHECK_NEXT(
             dispatchConversion1(ConvertI64ToF32, ValType::I64, ValType::F32));
-#  endif
+#endif
       case uint16_t(Op::F32ConvertI64U):
-#  ifdef RABALDR_I64_TO_FLOAT_CALLOUT
+#ifdef RABALDR_I64_TO_FLOAT_CALLOUT
         CHECK_NEXT(dispatchCalloutConversionOOM(
             emitConvertInt64ToFloatingCallout, SymbolicAddress::Uint64ToFloat32,
             ValType::I64, ValType::F32));
-#  else
+#else
         CHECK_NEXT(dispatchConversion0(emitConvertU64ToF32, ValType::I64,
                                        ValType::F32));
-#  endif
+#endif
       case uint16_t(Op::F32ReinterpretI32):
         CHECK_NEXT(dispatchConversion1(ReinterpretI32AsF32, ValType::I32,
                                        ValType::F32));
@@ -11151,23 +11170,23 @@ bool BaseCompiler::emitBody() {
         CHECK_NEXT(
             dispatchConversion1(ConvertU32ToF64, ValType::I32, ValType::F64));
       case uint16_t(Op::F64ConvertI64S):
-#  ifdef RABALDR_I64_TO_FLOAT_CALLOUT
+#ifdef RABALDR_I64_TO_FLOAT_CALLOUT
         CHECK_NEXT(dispatchCalloutConversionOOM(
             emitConvertInt64ToFloatingCallout, SymbolicAddress::Int64ToDouble,
             ValType::I64, ValType::F64));
-#  else
+#else
         CHECK_NEXT(
             dispatchConversion1(ConvertI64ToF64, ValType::I64, ValType::F64));
-#  endif
+#endif
       case uint16_t(Op::F64ConvertI64U):
-#  ifdef RABALDR_I64_TO_FLOAT_CALLOUT
+#ifdef RABALDR_I64_TO_FLOAT_CALLOUT
         CHECK_NEXT(dispatchCalloutConversionOOM(
             emitConvertInt64ToFloatingCallout, SymbolicAddress::Uint64ToDouble,
             ValType::I64, ValType::F64));
-#  else
+#else
         CHECK_NEXT(dispatchConversion0(emitConvertU64ToF64, ValType::I64,
                                        ValType::F64));
-#  endif
+#endif
       case uint16_t(Op::F64Load):
         CHECK_NEXT(emitLoad(ValType::F64, Scalar::Float64));
       case uint16_t(Op::F64Store):
@@ -11395,7 +11414,7 @@ bool BaseCompiler::emitBody() {
         return iter_.unrecognizedOpcode(&op);
       }
 
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
       // SIMD operations
       case uint16_t(Op::SimdPrefix): {
         uint32_t laneIndex;
@@ -11850,11 +11869,11 @@ bool BaseCompiler::emitBody() {
           case uint32_t(SimdOp::I64x2Shl):
             CHECK_NEXT(dispatchVectorVariableShift(ShiftLeftI64x2));
           case uint32_t(SimdOp::I64x2ShrS):
-#    if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
+#  if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
             CHECK_NEXT(emitVectorShiftRightI64x2());
-#    else
+#  else
             CHECK_NEXT(dispatchVectorVariableShift(ShiftRightI64x2));
-#    endif
+#  endif
           case uint32_t(SimdOp::I64x2ShrU):
             CHECK_NEXT(dispatchVectorVariableShift(ShiftRightUI64x2));
           case uint32_t(SimdOp::V128Bitselect):
@@ -11913,7 +11932,7 @@ bool BaseCompiler::emitBody() {
             CHECK_NEXT(emitStoreLane(4));
           case uint32_t(SimdOp::V128Store64Lane):
             CHECK_NEXT(emitStoreLane(8));
-#    ifdef ENABLE_WASM_RELAXED_SIMD
+#  ifdef ENABLE_WASM_RELAXED_SIMD
           case uint32_t(SimdOp::F32x4RelaxedMadd):
             if (!codeMeta_.v128RelaxedEnabled()) {
               return iter_.unrecognizedOpcode(&op);
@@ -12003,13 +12022,13 @@ bool BaseCompiler::emitBody() {
               return iter_.unrecognizedOpcode(&op);
             }
             CHECK_NEXT(dispatchTernary0(emitDotI8x16I7x16AddS, ValType::V128));
-#    endif
+#  endif
           default:
             break;
         }  // switch (op.b1)
         return iter_.unrecognizedOpcode(&op);
       }
-#  endif  // ENABLE_WASM_SIMD
+#endif  // ENABLE_WASM_SIMD
 
       // "Miscellaneous" operations
       case uint16_t(Op::MiscPrefix): {
@@ -12031,63 +12050,63 @@ bool BaseCompiler::emitBody() {
                 emitTruncateF64ToI32<TRUNC_UNSIGNED | TRUNC_SATURATING>,
                 ValType::F64, ValType::I32));
           case uint32_t(MiscOp::I64TruncSatF32S):
-#  ifdef RABALDR_FLOAT_TO_I64_CALLOUT
+#ifdef RABALDR_FLOAT_TO_I64_CALLOUT
             CHECK_NEXT(dispatchCalloutConversionOOM(
                 emitConvertFloatingToInt64Callout,
                 SymbolicAddress::SaturatingTruncateDoubleToInt64, ValType::F32,
                 ValType::I64));
-#  else
+#else
             CHECK_NEXT(
                 dispatchConversionOOM(emitTruncateF32ToI64<TRUNC_SATURATING>,
                                       ValType::F32, ValType::I64));
-#  endif
+#endif
           case uint32_t(MiscOp::I64TruncSatF32U):
-#  ifdef RABALDR_FLOAT_TO_I64_CALLOUT
+#ifdef RABALDR_FLOAT_TO_I64_CALLOUT
             CHECK_NEXT(dispatchCalloutConversionOOM(
                 emitConvertFloatingToInt64Callout,
                 SymbolicAddress::SaturatingTruncateDoubleToUint64, ValType::F32,
                 ValType::I64));
-#  else
+#else
             CHECK_NEXT(dispatchConversionOOM(
                 emitTruncateF32ToI64<TRUNC_UNSIGNED | TRUNC_SATURATING>,
                 ValType::F32, ValType::I64));
-#  endif
+#endif
           case uint32_t(MiscOp::I64TruncSatF64S):
-#  ifdef RABALDR_FLOAT_TO_I64_CALLOUT
+#ifdef RABALDR_FLOAT_TO_I64_CALLOUT
             CHECK_NEXT(dispatchCalloutConversionOOM(
                 emitConvertFloatingToInt64Callout,
                 SymbolicAddress::SaturatingTruncateDoubleToInt64, ValType::F64,
                 ValType::I64));
-#  else
+#else
             CHECK_NEXT(
                 dispatchConversionOOM(emitTruncateF64ToI64<TRUNC_SATURATING>,
                                       ValType::F64, ValType::I64));
-#  endif
+#endif
           case uint32_t(MiscOp::I64TruncSatF64U):
-#  ifdef RABALDR_FLOAT_TO_I64_CALLOUT
+#ifdef RABALDR_FLOAT_TO_I64_CALLOUT
             CHECK_NEXT(dispatchCalloutConversionOOM(
                 emitConvertFloatingToInt64Callout,
                 SymbolicAddress::SaturatingTruncateDoubleToUint64, ValType::F64,
                 ValType::I64));
-#  else
+#else
             CHECK_NEXT(dispatchConversionOOM(
                 emitTruncateF64ToI64<TRUNC_UNSIGNED | TRUNC_SATURATING>,
                 ValType::F64, ValType::I64));
-#  endif
+#endif
           case uint32_t(MiscOp::MemoryCopy):
             CHECK_NEXT(emitMemCopy());
           case uint32_t(MiscOp::DataDrop):
             CHECK_NEXT(emitDataOrElemDrop(/*isData=*/true));
           case uint32_t(MiscOp::MemoryFill):
             CHECK_NEXT(emitMemFill());
-#  ifdef ENABLE_WASM_MEMORY_CONTROL
+#ifdef ENABLE_WASM_MEMORY_CONTROL
           case uint32_t(MiscOp::MemoryDiscard): {
             if (!codeMeta_.memoryControlEnabled()) {
               return iter_.unrecognizedOpcode(&op);
             }
             CHECK_NEXT(emitMemDiscard());
           }
-#  endif
+#endif
           case uint32_t(MiscOp::MemoryInit):
             CHECK_NEXT(emitMemInit());
           case uint32_t(MiscOp::TableCopy):
@@ -12337,30 +12356,30 @@ bool BaseCompiler::emitBody() {
         return iter_.unrecognizedOpcode(&op);
     }
 
-#  undef CHECK
-#  undef NEXT
-#  undef CHECK_NEXT
-#  undef CHECK_POINTER_COUNT
-#  undef dispatchBinary0
-#  undef dispatchBinary1
-#  undef dispatchBinary2
-#  undef dispatchBinary3
-#  undef dispatchUnary0
-#  undef dispatchUnary1
-#  undef dispatchUnary2
-#  undef dispatchComparison0
-#  undef dispatchConversion0
-#  undef dispatchConversion1
-#  undef dispatchConversionOOM
-#  undef dispatchCalloutConversionOOM
-#  undef dispatchIntDivCallout
-#  undef dispatchVectorBinary
-#  undef dispatchVectorUnary
-#  undef dispatchVectorComparison
-#  undef dispatchExtractLane
-#  undef dispatchReplaceLane
-#  undef dispatchSplat
-#  undef dispatchVectorReduction
+#undef CHECK
+#undef NEXT
+#undef CHECK_NEXT
+#undef CHECK_POINTER_COUNT
+#undef dispatchBinary0
+#undef dispatchBinary1
+#undef dispatchBinary2
+#undef dispatchBinary3
+#undef dispatchUnary0
+#undef dispatchUnary1
+#undef dispatchUnary2
+#undef dispatchComparison0
+#undef dispatchConversion0
+#undef dispatchConversion1
+#undef dispatchConversionOOM
+#undef dispatchCalloutConversionOOM
+#undef dispatchIntDivCallout
+#undef dispatchVectorBinary
+#undef dispatchVectorUnary
+#undef dispatchVectorComparison
+#undef dispatchExtractLane
+#undef dispatchReplaceLane
+#undef dispatchSplat
+#undef dispatchVectorReduction
 
     MOZ_CRASH("unreachable");
   }
@@ -12373,7 +12392,7 @@ bool BaseCompiler::emitBody() {
 // Various helpers.
 
 void BaseCompiler::assertResultRegistersAvailable(ResultType type) {
-#  ifdef DEBUG
+#ifdef DEBUG
   for (ABIResultIter iter(type); !iter.done(); iter.next()) {
     ABIResult result = iter.cur();
     if (!result.inRegister()) {
@@ -12387,12 +12406,12 @@ void BaseCompiler::assertResultRegistersAvailable(ResultType type) {
         MOZ_ASSERT(isAvailableI64(RegI64(result.gpr64())));
         break;
       case ValType::V128:
-#    ifdef ENABLE_WASM_SIMD
+#  ifdef ENABLE_WASM_SIMD
         MOZ_ASSERT(isAvailableV128(RegV128(result.fpr())));
         break;
-#    else
+#  else
         MOZ_CRASH("No SIMD support");
-#    endif
+#  endif
       case ValType::F32:
         MOZ_ASSERT(isAvailableF32(RegF32(result.fpr())));
         break;
@@ -12404,7 +12423,7 @@ void BaseCompiler::assertResultRegistersAvailable(ResultType type) {
         break;
     }
   }
-#  endif
+#endif
 }
 
 void BaseCompiler::saveTempPtr(const RegPtr& r) {
@@ -12421,7 +12440,7 @@ void BaseCompiler::restoreTempPtr(const RegPtr& r) {
   MOZ_ASSERT(!ra.isAvailablePtr(r));
 }
 
-#  ifdef DEBUG
+#ifdef DEBUG
 void BaseCompiler::performRegisterLeakCheck() {
   BaseRegAlloc::LeakCheck check(ra);
   for (auto& item : stk_) {
@@ -12438,11 +12457,11 @@ void BaseCompiler::performRegisterLeakCheck() {
       case Stk::RegisterF64:
         check.addKnownF64(item.f64reg());
         break;
-#    ifdef ENABLE_WASM_SIMD
+#  ifdef ENABLE_WASM_SIMD
       case Stk::RegisterV128:
         check.addKnownV128(item.v128reg());
         break;
-#    endif
+#  endif
       case Stk::RegisterRef:
         check.addKnownRef(item.refReg());
         break;
@@ -12478,11 +12497,11 @@ void BaseCompiler::assertStackInvariants() const {
       case Stk::MemF32:
         size += BaseStackFrame::StackSizeOfFloat;
         break;
-#    ifdef ENABLE_WASM_SIMD
+#  ifdef ENABLE_WASM_SIMD
       case Stk::MemV128:
         size += BaseStackFrame::StackSizeOfV128;
         break;
-#    endif
+#  endif
       default:
         MOZ_ASSERT(!v.isMem());
         break;
@@ -12501,7 +12520,7 @@ void BaseCompiler::showStack(const char* who) const {
   }
   fprintf(stderr, "}}\n");
 }
-#  endif
+#endif
 
 //////////////////////////////////////////////////////////////////////////////
 //
@@ -12614,24 +12633,20 @@ FuncOffsets BaseCompiler::finish() {
 }  // namespace wasm
 }  // namespace js
 
-#endif  // !defined(JS_CODEGEN_PPC64)
-
-#if !defined(JS_CODEGEN_PPC64)
-
 bool js::wasm::BaselinePlatformSupport() {
-#  if defined(JS_CODEGEN_ARM)
+#if defined(JS_CODEGEN_ARM)
   if (!ARMFlags::HasIDIV()) {
     return false;
   }
-#  endif
-#  if defined(JS_CODEGEN_X64) || defined(JS_CODEGEN_X86) ||        \
-      defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_ARM64) ||      \
-      defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
-      defined(JS_CODEGEN_RISCV64)
+#endif
+#if defined(JS_CODEGEN_X64) || defined(JS_CODEGEN_X86) ||        \
+    defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_ARM64) ||      \
+    defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
+    defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_PPC64)
   return true;
-#  else
+#else
   return false;
-#  endif
+#endif
 }
 
 bool js::wasm::BaselineCompileFunctions(const CodeMetadata& codeMeta,
@@ -12733,15 +12748,3 @@ bool js::wasm::BaselineCompileFunctions(const CodeMetadata& codeMeta,
 
   return code->swap(masm);
 }
-#else  // JS_CODEGEN_PPC64
-#  include "wasm/WasmBaselineCompile.h"
-bool js::wasm::BaselinePlatformSupport() { return false; }
-bool js::wasm::BaselineCompileFunctions(const CodeMetadata& codeMeta,
-                                        const CompilerEnvironment& compilerEnv,
-                                        LifoAlloc& lifo,
-                                        const FuncCompileInputVector& inputs,
-                                        CompiledCode* code,
-                                        UniqueChars* error) {
-  MOZ_CRASH("PPC64: baseline compiler not supported");
-}
-#endif  // !defined(JS_CODEGEN_PPC64)

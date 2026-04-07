@@ -1209,11 +1209,11 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // On ARM, the chip must have hardware division instructions.
   inline void quotient32(Register lhs, Register rhs, Register dest,
                          bool isUnsigned)
-      DEFINED_ON(mips64, arm, arm64, loong64, riscv64, wasm32);
+      DEFINED_ON(mips64, arm, arm64, loong64, riscv64, wasm32, ppc64);
 
   inline void quotient64(Register lhs, Register rhs, Register dest,
                          bool isUnsigned)
-      DEFINED_ON(arm64, loong64, mips64, riscv64);
+      DEFINED_ON(arm64, loong64, mips64, riscv64, ppc64);
 
   // As above, but lhs and dest must be eax and tempEdx must be edx.
   inline void quotient32(Register lhs, Register rhs, Register dest,
@@ -1226,11 +1226,11 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // On ARM, the chip must have hardware division instructions.
   inline void remainder32(Register lhs, Register rhs, Register dest,
                           bool isUnsigned)
-      DEFINED_ON(mips64, arm, arm64, loong64, riscv64, wasm32);
+      DEFINED_ON(mips64, arm, arm64, loong64, riscv64, wasm32, ppc64);
 
   inline void remainder64(Register lhs, Register rhs, Register dest,
                           bool isUnsigned)
-      DEFINED_ON(arm64, loong64, mips64, riscv64);
+      DEFINED_ON(arm64, loong64, mips64, riscv64, ppc64);
 
   // As above, but lhs and dest must be eax and tempEdx must be edx.
   inline void remainder32(Register lhs, Register rhs, Register dest,
@@ -2263,7 +2263,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // what the registers may be.
   inline void wasmMulI64WideHI64(Register lhs, Register rhs, Register output,
                                  bool isSigned)
-      DEFINED_ON(arm64, riscv64, loong64, mips64);
+      DEFINED_ON(arm64, riscv64, loong64, mips64, ppc64);
 
   // ========================================================================
   // Canonicalization primitives.
@@ -3808,16 +3808,16 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // Scalar::Int64.
   void wasmLoad(const wasm::MemoryAccessDesc& access, Register memoryBase,
                 Register ptr, Register ptrScratch, AnyRegister output)
-      DEFINED_ON(arm, loong64, riscv64, mips64);
+      DEFINED_ON(arm, loong64, riscv64, mips64, ppc64);
   void wasmLoadI64(const wasm::MemoryAccessDesc& access, Register memoryBase,
                    Register ptr, Register ptrScratch, Register64 output)
-      DEFINED_ON(arm, mips64, loong64, riscv64);
+      DEFINED_ON(arm, mips64, loong64, riscv64, ppc64);
   void wasmStore(const wasm::MemoryAccessDesc& access, AnyRegister value,
                  Register memoryBase, Register ptr, Register ptrScratch)
-      DEFINED_ON(arm, loong64, riscv64, mips64);
+      DEFINED_ON(arm, loong64, riscv64, mips64, ppc64);
   void wasmStoreI64(const wasm::MemoryAccessDesc& access, Register64 value,
                     Register memoryBase, Register ptr, Register ptrScratch)
-      DEFINED_ON(arm, mips64, loong64, riscv64);
+      DEFINED_ON(arm, mips64, loong64, riscv64, ppc64);
 
   // These accept general memoryBase + ptr + offset (in `access`); the offset is
   // always smaller than the guard region.  They will insert an additional add
@@ -3896,11 +3896,11 @@ class MacroAssembler : public MacroAssemblerSpecific {
   void wasmTruncateDoubleToInt64(FloatRegister input, Register64 output,
                                  bool isSaturating, Label* oolEntry,
                                  Label* oolRejoin, FloatRegister tempDouble)
-      DEFINED_ON(arm64, x86, x64, mips64, loong64, riscv64, wasm32);
+      DEFINED_ON(arm64, x86, x64, mips64, loong64, riscv64, wasm32, ppc64);
   void wasmTruncateDoubleToUInt64(FloatRegister input, Register64 output,
                                   bool isSaturating, Label* oolEntry,
                                   Label* oolRejoin, FloatRegister tempDouble)
-      DEFINED_ON(arm64, x86, x64, mips64, loong64, riscv64, wasm32);
+      DEFINED_ON(arm64, x86, x64, mips64, loong64, riscv64, wasm32, ppc64);
   void oolWasmTruncateCheckF64ToI64(FloatRegister input, Register64 output,
                                     TruncFlags flags,
                                     const wasm::TrapSiteDesc& trapSiteDesc,
@@ -3909,11 +3909,11 @@ class MacroAssembler : public MacroAssemblerSpecific {
   void wasmTruncateFloat32ToInt64(FloatRegister input, Register64 output,
                                   bool isSaturating, Label* oolEntry,
                                   Label* oolRejoin, FloatRegister tempDouble)
-      DEFINED_ON(arm64, x86, x64, mips64, loong64, riscv64, wasm32);
+      DEFINED_ON(arm64, x86, x64, mips64, loong64, riscv64, wasm32, ppc64);
   void wasmTruncateFloat32ToUInt64(FloatRegister input, Register64 output,
                                    bool isSaturating, Label* oolEntry,
                                    Label* oolRejoin, FloatRegister tempDouble)
-      DEFINED_ON(arm64, x86, x64, mips64, loong64, riscv64, wasm32);
+      DEFINED_ON(arm64, x86, x64, mips64, loong64, riscv64, wasm32, ppc64);
   void oolWasmTruncateCheckF32ToI64(FloatRegister input, Register64 output,
                                     TruncFlags flags,
                                     const wasm::TrapSiteDesc& trapSiteDesc,

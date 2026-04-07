@@ -83,6 +83,11 @@ class CodeGeneratorPPC64 : public CodeGeneratorShared {
 
   void generateInvalidateEpilogue();
 
+  template <typename T>
+  void emitWasmLoad(T* lir);
+  template <typename T>
+  void emitWasmStore(T* lir);
+
  public:
   void visitOutOfLineTableSwitch(OutOfLineTableSwitch* ool);
   void visitOutOfLineWasmTruncateCheck(OutOfLineWasmTruncateCheck* ool);

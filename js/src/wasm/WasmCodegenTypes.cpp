@@ -144,9 +144,10 @@ void TrapSitesForKind::checkInvariants(const uint8_t* codeBase) const {
     last = pcOffset;
   }
 
-#  if (defined(JS_CODEGEN_X64) || defined(JS_CODEGEN_X86) ||   \
-       defined(JS_CODEGEN_ARM64) || defined(JS_CODEGEN_ARM) || \
-       defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_MIPS64))
+#  if (defined(JS_CODEGEN_X64) || defined(JS_CODEGEN_X86) ||        \
+       defined(JS_CODEGEN_ARM64) || defined(JS_CODEGEN_ARM) ||      \
+       defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_MIPS64) || \
+       defined(JS_CODEGEN_PPC64))
   // Check that each trapsite is associated with a plausible instruction.  The
   // required instruction kind depends on the trapsite kind.
   //
@@ -162,19 +163,20 @@ void TrapSitesForKind::checkInvariants(const uint8_t* codeBase) const {
     // `insnAddr`.  Find out what is actually there and check it matches.
     mozilla::Maybe<TrapMachineInsn> actual = SummarizeTrapInstruction(insnAddr);
     bool valid = actual.isSome() && actual.value() == expected;
-    // This is useful for diagnosing validation failures.
-    // if (!valid) {
-    //   fprintf(stderr,
-    //           "FAIL: reason=%-22s  expected=%-12s  "
-    //           "pcOffset=%-5u  addr= %p\n",
-    //           ToString(trap), ToString(expected),
-    //           pcOffset, insnAddr);
-    //   if (actual.isSome()) {
-    //     fprintf(stderr, "FAIL: identified as %s\n",
-    //             actual.isSome() ? ToString(actual.value())
-    //                             : "(insn not identified)");
-    //   }
-    // }
+    if (!valid) {
+      uint32_t rawInsn = *(uint32_t*)insnAddr;
+      fprintf(stderr,
+              "TRAPSITE FAIL: expected=%-12s  "
+              "pcOffset=%-5u  addr=%p  rawInsn=0x%08x\n",
+              ToString(expected), pcOffset, insnAddr, rawInsn);
+      if (actual.isSome()) {
+        fprintf(stderr, "TRAPSITE FAIL: identified as %s\n",
+                ToString(actual.value()));
+      } else {
+        fprintf(stderr, "TRAPSITE FAIL: insn not identified (majorOp=%u)\n",
+                rawInsn >> 26);
+      }
+    }
     MOZ_ASSERT(valid, "wasm trapsite does not reference a valid insn");
   }
 

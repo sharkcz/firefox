@@ -699,7 +699,7 @@ void MacroAssembler::branchValueIsNurseryCell(Condition cond,
 CodeOffset MacroAssembler::nopPatchableToCall() {
   // Emit 7 nops that can be patched to a call stanza:
   // 5 load64 nops + mtctr nop + bctrl nop
-  CodeOffset offset(currentOffset());
+  // Return offset AFTER the stanza (= the return address).
   writeInst(NopInst);
   writeInst(NopInst);
   writeInst(NopInst);
@@ -707,7 +707,7 @@ CodeOffset MacroAssembler::nopPatchableToCall() {
   writeInst(NopInst);
   writeInst(NopInst);
   writeInst(NopInst);
-  return offset;
+  return CodeOffset(currentOffset());
 }
 CodeOffset MacroAssembler::moveNearAddressWithPatch(Register dest) {
   // Emit 5-instruction load64 sequence with placeholder value.
@@ -975,7 +975,7 @@ void MacroAssembler::call(JitCode* c) {
 
 CodeOffset MacroAssembler::callWithPatch() {
   // Emit a CallTag-sized stanza of nops. Will be patched by patchCall.
-  CodeOffset offset(currentOffset());
+  // Return offset AFTER the stanza (= the return address when bl executes).
   writeInst(NopInst);
   writeInst(NopInst);
   writeInst(NopInst);
@@ -983,17 +983,17 @@ CodeOffset MacroAssembler::callWithPatch() {
   writeInst(NopInst);
   writeInst(NopInst);
   writeInst(NopInst);
-  return offset;
+  return CodeOffset(currentOffset());
 }
 
 void MacroAssembler::patchCall(uint32_t callerOffset, uint32_t calleeOffset) {
-  // The caller stanza starts at callerOffset and is 7 instructions.
-  // The `bl` goes at inst[6], and the offset for `bl` is from inst[6]
-  // to callee.
-  Instruction* i0 =
-      (Instruction*)(m_buffer.getInst(BufferOffset(callerOffset)));
-  intptr_t offset = (intptr_t)calleeOffset - (intptr_t)callerOffset;
-  intptr_t callOffset = offset - 6 * (intptr_t)sizeof(uint32_t);
+  // callerOffset points AFTER the 7-instruction stanza (the return address).
+  // Subtract to find the stanza start. The `bl` goes at inst[6].
+  uint32_t stanzaStart = callerOffset - 7 * sizeof(uint32_t);
+  Instruction* i0 = (Instruction*)(m_buffer.getInst(BufferOffset(stanzaStart)));
+  // bl offset is relative to inst[6], which is at stanzaStart + 24.
+  intptr_t blAddr = (intptr_t)stanzaStart + 6 * (intptr_t)sizeof(uint32_t);
+  intptr_t callOffset = (intptr_t)calleeOffset - blAddr;
   if (JOffImm26::IsInRange(callOffset)) {
     i0[0].makeNop();
     i0[1].makeNop();
@@ -1003,7 +1003,7 @@ void MacroAssembler::patchCall(uint32_t callerOffset, uint32_t calleeOffset) {
     i0[5].makeNop();
     i0[6].setData(PPC_b | JOffImm26(callOffset).encode() | LinkB);
   } else {
-    addLongJump(BufferOffset(callerOffset), BufferOffset(calleeOffset));
+    addLongJump(BufferOffset(stanzaStart), BufferOffset(calleeOffset));
     WriteLoad64Instructions(i0, SecondScratchReg, LabelBase::INVALID_OFFSET);
     i0[5].makeOp_mtctr(SecondScratchReg);
     i0[6].makeOp_bctr(LinkB);
@@ -1025,8 +1025,8 @@ void MacroAssembler::patchFarJump(uint8_t* farJump, uint8_t* target) {
 
 // static
 void MacroAssembler::patchNopToCall(uint8_t* callsite, uint8_t* target) {
-  Instruction* inst = (Instruction*)callsite;
-  // Write load64 for target into SecondScratchReg + mtctr + bctrl.
+  // callsite points AFTER the 7-instruction stanza. Subtract to find start.
+  Instruction* inst = (Instruction*)callsite - 7;
   WriteLoad64Instructions(inst, SecondScratchReg, (uint64_t)(uintptr_t)target);
   inst[5].makeOp_mtctr(SecondScratchReg);
   inst[6].makeOp_bctr(LinkB);
@@ -1034,7 +1034,8 @@ void MacroAssembler::patchNopToCall(uint8_t* callsite, uint8_t* target) {
 
 // static
 void MacroAssembler::patchCallToNop(uint8_t* callsite) {
-  Instruction* inst = (Instruction*)callsite;
+  // callsite points AFTER the 7-instruction stanza. Subtract to find start.
+  Instruction* inst = (Instruction*)callsite - 7;
   for (int i = 0; i < 7; i++) {
     inst[i].makeNop();
   }
@@ -1521,8 +1522,12 @@ void MacroAssembler::wasmBoundsCheck64(Condition cond, Register64 index,
 
 CodeOffset MacroAssembler::move32WithPatch(Register dest) {
   CodeOffset offset(currentOffset());
-  // Emit a 5-instruction load64 sequence with placeholder 0.
-  movePtr(ImmWord(0), dest);
+  BufferOffset bo = writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  WriteLoad64Instructions((Instruction*)editSrc(bo), dest, 0);
   return offset;
 }
 
@@ -1620,25 +1625,166 @@ void MacroAssembler::flexibleQuotient32(
 void MacroAssembler::oolWasmTruncateCheckF32ToI32(
     FloatRegister input, Register output, TruncFlags flags,
     const wasm::TrapSiteDesc& trapSiteDesc, Label* rejoin) {
-  MOZ_CRASH("PPC64: oolWasmTruncateCheckF32ToI32 NYI");
+  outOfLineWasmTruncateToInt32Check(input, output, MIRType::Float32, flags,
+                                    rejoin, trapSiteDesc);
 }
 
 void MacroAssembler::oolWasmTruncateCheckF32ToI64(
     FloatRegister input, Register64 output, TruncFlags flags,
     const wasm::TrapSiteDesc& trapSiteDesc, Label* rejoin) {
-  MOZ_CRASH("PPC64: oolWasmTruncateCheckF32ToI64 NYI");
+  outOfLineWasmTruncateToInt64Check(input, output, MIRType::Float32, flags,
+                                    rejoin, trapSiteDesc);
 }
 
 void MacroAssembler::oolWasmTruncateCheckF64ToI32(
     FloatRegister input, Register output, TruncFlags flags,
     const wasm::TrapSiteDesc& trapSiteDesc, Label* rejoin) {
-  MOZ_CRASH("PPC64: oolWasmTruncateCheckF64ToI32 NYI");
+  outOfLineWasmTruncateToInt32Check(input, output, MIRType::Double, flags,
+                                    rejoin, trapSiteDesc);
 }
 
 void MacroAssembler::oolWasmTruncateCheckF64ToI64(
     FloatRegister input, Register64 output, TruncFlags flags,
     const wasm::TrapSiteDesc& trapSiteDesc, Label* rejoin) {
-  MOZ_CRASH("PPC64: oolWasmTruncateCheckF64ToI64 NYI");
+  outOfLineWasmTruncateToInt64Check(input, output, MIRType::Double, flags,
+                                    rejoin, trapSiteDesc);
+}
+
+void MacroAssemblerPPC64Compat::outOfLineWasmTruncateToInt32Check(
+    FloatRegister input, Register output, MIRType fromType, TruncFlags flags,
+    Label* rejoin, const wasm::TrapSiteDesc& trapSiteDesc) {
+  bool isUnsigned = flags & TRUNC_UNSIGNED;
+  bool isSaturating = flags & TRUNC_SATURATING;
+
+  if (isSaturating) {
+    ScratchDoubleScope fpscratch(asMasm());
+    if (fromType == MIRType::Double) {
+      asMasm().loadConstantDouble(0.0, fpscratch);
+    } else {
+      asMasm().loadConstantFloat32(0.0f, fpscratch);
+    }
+
+    if (isUnsigned) {
+      // If input < 0 or NaN, output = 0; else output = UINT32_MAX.
+      Label notNegOrNaN;
+      if (fromType == MIRType::Double) {
+        asMasm().branchDouble(Assembler::DoubleGreaterThanOrEqual, input,
+                              fpscratch, &notNegOrNaN);
+      } else {
+        asMasm().branchFloat(Assembler::DoubleGreaterThanOrEqual, input,
+                             fpscratch, &notNegOrNaN);
+      }
+      asMasm().move32(Imm32(0), output);
+      asMasm().jump(rejoin);
+      asMasm().bind(&notNegOrNaN);
+      asMasm().move32(Imm32(UINT32_MAX), output);
+    } else {
+      // Signed: NaN -> 0, negative overflow -> INT32_MIN,
+      // positive overflow already saturated to INT32_MAX.
+      Label notNaN, done;
+      if (fromType == MIRType::Double) {
+        asMasm().branchDouble(Assembler::DoubleOrdered, input, input, &notNaN);
+      } else {
+        asMasm().branchFloat(Assembler::DoubleOrdered, input, input, &notNaN);
+      }
+      asMasm().move32(Imm32(0), output);
+      asMasm().jump(rejoin);
+
+      asMasm().bind(&notNaN);
+      if (fromType == MIRType::Double) {
+        asMasm().branchDouble(Assembler::DoubleGreaterThanOrEqual, input,
+                              fpscratch, rejoin);
+      } else {
+        asMasm().branchFloat(Assembler::DoubleGreaterThanOrEqual, input,
+                             fpscratch, rejoin);
+      }
+      asMasm().move32(Imm32(INT32_MIN), output);
+    }
+
+    MOZ_ASSERT(rejoin->bound());
+    asMasm().jump(rejoin);
+    return;
+  }
+
+  Label inputIsNaN;
+  if (fromType == MIRType::Double) {
+    asMasm().branchDouble(Assembler::DoubleUnordered, input, input,
+                          &inputIsNaN);
+  } else {
+    asMasm().branchFloat(Assembler::DoubleUnordered, input, input, &inputIsNaN);
+  }
+
+  asMasm().wasmTrap(wasm::Trap::IntegerOverflow, trapSiteDesc);
+  asMasm().bind(&inputIsNaN);
+  asMasm().wasmTrap(wasm::Trap::InvalidConversionToInteger, trapSiteDesc);
+}
+
+void MacroAssemblerPPC64Compat::outOfLineWasmTruncateToInt64Check(
+    FloatRegister input, Register64 output_, MIRType fromType, TruncFlags flags,
+    Label* rejoin, const wasm::TrapSiteDesc& trapSiteDesc) {
+  bool isUnsigned = flags & TRUNC_UNSIGNED;
+  bool isSaturating = flags & TRUNC_SATURATING;
+
+  if (isSaturating) {
+    ScratchDoubleScope fpscratch(asMasm());
+    Register output = output_.reg;
+
+    if (fromType == MIRType::Double) {
+      asMasm().loadConstantDouble(0.0, fpscratch);
+    } else {
+      asMasm().loadConstantFloat32(0.0f, fpscratch);
+    }
+
+    if (isUnsigned) {
+      Label notNegOrNaN;
+      if (fromType == MIRType::Double) {
+        asMasm().branchDouble(Assembler::DoubleGreaterThanOrEqual, input,
+                              fpscratch, &notNegOrNaN);
+      } else {
+        asMasm().branchFloat(Assembler::DoubleGreaterThanOrEqual, input,
+                             fpscratch, &notNegOrNaN);
+      }
+      asMasm().movePtr(ImmWord(0), output);
+      asMasm().jump(rejoin);
+      asMasm().bind(&notNegOrNaN);
+      asMasm().movePtr(ImmWord(UINT64_MAX), output);
+    } else {
+      Label notNaN;
+      if (fromType == MIRType::Double) {
+        asMasm().branchDouble(Assembler::DoubleOrdered, input, input, &notNaN);
+      } else {
+        asMasm().branchFloat(Assembler::DoubleOrdered, input, input, &notNaN);
+      }
+      asMasm().movePtr(ImmWord(0), output);
+      asMasm().jump(rejoin);
+
+      asMasm().bind(&notNaN);
+      if (fromType == MIRType::Double) {
+        asMasm().branchDouble(Assembler::DoubleGreaterThanOrEqual, input,
+                              fpscratch, rejoin);
+      } else {
+        asMasm().branchFloat(Assembler::DoubleGreaterThanOrEqual, input,
+                             fpscratch, rejoin);
+      }
+      asMasm().movePtr(ImmWord(INT64_MIN), output);
+    }
+
+    MOZ_ASSERT(rejoin->bound());
+    asMasm().jump(rejoin);
+    return;
+  }
+
+  Label inputIsNaN;
+  if (fromType == MIRType::Double) {
+    asMasm().branchDouble(Assembler::DoubleUnordered, input, input,
+                          &inputIsNaN);
+  } else {
+    asMasm().branchFloat(Assembler::DoubleUnordered, input, input, &inputIsNaN);
+  }
+
+  asMasm().wasmTrap(wasm::Trap::IntegerOverflow, trapSiteDesc);
+  asMasm().bind(&inputIsNaN);
+  asMasm().wasmTrap(wasm::Trap::InvalidConversionToInteger, trapSiteDesc);
 }
 
 void MacroAssembler::PopStackPtr() {
@@ -1752,6 +1898,74 @@ void MacroAssembler::wasmTruncateFloat32ToUInt32(FloatRegister input,
   as_cmpdi(scratch, 0);
   if (!isSaturating) {
     ma_b(NotEqual, oolEntry);
+  }
+}
+
+void MacroAssembler::wasmTruncateDoubleToInt64(
+    FloatRegister input, Register64 output, bool isSaturating, Label* oolEntry,
+    Label* oolRejoin, FloatRegister tempDouble) {
+  MOZ_ASSERT(tempDouble.isInvalid());
+  ScratchDoubleScope fpscratch(asMasm());
+  as_mtfsb0(23);
+  as_fctidz(fpscratch, input);
+  as_mfvsrd(output.reg, fpscratch);
+  as_mcrfs(cr0, 5);
+  if (!isSaturating) {
+    ma_b(SOBit, oolEntry);
+  }
+  if (isSaturating) {
+    bind(oolRejoin);
+  }
+}
+
+void MacroAssembler::wasmTruncateFloat32ToInt64(
+    FloatRegister input, Register64 output, bool isSaturating, Label* oolEntry,
+    Label* oolRejoin, FloatRegister tempFloat) {
+  MOZ_ASSERT(tempFloat.isInvalid());
+  ScratchDoubleScope fpscratch(asMasm());
+  as_mtfsb0(23);
+  as_fctidz(fpscratch, input);
+  as_mfvsrd(output.reg, fpscratch);
+  as_mcrfs(cr0, 5);
+  if (!isSaturating) {
+    ma_b(SOBit, oolEntry);
+  }
+  if (isSaturating) {
+    bind(oolRejoin);
+  }
+}
+
+void MacroAssembler::wasmTruncateDoubleToUInt64(
+    FloatRegister input, Register64 output, bool isSaturating, Label* oolEntry,
+    Label* oolRejoin, FloatRegister tempDouble) {
+  MOZ_ASSERT(tempDouble.isInvalid());
+  ScratchDoubleScope fpscratch(asMasm());
+  as_mtfsb0(23);
+  as_fctiduz(fpscratch, input);
+  as_mfvsrd(output.reg, fpscratch);
+  as_mcrfs(cr0, 5);
+  if (!isSaturating) {
+    ma_b(SOBit, oolEntry);
+  }
+  if (isSaturating) {
+    bind(oolRejoin);
+  }
+}
+
+void MacroAssembler::wasmTruncateFloat32ToUInt64(
+    FloatRegister input, Register64 output, bool isSaturating, Label* oolEntry,
+    Label* oolRejoin, FloatRegister tempFloat) {
+  MOZ_ASSERT(tempFloat.isInvalid());
+  ScratchDoubleScope fpscratch(asMasm());
+  as_mtfsb0(23);
+  as_fctiduz(fpscratch, input);
+  as_mfvsrd(output.reg, fpscratch);
+  as_mcrfs(cr0, 5);
+  if (!isSaturating) {
+    ma_b(SOBit, oolEntry);
+  }
+  if (isSaturating) {
+    bind(oolRejoin);
   }
 }
 
@@ -1875,7 +2089,7 @@ static void CompareExchange(MacroAssembler& masm,
     masm.bind(&again);
 
     if (access) {
-      masm.append(*access, wasm::TrapMachineInsn::Load32,
+      masm.append(*access, wasm::TrapMachineInsn::Atomic,
                   FaultingCodeOffset(masm.currentOffset()));
     }
 
@@ -1899,8 +2113,6 @@ static void CompareExchange(MacroAssembler& masm,
   masm.as_andi_rc(offsetTemp, scratch, 3);
   masm.subPtr(offsetTemp, scratch);
   masm.x_slwi(offsetTemp, offsetTemp, 3);
-  // Big-endian adjustment: flip the bit offset within the word.
-  masm.as_subfic(offsetTemp, offsetTemp, (4 - nbytes) * 8);
   masm.move32(Imm32(UINT32_MAX >> ((4 - nbytes) * 8)), maskTemp);
   masm.as_slw(maskTemp, maskTemp, offsetTemp);
   masm.x_not(maskTemp, maskTemp);
@@ -1910,7 +2122,7 @@ static void CompareExchange(MacroAssembler& masm,
   masm.bind(&again);
 
   if (access) {
-    masm.append(*access, wasm::TrapMachineInsn::Load32,
+    masm.append(*access, wasm::TrapMachineInsn::Atomic,
                 FaultingCodeOffset(masm.currentOffset()));
   }
 
@@ -1977,7 +2189,7 @@ static void CompareExchange64(MacroAssembler& masm,
   masm.bind(&tryAgain);
 
   if (access) {
-    masm.append(*access, wasm::TrapMachineInsn::Load64,
+    masm.append(*access, wasm::TrapMachineInsn::Atomic,
                 FaultingCodeOffset(masm.currentOffset()));
   }
 
@@ -2030,7 +2242,7 @@ static void AtomicExchange(MacroAssembler& masm,
     masm.bind(&again);
 
     if (access) {
-      masm.append(*access, wasm::TrapMachineInsn::Load32,
+      masm.append(*access, wasm::TrapMachineInsn::Atomic,
                   FaultingCodeOffset(masm.currentOffset()));
     }
 
@@ -2050,7 +2262,6 @@ static void AtomicExchange(MacroAssembler& masm,
   masm.as_andi_rc(offsetTemp, memTemp, 3);
   masm.subPtr(offsetTemp, memTemp);
   masm.x_slwi(offsetTemp, offsetTemp, 3);
-  masm.as_subfic(offsetTemp, offsetTemp, (4 - nbytes) * 8);
   masm.move32(Imm32(UINT32_MAX >> ((4 - nbytes) * 8)), maskTemp);
   masm.as_slw(maskTemp, maskTemp, offsetTemp);
   masm.x_not(maskTemp, maskTemp);
@@ -2069,7 +2280,7 @@ static void AtomicExchange(MacroAssembler& masm,
   masm.bind(&again);
 
   if (access) {
-    masm.append(*access, wasm::TrapMachineInsn::Load32,
+    masm.append(*access, wasm::TrapMachineInsn::Atomic,
                 FaultingCodeOffset(masm.currentOffset()));
   }
 
@@ -2123,7 +2334,7 @@ static void AtomicExchange64(MacroAssembler& masm,
   masm.bind(&tryAgain);
 
   if (access) {
-    masm.append(*access, wasm::TrapMachineInsn::Load64,
+    masm.append(*access, wasm::TrapMachineInsn::Atomic,
                 FaultingCodeOffset(masm.currentOffset()));
   }
 
@@ -2172,7 +2383,7 @@ static void AtomicFetchOp(MacroAssembler& masm,
     masm.bind(&again);
 
     if (access) {
-      masm.append(*access, wasm::TrapMachineInsn::Load32,
+      masm.append(*access, wasm::TrapMachineInsn::Atomic,
                   FaultingCodeOffset(masm.currentOffset()));
     }
 
@@ -2212,7 +2423,6 @@ static void AtomicFetchOp(MacroAssembler& masm,
   masm.as_andi_rc(offsetTemp, memTemp, 3);
   masm.subPtr(offsetTemp, memTemp);
   masm.x_slwi(offsetTemp, offsetTemp, 3);
-  masm.as_subfic(offsetTemp, offsetTemp, (4 - nbytes) * 8);
   masm.move32(Imm32(UINT32_MAX >> ((4 - nbytes) * 8)), maskTemp);
   masm.as_slw(maskTemp, maskTemp, offsetTemp);
   masm.x_not(maskTemp, maskTemp);
@@ -2222,7 +2432,7 @@ static void AtomicFetchOp(MacroAssembler& masm,
   masm.bind(&again);
 
   if (access) {
-    masm.append(*access, wasm::TrapMachineInsn::Load32,
+    masm.append(*access, wasm::TrapMachineInsn::Atomic,
                 FaultingCodeOffset(masm.currentOffset()));
   }
 
@@ -2305,7 +2515,7 @@ static void AtomicFetchOp64(MacroAssembler& masm,
   masm.bind(&tryAgain);
 
   if (access) {
-    masm.append(*access, wasm::TrapMachineInsn::Load64,
+    masm.append(*access, wasm::TrapMachineInsn::Atomic,
                 FaultingCodeOffset(masm.currentOffset()));
   }
 
@@ -2371,7 +2581,7 @@ static void AtomicEffectOp(MacroAssembler& masm,
     masm.bind(&again);
 
     if (access) {
-      masm.append(*access, wasm::TrapMachineInsn::Load32,
+      masm.append(*access, wasm::TrapMachineInsn::Atomic,
                   FaultingCodeOffset(masm.currentOffset()));
     }
 
@@ -2409,7 +2619,6 @@ static void AtomicEffectOp(MacroAssembler& masm,
   masm.as_andi_rc(offsetTemp, scratch, 3);
   masm.subPtr(offsetTemp, scratch);
   masm.x_slwi(offsetTemp, offsetTemp, 3);
-  masm.as_subfic(offsetTemp, offsetTemp, (4 - nbytes) * 8);
   masm.move32(Imm32(UINT32_MAX >> ((4 - nbytes) * 8)), maskTemp);
   masm.as_slw(maskTemp, maskTemp, offsetTemp);
   masm.x_not(maskTemp, maskTemp);
@@ -2419,7 +2628,7 @@ static void AtomicEffectOp(MacroAssembler& masm,
   masm.bind(&again);
 
   if (access) {
-    masm.append(*access, wasm::TrapMachineInsn::Load32,
+    masm.append(*access, wasm::TrapMachineInsn::Atomic,
                 FaultingCodeOffset(masm.currentOffset()));
   }
 
@@ -2817,6 +3026,246 @@ void MacroAssembler::atomicEffectOpJS(Scalar::Type arrayType,
                                       Register maskTemp) {
   AtomicEffectOp(*this, nullptr, arrayType, sync, op, mem, value, valueTemp,
                  offsetTemp, maskTemp);
+}
+
+// ========================================================================
+// Wasm address offset carry tests.
+
+void MacroAssemblerPPC64Compat::ma_add32TestCarry(Condition cond, Register rd,
+                                                  Register rs, Imm32 imm,
+                                                  Label* overflow) {
+  MOZ_ASSERT(cond == Assembler::CarrySet || cond == Assembler::CarryClear);
+  UseScratchRegisterScope temps(*this);
+  Register scratch = temps.Acquire();
+  MOZ_ASSERT(rd != scratch && rs != scratch);
+  // Save original value zero-extended for comparison.
+  as_rldicl(scratch, rs, 0, 32);
+  // Compute rd = rs + imm (32-bit)
+  asMasm().move32(rs, rd);
+  asMasm().add32(imm, rd);
+  // Zero-extend result for unsigned comparison.
+  as_rldicl(rd, rd, 0, 32);
+  // Unsigned compare: if result < original, carry occurred.
+  as_cmplw(rd, scratch);
+  ma_b(cond == Assembler::CarrySet ? LessThan : GreaterThanOrEqual, overflow);
+}
+
+void MacroAssemblerPPC64Compat::ma_addPtrTestCarry(Condition cond, Register rd,
+                                                   Register rs, ImmWord imm,
+                                                   Label* overflow) {
+  MOZ_ASSERT(cond == Assembler::CarrySet || cond == Assembler::CarryClear);
+  UseScratchRegisterScope temps(*this);
+  Register scratch = temps.Acquire();
+  MOZ_ASSERT(rd != scratch && rs != scratch);
+  asMasm().movePtr(rs, scratch);
+  asMasm().movePtr(rs, rd);
+  asMasm().addPtr(ImmWord(imm.value), rd);
+  as_cmpld(rd, scratch);
+  ma_b(cond == Assembler::CarrySet ? LessThan : GreaterThanOrEqual, overflow);
+}
+
+// ========================================================================
+// Wasm load/store helpers.
+
+void MacroAssemblerPPC64Compat::wasmLoadImpl(
+    const wasm::MemoryAccessDesc& access, Register memoryBase, Register ptr,
+    Register ptrScratch, AnyRegister output) {
+  access.assertOffsetInGuardPages();
+  uint32_t offset = access.offset32();
+  MOZ_ASSERT_IF(offset, ptrScratch != InvalidReg);
+
+  if (offset) {
+    asMasm().addPtr(ImmWord(offset), ptrScratch);
+    ptr = ptrScratch;
+  }
+
+  asMasm().memoryBarrierBefore(access.sync());
+  append(access, wasm::TrapMachineInsnForLoad(Scalar::byteSize(access.type())),
+         FaultingCodeOffset(currentOffset()));
+
+  switch (access.type()) {
+    case Scalar::Int8:
+      as_lbzx(output.gpr(), memoryBase, ptr);
+      as_extsb(output.gpr(), output.gpr());
+      break;
+    case Scalar::Uint8:
+      as_lbzx(output.gpr(), memoryBase, ptr);
+      break;
+    case Scalar::Int16:
+      as_lhax(output.gpr(), memoryBase, ptr);
+      break;
+    case Scalar::Uint16:
+      as_lhzx(output.gpr(), memoryBase, ptr);
+      break;
+    case Scalar::Int32:
+    case Scalar::Uint32:
+      as_lwzx(output.gpr(), memoryBase, ptr);
+      break;
+    case Scalar::Float64:
+      as_lfdx(output.fpu(), memoryBase, ptr);
+      break;
+    case Scalar::Float32:
+      as_lfsx(output.fpu(), memoryBase, ptr);
+      break;
+    default:
+      MOZ_CRASH("unexpected array type");
+  }
+
+  asMasm().memoryBarrierAfter(access.sync());
+}
+
+void MacroAssemblerPPC64Compat::wasmStoreImpl(
+    const wasm::MemoryAccessDesc& access, AnyRegister value,
+    Register memoryBase, Register ptr, Register ptrScratch) {
+  access.assertOffsetInGuardPages();
+  uint32_t offset = access.offset32();
+  MOZ_ASSERT_IF(offset, ptrScratch != InvalidReg);
+
+  if (offset) {
+    asMasm().addPtr(ImmWord(offset), ptrScratch);
+    ptr = ptrScratch;
+  }
+
+  asMasm().memoryBarrierBefore(access.sync());
+  append(access, wasm::TrapMachineInsnForStore(Scalar::byteSize(access.type())),
+         FaultingCodeOffset(currentOffset()));
+
+  switch (access.type()) {
+    case Scalar::Int8:
+    case Scalar::Uint8:
+      as_stbx(value.gpr(), memoryBase, ptr);
+      break;
+    case Scalar::Int16:
+    case Scalar::Uint16:
+      as_sthx(value.gpr(), memoryBase, ptr);
+      break;
+    case Scalar::Int32:
+    case Scalar::Uint32:
+      as_stwx(value.gpr(), memoryBase, ptr);
+      break;
+    case Scalar::Int64:
+      as_stdx(value.gpr(), memoryBase, ptr);
+      break;
+    case Scalar::Float64:
+      as_stfdx(value.fpu(), memoryBase, ptr);
+      break;
+    case Scalar::Float32:
+      as_stfsx(value.fpu(), memoryBase, ptr);
+      break;
+    default:
+      MOZ_CRASH("unexpected array type");
+  }
+
+  asMasm().memoryBarrierAfter(access.sync());
+}
+
+void MacroAssemblerPPC64Compat::wasmLoadI64Impl(
+    const wasm::MemoryAccessDesc& access, Register memoryBase, Register ptr,
+    Register ptrScratch, Register64 output) {
+  uint32_t offset = access.offset32();
+  MOZ_ASSERT_IF(offset, ptrScratch != InvalidReg);
+
+  if (offset) {
+    asMasm().addPtr(ImmWord(offset), ptrScratch);
+    ptr = ptrScratch;
+  }
+
+  asMasm().memoryBarrierBefore(access.sync());
+  append(access, wasm::TrapMachineInsnForLoad(Scalar::byteSize(access.type())),
+         FaultingCodeOffset(currentOffset()));
+
+  switch (access.type()) {
+    case Scalar::Int8:
+      as_lbzx(output.reg, memoryBase, ptr);
+      as_extsb(output.reg, output.reg);
+      break;
+    case Scalar::Uint8:
+      as_lbzx(output.reg, memoryBase, ptr);
+      break;
+    case Scalar::Int16:
+      as_lhax(output.reg, memoryBase, ptr);
+      break;
+    case Scalar::Uint16:
+      as_lhzx(output.reg, memoryBase, ptr);
+      break;
+    case Scalar::Int32:
+      as_lwzx(output.reg, memoryBase, ptr);
+      as_extsw(output.reg, output.reg);
+      break;
+    case Scalar::Uint32:
+      as_lwzx(output.reg, memoryBase, ptr);
+      // Zero-extended by lwzx already
+      break;
+    case Scalar::Int64:
+      as_ldx(output.reg, memoryBase, ptr);
+      break;
+    default:
+      MOZ_CRASH("unexpected array type");
+  }
+
+  asMasm().memoryBarrierAfter(access.sync());
+}
+
+void MacroAssemblerPPC64Compat::wasmStoreI64Impl(
+    const wasm::MemoryAccessDesc& access, Register64 value, Register memoryBase,
+    Register ptr, Register ptrScratch) {
+  uint32_t offset = access.offset32();
+  MOZ_ASSERT_IF(offset, ptrScratch != InvalidReg);
+
+  if (offset) {
+    asMasm().addPtr(ImmWord(offset), ptrScratch);
+    ptr = ptrScratch;
+  }
+
+  asMasm().memoryBarrierBefore(access.sync());
+  append(access, wasm::TrapMachineInsnForStore(Scalar::byteSize(access.type())),
+         FaultingCodeOffset(currentOffset()));
+
+  switch (access.type()) {
+    case Scalar::Int8:
+    case Scalar::Uint8:
+      as_stbx(value.reg, memoryBase, ptr);
+      break;
+    case Scalar::Int16:
+    case Scalar::Uint16:
+      as_sthx(value.reg, memoryBase, ptr);
+      break;
+    case Scalar::Int32:
+    case Scalar::Uint32:
+      as_stwx(value.reg, memoryBase, ptr);
+      break;
+    case Scalar::Int64:
+      as_stdx(value.reg, memoryBase, ptr);
+      break;
+    default:
+      MOZ_CRASH("unexpected array type");
+  }
+
+  asMasm().memoryBarrierAfter(access.sync());
+}
+
+void MacroAssembler::wasmLoad(const wasm::MemoryAccessDesc& access,
+                              Register memoryBase, Register ptr,
+                              Register ptrScratch, AnyRegister output) {
+  wasmLoadImpl(access, memoryBase, ptr, ptrScratch, output);
+}
+
+void MacroAssembler::wasmLoadI64(const wasm::MemoryAccessDesc& access,
+                                 Register memoryBase, Register ptr,
+                                 Register ptrScratch, Register64 output) {
+  wasmLoadI64Impl(access, memoryBase, ptr, ptrScratch, output);
+}
+
+void MacroAssembler::wasmStore(const wasm::MemoryAccessDesc& access,
+                               AnyRegister value, Register memoryBase,
+                               Register ptr, Register ptrScratch) {
+  wasmStoreImpl(access, value, memoryBase, ptr, ptrScratch);
+}
+
+void MacroAssembler::wasmStoreI64(const wasm::MemoryAccessDesc& access,
+                                  Register64 value, Register memoryBase,
+                                  Register ptr, Register ptrScratch) {
+  wasmStoreI64Impl(access, value, memoryBase, ptr, ptrScratch);
 }
 
 //}}} check_macroassembler_style

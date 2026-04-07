@@ -1354,6 +1354,7 @@ BufferOffset Assembler::x_not(Register rd, Register ra) {
 }
 
 BufferOffset Assembler::x_slwi(Register rd, Register rs, int n) {
+  MOZ_ASSERT(n >= 0 && n < 32);
   return as_rlwinm(rd, rs, n, 0, 31 - n);
 }
 
@@ -1362,10 +1363,18 @@ BufferOffset Assembler::x_sldi(Register rd, Register rs, int n) {
 }
 
 BufferOffset Assembler::x_srwi(Register rd, Register rs, int n) {
+  MOZ_ASSERT(n >= 0 && n < 32);
+  if (n == 0) {
+    return as_rlwinm(rd, rs, 0, 0, 31);
+  }
   return as_rlwinm(rd, rs, 32 - n, n, 31);
 }
 
 BufferOffset Assembler::x_srdi(Register rd, Register rs, int n) {
+  MOZ_ASSERT(n >= 0 && n < 64);
+  if (n == 0) {
+    return as_or_(rd, rs, rs);
+  }
   return as_rldicl(rd, rs, 64 - n, n);
 }
 

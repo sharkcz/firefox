@@ -215,7 +215,16 @@ void CodeGeneratorPPC64::visitOutOfLineTableSwitch(OutOfLineTableSwitch* ool) {
 
 void CodeGeneratorPPC64::visitOutOfLineWasmTruncateCheck(
     OutOfLineWasmTruncateCheck* ool) {
-  MOZ_CRASH("NYI - wasm truncate check");
+  if (ool->toType() == MIRType::Int32) {
+    masm.outOfLineWasmTruncateToInt32Check(ool->input(), ool->output(),
+                                           ool->fromType(), ool->flags(),
+                                           ool->rejoin(), ool->trapSiteDesc());
+  } else {
+    MOZ_ASSERT(ool->toType() == MIRType::Int64);
+    masm.outOfLineWasmTruncateToInt64Check(ool->input(), ool->output64(),
+                                           ool->fromType(), ool->flags(),
+                                           ool->rejoin(), ool->trapSiteDesc());
+  }
 }
 
 void CodeGeneratorPPC64::emitBigIntPtrDiv(LBigIntPtrDiv* ins, Register dividend,
@@ -1521,11 +1530,79 @@ void CodeGenerator::visitWasmWrapU32Index(LWasmWrapU32Index* lir) {
 }
 
 void CodeGenerator::visitWasmTruncateToInt32(LWasmTruncateToInt32* lir) {
-  MOZ_CRASH("PPC64: NYI - wasm truncate to int32");
+  auto input = ToFloatRegister(lir->input());
+  auto output = ToRegister(lir->output());
+
+  MWasmTruncateToInt32* mir = lir->mir();
+  MIRType fromType = mir->input()->type();
+
+  MOZ_ASSERT(fromType == MIRType::Double || fromType == MIRType::Float32);
+
+  auto* ool = new (alloc()) OutOfLineWasmTruncateCheck(mir, input, output);
+  addOutOfLineCode(ool, mir);
+
+  Label* oolEntry = ool->entry();
+  if (mir->isUnsigned()) {
+    if (fromType == MIRType::Double) {
+      masm.wasmTruncateDoubleToUInt32(input, output, mir->isSaturating(),
+                                      oolEntry);
+    } else if (fromType == MIRType::Float32) {
+      masm.wasmTruncateFloat32ToUInt32(input, output, mir->isSaturating(),
+                                       oolEntry);
+    } else {
+      MOZ_CRASH("unexpected type");
+    }
+
+    masm.bind(ool->rejoin());
+    return;
+  }
+
+  if (fromType == MIRType::Double) {
+    masm.wasmTruncateDoubleToInt32(input, output, mir->isSaturating(),
+                                   oolEntry);
+  } else if (fromType == MIRType::Float32) {
+    masm.wasmTruncateFloat32ToInt32(input, output, mir->isSaturating(),
+                                    oolEntry);
+  } else {
+    MOZ_CRASH("unexpected type");
+  }
+
+  masm.bind(ool->rejoin());
 }
 
 void CodeGenerator::visitWasmTruncateToInt64(LWasmTruncateToInt64* lir) {
-  MOZ_CRASH("PPC64: NYI - wasm truncate to int64");
+  FloatRegister input = ToFloatRegister(lir->input());
+  Register64 output = ToOutRegister64(lir);
+
+  MWasmTruncateToInt64* mir = lir->mir();
+  MIRType fromType = mir->input()->type();
+
+  MOZ_ASSERT(fromType == MIRType::Double || fromType == MIRType::Float32);
+
+  auto* ool = new (alloc()) OutOfLineWasmTruncateCheck(mir, input, output);
+  addOutOfLineCode(ool, mir);
+
+  Label* oolEntry = ool->entry();
+  Label* oolRejoin = ool->rejoin();
+  bool isSaturating = mir->isSaturating();
+
+  if (fromType == MIRType::Double) {
+    if (mir->isUnsigned()) {
+      masm.wasmTruncateDoubleToUInt64(input, output, isSaturating, oolEntry,
+                                      oolRejoin, InvalidFloatReg);
+    } else {
+      masm.wasmTruncateDoubleToInt64(input, output, isSaturating, oolEntry,
+                                     oolRejoin, InvalidFloatReg);
+    }
+  } else {
+    if (mir->isUnsigned()) {
+      masm.wasmTruncateFloat32ToUInt64(input, output, isSaturating, oolEntry,
+                                       oolRejoin, InvalidFloatReg);
+    } else {
+      masm.wasmTruncateFloat32ToInt64(input, output, isSaturating, oolEntry,
+                                      oolRejoin, InvalidFloatReg);
+    }
+  }
 }
 
 void CodeGenerator::visitInt64ToFloatingPoint(LInt64ToFloatingPoint* lir) {
@@ -1573,44 +1650,342 @@ void CodeGenerator::visitWasmBuiltinTruncateFToInt32(
 }
 
 // ===============================================================
-// Visitors: Wasm load/store (stubs for now)
+// Visitors: Wasm load/store
 
-void CodeGenerator::visitWasmLoad(LWasmLoad* lir) { MOZ_CRASH("PPC64: NYI"); }
-void CodeGenerator::visitWasmStore(LWasmStore* lir) { MOZ_CRASH("PPC64: NYI"); }
+template <typename T>
+void CodeGeneratorPPC64::emitWasmLoad(T* lir) {
+  const MWasmLoad* mir = lir->mir();
+  UseScratchRegisterScope temps(masm);
+  Register scratch = temps.Acquire();
+
+  Register memoryBase = ToRegister(lir->memoryBase());
+  Register ptr = ToRegister(lir->ptr());
+  Register ptrScratch = ToTempRegisterOrInvalid(lir->temp0());
+
+  if (mir->base()->type() == MIRType::Int32) {
+    masm.move32To64ZeroExtend(ptr, Register64(scratch));
+    ptr = scratch;
+    ptrScratch = ptrScratch != InvalidReg ? scratch : InvalidReg;
+  }
+
+  masm.wasmLoad(mir->access(), memoryBase, ptr, ptrScratch,
+                ToAnyRegister(lir->output()));
+}
+
+template <typename T>
+void CodeGeneratorPPC64::emitWasmStore(T* lir) {
+  const MWasmStore* mir = lir->mir();
+  UseScratchRegisterScope temps(masm);
+  Register scratch = temps.Acquire();
+
+  Register memoryBase = ToRegister(lir->memoryBase());
+  Register ptr = ToRegister(lir->ptr());
+  Register ptrScratch = ToTempRegisterOrInvalid(lir->temp0());
+
+  if (mir->base()->type() == MIRType::Int32) {
+    masm.move32To64ZeroExtend(ptr, Register64(scratch));
+    ptr = scratch;
+    ptrScratch = ptrScratch != InvalidReg ? scratch : InvalidReg;
+  }
+
+  masm.wasmStore(mir->access(), ToAnyRegister(lir->value()), memoryBase, ptr,
+                 ptrScratch);
+}
+
+void CodeGenerator::visitWasmLoad(LWasmLoad* lir) { emitWasmLoad(lir); }
+
+void CodeGenerator::visitWasmStore(LWasmStore* lir) { emitWasmStore(lir); }
+
 void CodeGenerator::visitWasmLoadI64(LWasmLoadI64* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  const MWasmLoad* mir = lir->mir();
+
+  Register memoryBase = ToRegister(lir->memoryBase());
+  Register ptrScratch = ToTempRegisterOrInvalid(lir->temp0());
+
+  Register ptrReg = ToRegister(lir->ptr());
+  if (mir->base()->type() == MIRType::Int32) {
+    masm.move32ZeroExtendToPtr(ptrReg, ptrReg);
+  }
+
+  masm.wasmLoadI64(mir->access(), memoryBase, ptrReg, ptrScratch,
+                   ToOutRegister64(lir));
 }
+
 void CodeGenerator::visitWasmStoreI64(LWasmStoreI64* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  const MWasmStore* mir = lir->mir();
+
+  Register memoryBase = ToRegister(lir->memoryBase());
+  Register ptrScratch = ToTempRegisterOrInvalid(lir->temp0());
+
+  Register ptrReg = ToRegister(lir->ptr());
+  if (mir->base()->type() == MIRType::Int32) {
+    masm.move32ZeroExtendToPtr(ptrReg, ptrReg);
+  }
+
+  masm.wasmStoreI64(mir->access(), ToRegister64(lir->value()), memoryBase,
+                    ptrReg, ptrScratch);
 }
+
 void CodeGenerator::visitAsmJSLoadHeap(LAsmJSLoadHeap* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  const MAsmJSLoadHeap* mir = ins->mir();
+  MOZ_ASSERT(!mir->hasMemoryBase());
+
+  const LAllocation* ptr = ins->ptr();
+  const LDefinition* output = ins->output();
+  const LAllocation* boundsCheckLimit = ins->boundsCheckLimit();
+
+  Register ptrReg = ToRegister(ptr);
+  Scalar::Type accessType = mir->accessType();
+  bool isFloat = accessType == Scalar::Float32 || accessType == Scalar::Float64;
+  Label done;
+
+  if (mir->needsBoundsCheck()) {
+    Label boundsCheckPassed;
+    Register boundsCheckLimitReg = ToRegister(boundsCheckLimit);
+    masm.wasmBoundsCheck32(Assembler::Below, ptrReg, boundsCheckLimitReg,
+                           &boundsCheckPassed);
+    if (isFloat) {
+      if (accessType == Scalar::Float32) {
+        masm.loadConstantFloat32(GenericNaN(), ToFloatRegister(output));
+      } else {
+        masm.loadConstantDouble(GenericNaN(), ToFloatRegister(output));
+      }
+    } else {
+      masm.movePtr(ImmWord(0), ToRegister(output));
+    }
+    masm.jump(&done);
+    masm.bind(&boundsCheckPassed);
+  }
+
+  UseScratchRegisterScope temps(masm);
+  Register scratch = temps.Acquire();
+  masm.move32To64ZeroExtend(ptrReg, Register64(scratch));
+
+  switch (accessType) {
+    case Scalar::Int8:
+      masm.as_lbzx(ToRegister(output), HeapReg, scratch);
+      masm.as_extsb(ToRegister(output), ToRegister(output));
+      break;
+    case Scalar::Uint8:
+      masm.as_lbzx(ToRegister(output), HeapReg, scratch);
+      break;
+    case Scalar::Int16:
+      masm.as_lhax(ToRegister(output), HeapReg, scratch);
+      break;
+    case Scalar::Uint16:
+      masm.as_lhzx(ToRegister(output), HeapReg, scratch);
+      break;
+    case Scalar::Int32:
+    case Scalar::Uint32:
+      masm.as_lwzx(ToRegister(output), HeapReg, scratch);
+      break;
+    case Scalar::Float64:
+      masm.as_lfdx(ToFloatRegister(output), HeapReg, scratch);
+      break;
+    case Scalar::Float32:
+      masm.as_lfsx(ToFloatRegister(output), HeapReg, scratch);
+      break;
+    default:
+      MOZ_CRASH("unexpected array type");
+  }
+
+  if (done.used()) {
+    masm.bind(&done);
+  }
 }
+
 void CodeGenerator::visitAsmJSStoreHeap(LAsmJSStoreHeap* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  const MAsmJSStoreHeap* mir = ins->mir();
+  MOZ_ASSERT(!mir->hasMemoryBase());
+
+  const LAllocation* value = ins->value();
+  const LAllocation* ptr = ins->ptr();
+  const LAllocation* boundsCheckLimit = ins->boundsCheckLimit();
+
+  Register ptrReg = ToRegister(ptr);
+
+  Label done;
+  if (mir->needsBoundsCheck()) {
+    Register boundsCheckLimitReg = ToRegister(boundsCheckLimit);
+    masm.wasmBoundsCheck32(Assembler::AboveOrEqual, ptrReg, boundsCheckLimitReg,
+                           &done);
+  }
+
+  UseScratchRegisterScope temps(masm);
+  Register scratch = temps.Acquire();
+  masm.move32To64ZeroExtend(ptrReg, Register64(scratch));
+
+  switch (mir->accessType()) {
+    case Scalar::Int8:
+    case Scalar::Uint8:
+      masm.as_stbx(ToRegister(value), HeapReg, scratch);
+      break;
+    case Scalar::Int16:
+    case Scalar::Uint16:
+      masm.as_sthx(ToRegister(value), HeapReg, scratch);
+      break;
+    case Scalar::Int32:
+    case Scalar::Uint32:
+      masm.as_stwx(ToRegister(value), HeapReg, scratch);
+      break;
+    case Scalar::Float64:
+      masm.as_stfdx(ToFloatRegister(value), HeapReg, scratch);
+      break;
+    case Scalar::Float32:
+      masm.as_stfsx(ToFloatRegister(value), HeapReg, scratch);
+      break;
+    default:
+      MOZ_CRASH("unexpected array type");
+  }
+
+  if (done.used()) {
+    masm.bind(&done);
+  }
 }
+
 void CodeGenerator::visitWasmStackArg(LWasmStackArg* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  const MWasmStackArg* mir = ins->mir();
+  if (ins->arg()->isConstant()) {
+    masm.storePtr(ImmWord(ToInt32(ins->arg())),
+                  Address(StackPointer, mir->spOffset()));
+  } else {
+    if (ins->arg()->isGeneralReg()) {
+      masm.storePtr(ToRegister(ins->arg()),
+                    Address(StackPointer, mir->spOffset()));
+    } else if (mir->input()->type() == MIRType::Double) {
+      masm.storeDouble(ToFloatRegister(ins->arg()),
+                       Address(StackPointer, mir->spOffset()));
+    } else {
+      masm.storeFloat32(ToFloatRegister(ins->arg()),
+                        Address(StackPointer, mir->spOffset()));
+    }
+  }
 }
+
 void CodeGenerator::visitWasmStackArgI64(LWasmStackArgI64* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  const MWasmStackArg* mir = ins->mir();
+  Address dst(StackPointer, mir->spOffset());
+  if (IsConstant(ins->arg())) {
+    masm.store64(Imm64(ToInt64(ins->arg())), dst);
+  } else {
+    masm.store64(ToRegister64(ins->arg()), dst);
+  }
 }
 
 void CodeGenerator::visitWasmSelect(LWasmSelect* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  MIRType mirType = ins->mir()->type();
+
+  Register cond = ToRegister(ins->condExpr());
+  const LAllocation* falseExpr = ins->falseExpr();
+
+  if (mirType == MIRType::Int32 || mirType == MIRType::WasmAnyRef) {
+    Register out = ToRegister(ins->output());
+    MOZ_ASSERT(ToRegister(ins->trueExpr()) == out,
+               "true expr input is reused for output");
+    if (falseExpr->isGeneralReg()) {
+      masm.moveIfZero(out, ToRegister(falseExpr), cond);
+    } else {
+      masm.cmp32Load32(Assembler::Zero, cond, cond, ToAddress(falseExpr), out);
+    }
+    return;
+  }
+
+  FloatRegister out = ToFloatRegister(ins->output());
+  MOZ_ASSERT(ToFloatRegister(ins->trueExpr()) == out,
+             "true expr input is reused for output");
+
+  if (falseExpr->isFloatReg()) {
+    Label done;
+    masm.branchTestPtr(Assembler::NonZero, cond, cond, &done);
+    if (mirType == MIRType::Float32) {
+      masm.moveFloat32(ToFloatRegister(falseExpr), out);
+    } else if (mirType == MIRType::Double) {
+      masm.moveDouble(ToFloatRegister(falseExpr), out);
+    } else {
+      MOZ_CRASH("unhandled type in visitWasmSelect!");
+    }
+    masm.bind(&done);
+  } else {
+    Label done;
+    masm.branchTestPtr(Assembler::NonZero, cond, cond, &done);
+
+    if (mirType == MIRType::Float32) {
+      masm.loadFloat32(ToAddress(falseExpr), out);
+    } else if (mirType == MIRType::Double) {
+      masm.loadDouble(ToAddress(falseExpr), out);
+    } else {
+      MOZ_CRASH("unhandled type in visitWasmSelect!");
+    }
+
+    masm.bind(&done);
+  }
 }
+
 void CodeGenerator::visitWasmSelectI64(LWasmSelectI64* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(lir->mir()->type() == MIRType::Int64);
+
+  Register cond = ToRegister(lir->condExpr());
+  LInt64Allocation falseExpr = lir->falseExpr();
+
+  Register64 out = ToOutRegister64(lir);
+  MOZ_ASSERT(ToRegister64(lir->trueExpr()) == out,
+             "true expr is reused for input");
+
+  if (falseExpr.value().isGeneralReg()) {
+    masm.moveIfZero(out.reg, ToRegister(falseExpr.value()), cond);
+  } else {
+    Label done;
+    masm.branchTestPtr(Assembler::NonZero, cond, cond, &done);
+    masm.loadPtr(ToAddress(falseExpr.value()), out.reg);
+    masm.bind(&done);
+  }
 }
+
 void CodeGenerator::visitWasmCompareAndSelect(LWasmCompareAndSelect* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  bool cmpIs32bit = ins->compareType() == MCompare::Compare_Int32 ||
+                    ins->compareType() == MCompare::Compare_UInt32;
+  bool selIs32bit = ins->mir()->type() == MIRType::Int32;
+
+  MOZ_RELEASE_ASSERT(
+      cmpIs32bit && selIs32bit,
+      "CodeGenerator::visitWasmCompareAndSelect: unexpected types");
+
+  Register trueExprAndDest = ToRegister(ins->output());
+  MOZ_ASSERT(ToRegister(ins->ifTrueExpr()) == trueExprAndDest,
+             "true expr input is reused for output");
+
+  Assembler::Condition cond = Assembler::InvertCondition(
+      JSOpToCondition(ins->compareType(), ins->jsop()));
+  const LAllocation* rhs = ins->rightExpr();
+  const LAllocation* falseExpr = ins->ifFalseExpr();
+  Register lhs = ToRegister(ins->leftExpr());
+
+  masm.cmp32Move32(cond, lhs, ToRegister(rhs), ToRegister(falseExpr),
+                   trueExprAndDest);
 }
 
 void CodeGenerator::visitWasmAddOffset(LWasmAddOffset* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  MWasmAddOffset* mir = lir->mir();
+  Register base = ToRegister(lir->base());
+  Register out = ToRegister(lir->output());
+
+  Label ok;
+  masm.ma_add32TestCarry(Assembler::CarryClear, out, base, Imm32(mir->offset()),
+                         &ok);
+  masm.wasmTrap(wasm::Trap::OutOfBounds, mir->trapSiteDesc());
+  masm.bind(&ok);
 }
+
 void CodeGenerator::visitWasmAddOffset64(LWasmAddOffset64* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  MWasmAddOffset* mir = lir->mir();
+  Register64 base = ToRegister64(lir->base());
+  Register64 out = ToOutRegister64(lir);
+
+  Label ok;
+  masm.ma_addPtrTestCarry(Assembler::CarryClear, out.reg, base.reg,
+                          ImmWord(mir->offset()), &ok);
+  masm.wasmTrap(wasm::Trap::OutOfBounds, mir->trapSiteDesc());
+  masm.bind(&ok);
 }
 
 // ===============================================================
@@ -1835,26 +2210,106 @@ void CodeGenerator::visitAtomicStore64(LAtomicStore64* lir) {
 // Wasm Atomics
 void CodeGenerator::visitWasmCompareExchangeHeap(
     LWasmCompareExchangeHeap* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  MWasmCompareExchangeHeap* mir = ins->mir();
+  Register memoryBase = ToRegister(ins->memoryBase());
+  Register ptrReg = ToRegister(ins->ptr());
+  BaseIndex srcAddr(memoryBase, ptrReg, TimesOne, mir->access().offset32());
+
+  Register oldval = ToRegister(ins->oldValue());
+  Register newval = ToRegister(ins->newValue());
+  Register valueTemp = ToTempRegisterOrInvalid(ins->temp0());
+  Register offsetTemp = ToTempRegisterOrInvalid(ins->temp1());
+  Register maskTemp = ToTempRegisterOrInvalid(ins->temp2());
+
+  masm.wasmCompareExchange(mir->access(), srcAddr, oldval, newval, valueTemp,
+                           offsetTemp, maskTemp, ToRegister(ins->output()));
 }
+
 void CodeGenerator::visitWasmAtomicExchangeHeap(LWasmAtomicExchangeHeap* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  MWasmAtomicExchangeHeap* mir = ins->mir();
+  Register memoryBase = ToRegister(ins->memoryBase());
+  Register ptrReg = ToRegister(ins->ptr());
+  Register value = ToRegister(ins->value());
+  BaseIndex srcAddr(memoryBase, ptrReg, TimesOne, mir->access().offset32());
+
+  Register valueTemp = ToTempRegisterOrInvalid(ins->temp0());
+  Register offsetTemp = ToTempRegisterOrInvalid(ins->temp1());
+  Register maskTemp = ToTempRegisterOrInvalid(ins->temp2());
+
+  masm.wasmAtomicExchange(mir->access(), srcAddr, value, valueTemp, offsetTemp,
+                          maskTemp, ToRegister(ins->output()));
 }
+
 void CodeGenerator::visitWasmAtomicBinopHeap(LWasmAtomicBinopHeap* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(ins->mir()->hasUses());
+
+  MWasmAtomicBinopHeap* mir = ins->mir();
+  Register memoryBase = ToRegister(ins->memoryBase());
+  Register ptrReg = ToRegister(ins->ptr());
+  Register valueTemp = ToTempRegisterOrInvalid(ins->temp0());
+  Register offsetTemp = ToTempRegisterOrInvalid(ins->temp1());
+  Register maskTemp = ToTempRegisterOrInvalid(ins->temp2());
+
+  BaseIndex srcAddr(memoryBase, ptrReg, TimesOne, mir->access().offset32());
+
+  masm.wasmAtomicFetchOp(mir->access(), mir->operation(),
+                         ToRegister(ins->value()), srcAddr, valueTemp,
+                         offsetTemp, maskTemp, ToRegister(ins->output()));
 }
+
 void CodeGenerator::visitWasmAtomicBinopHeapForEffect(
     LWasmAtomicBinopHeapForEffect* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(!ins->mir()->hasUses());
+
+  MWasmAtomicBinopHeap* mir = ins->mir();
+  Register memoryBase = ToRegister(ins->memoryBase());
+  Register ptrReg = ToRegister(ins->ptr());
+  Register valueTemp = ToTempRegisterOrInvalid(ins->temp0());
+  Register offsetTemp = ToTempRegisterOrInvalid(ins->temp1());
+  Register maskTemp = ToTempRegisterOrInvalid(ins->temp2());
+
+  BaseIndex srcAddr(memoryBase, ptrReg, TimesOne, mir->access().offset32());
+  masm.wasmAtomicEffectOp(mir->access(), mir->operation(),
+                          ToRegister(ins->value()), srcAddr, valueTemp,
+                          offsetTemp, maskTemp);
 }
+
 void CodeGenerator::visitWasmCompareExchangeI64(LWasmCompareExchangeI64* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  Register memoryBase = ToRegister(lir->memoryBase());
+  Register ptr = ToRegister(lir->ptr());
+  Register64 oldValue = ToRegister64(lir->oldValue());
+  Register64 newValue = ToRegister64(lir->newValue());
+  Register64 output = ToOutRegister64(lir);
+  uint32_t offset = lir->mir()->access().offset32();
+
+  BaseIndex addr(memoryBase, ptr, TimesOne, offset);
+  masm.wasmCompareExchange64(lir->mir()->access(), addr, oldValue, newValue,
+                             output);
 }
+
 void CodeGenerator::visitWasmAtomicExchangeI64(LWasmAtomicExchangeI64* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  Register memoryBase = ToRegister(lir->memoryBase());
+  Register ptr = ToRegister(lir->ptr());
+  Register64 value = ToRegister64(lir->value());
+  Register64 output = ToOutRegister64(lir);
+  uint32_t offset = lir->mir()->access().offset32();
+
+  BaseIndex addr(memoryBase, ptr, TimesOne, offset);
+  masm.wasmAtomicExchange64(lir->mir()->access(), addr, value, output);
 }
+
 void CodeGenerator::visitWasmAtomicBinopI64(LWasmAtomicBinopI64* lir) {
-  MOZ_CRASH("PPC64: NYI");
+  Register memoryBase = ToRegister(lir->memoryBase());
+  Register ptr = ToRegister(lir->ptr());
+  Register64 value = ToRegister64(lir->value());
+  Register64 output = ToOutRegister64(lir);
+  Register64 temp = ToRegister64(lir->temp0());
+  uint32_t offset = lir->mir()->access().offset32();
+
+  BaseIndex addr(memoryBase, ptr, TimesOne, offset);
+
+  masm.wasmAtomicFetchOp64(lir->mir()->access(), lir->mir()->operation(), value,
+                           addr, temp, output);
 }
 
 // SIMD (all stubs)

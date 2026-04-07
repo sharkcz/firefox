@@ -14,22 +14,19 @@
  * limitations under the License.
  */
 
-// PPC64 does not yet support the wasm baseline compiler.
-#if !defined(JS_CODEGEN_PPC64)
+#include "wasm/WasmBCClass.h"
+#include "wasm/WasmBCDefs.h"
+#include "wasm/WasmBCRegDefs.h"
+#include "wasm/WasmConstants.h"
+#include "wasm/WasmMemory.h"
 
-#  include "wasm/WasmBCClass.h"
-#  include "wasm/WasmBCDefs.h"
-#  include "wasm/WasmBCRegDefs.h"
-#  include "wasm/WasmConstants.h"
-#  include "wasm/WasmMemory.h"
+#include "jit/MacroAssembler-inl.h"
 
-#  include "jit/MacroAssembler-inl.h"
-
-#  include "wasm/WasmBCClass-inl.h"
-#  include "wasm/WasmBCCodegen-inl.h"
-#  include "wasm/WasmBCRegDefs-inl.h"
-#  include "wasm/WasmBCRegMgmt-inl.h"
-#  include "wasm/WasmBCStkMgmt-inl.h"
+#include "wasm/WasmBCClass-inl.h"
+#include "wasm/WasmBCCodegen-inl.h"
+#include "wasm/WasmBCRegDefs-inl.h"
+#include "wasm/WasmBCRegMgmt-inl.h"
+#include "wasm/WasmBCStkMgmt-inl.h"
 
 namespace js {
 namespace wasm {
@@ -103,12 +100,12 @@ void BaseCompiler::bceCheckLocal(MemoryAccessDesc* access, AccessCheck* check,
     return;
   }
 
-#  ifdef ENABLE_WASM_CUSTOM_PAGE_SIZES
+#ifdef ENABLE_WASM_CUSTOM_PAGE_SIZES
   if (codeMeta_.memories[0].pageSize() != PageSize::Standard) {
     // We do not have guard pages, so we cannot perform this optimization.
     return;
   }
-#  endif
+#endif
 
   uint64_t offsetGuardLimit = GetMaxOffsetGuardLimit(
       codeMeta_.hugeMemoryEnabled(0), codeMeta_.memories[0].pageSize());
@@ -155,10 +152,10 @@ RegI32 BaseCompiler::popConstMemoryAccess<RegI32>(MemoryAccessDesc* access,
 
   // Validation ensures that the offset is in 32-bit range, and the calculation
   // of the limit cannot overflow due to our choice of HugeOffsetGuardLimit.
-#  ifdef WASM_SUPPORTS_HUGE_MEMORY
+#ifdef WASM_SUPPORTS_HUGE_MEMORY
   static_assert(MaxMemory32StandardPagesValidation * StandardPageSizeBytes <=
                 UINT64_MAX - HugeOffsetGuardLimit);
-#  endif
+#endif
   uint64_t ea = uint64_t(addr) + uint64_t(access->offset32());
   uint64_t finalAddress = ea + access->byteSize();
   uint64_t limit = codeMeta_.memories[access->memoryIndex()].initialLength() +
@@ -235,40 +232,40 @@ RegType BaseCompiler::popMemoryAccess(MemoryAccessDesc* access,
   return pop<RegType>();
 }
 
-#  ifdef JS_64BIT
+#ifdef JS_64BIT
 static inline RegI64 RegPtrToRegIntptr(RegPtr r) {
   return RegI64(Register64(Register(r)));
 }
 
-#    ifndef WASM_HAS_HEAPREG
+#  ifndef WASM_HAS_HEAPREG
 static inline RegPtr RegIntptrToRegPtr(RegI64 r) {
   return RegPtr(Register64(r).reg);
 }
-#    endif
-#  else
+#  endif
+#else
 static inline RegI32 RegPtrToRegIntptr(RegPtr r) { return RegI32(Register(r)); }
 
-#    ifndef WASM_HAS_HEAPREG
+#  ifndef WASM_HAS_HEAPREG
 static inline RegPtr RegIntptrToRegPtr(RegI32 r) { return RegPtr(Register(r)); }
-#    endif
 #  endif
+#endif
 
 void BaseCompiler::pushHeapBase(uint32_t memoryIndex) {
   RegPtr heapBase = need<RegPtr>();
 
-#  ifdef WASM_HAS_HEAPREG
+#ifdef WASM_HAS_HEAPREG
   if (memoryIndex == 0) {
     move(RegPtr(HeapReg), heapBase);
     push(RegPtrToRegIntptr(heapBase));
     return;
   }
-#  endif
+#endif
 
-#  ifdef RABALDR_PIN_INSTANCE
+#ifdef RABALDR_PIN_INSTANCE
   movePtr(RegPtr(InstanceReg), heapBase);
-#  else
+#else
   fr.loadInstancePtr(heapBase);
-#  endif
+#endif
 
   uint32_t offset = instanceOffsetOfMemoryBase(memoryIndex);
   masm.loadPtr(Address(heapBase, offset), heapBase);
@@ -282,12 +279,12 @@ void BaseCompiler::branchAddNoOverflow(uint64_t offset, RegI32 ptr, Label* ok) {
 }
 
 void BaseCompiler::branchAddNoOverflow(uint64_t offset, RegI64 ptr, Label* ok) {
-#  if defined(JS_64BIT)
+#if defined(JS_64BIT)
   masm.branchAddPtr(Assembler::CarryClear, ImmWord(offset), Register64(ptr).reg,
                     ok);
-#  else
+#else
   masm.branchAdd64(Assembler::CarryClear, Imm64(offset), ptr, ok);
-#  endif
+#endif
 }
 
 void BaseCompiler::branchTestLowZero(RegI32 ptr, Imm32 mask, Label* ok) {
@@ -295,18 +292,18 @@ void BaseCompiler::branchTestLowZero(RegI32 ptr, Imm32 mask, Label* ok) {
 }
 
 void BaseCompiler::branchTestLowZero(RegI64 ptr, Imm32 mask, Label* ok) {
-#  ifdef JS_64BIT
+#ifdef JS_64BIT
   masm.branchTestPtr(Assembler::Zero, Register64(ptr).reg, mask, ok);
-#  else
+#else
   masm.branchTestPtr(Assembler::Zero, ptr.low, mask, ok);
-#  endif
+#endif
 }
 
 void BaseCompiler::boundsCheck4GBOrLargerAccess(uint32_t memoryIndex,
                                                 unsigned byteSize,
                                                 RegPtr instance, RegI32 ptr,
                                                 Label* ok) {
-#  ifdef JS_64BIT
+#ifdef JS_64BIT
   // Extend the value to 64 bits, check the 64-bit value against the 64-bit
   // bound, then chop back to 32 bits.  On most platform the extending and
   // chopping are no-ops.  It's important that the value we end up with has
@@ -317,26 +314,26 @@ void BaseCompiler::boundsCheck4GBOrLargerAccess(uint32_t memoryIndex,
 
   // In principle there may be non-zero bits in the upper bits of the
   // register; clear them.
-#    ifdef RABALDR_ZERO_EXTENDS
+#  ifdef RABALDR_ZERO_EXTENDS
   masm.debugAssertCanonicalInt32(ptr);
-#    else
+#  else
   masm.move32To64ZeroExtend(ptr, ptr64);
-#    endif
+#  endif
 
   boundsCheck4GBOrLargerAccess(memoryIndex, byteSize, instance, ptr64, ok);
 
   // Restore the value to the canonical form for a 32-bit value in a
   // 64-bit register and/or the appropriate form for further use in the
   // indexing instruction.
-#    ifdef RABALDR_ZERO_EXTENDS
+#  ifdef RABALDR_ZERO_EXTENDS
   // The canonical value is zero-extended; we already have that.
-#    else
-  masm.move64To32(ptr64, ptr);
-#    endif
 #  else
+  masm.move64To32(ptr64, ptr);
+#  endif
+#else
   // No support needed, we have max 2GB heap on 32-bit
   MOZ_CRASH("No 32-bit support");
-#  endif
+#endif
 }
 
 void BaseCompiler::boundsCheckBelow4GBAccess(uint32_t memoryIndex,
@@ -372,13 +369,13 @@ void BaseCompiler::boundsCheckBelow4GBAccess(uint32_t memoryIndex,
 
 // Make sure the ptr could be used as an index register.
 static inline void ToValidIndex(MacroAssembler& masm, RegI32 ptr) {
-#  if defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
-      defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_PPC64)
+#if defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
+    defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_PPC64)
   // When ptr is used as an index, it will be added to a 64-bit register.
   // So we should explicitly promote ptr to 64-bit. Since now ptr holds a
   // unsigned 32-bit value, we zero-extend it to 64-bit here.
   masm.move32To64ZeroExtend(ptr, Register64(ptr));
-#  endif
+#endif
 }
 
 static inline void ToValidIndex(MacroAssembler& masm, RegI64 ptr) {}
@@ -388,10 +385,10 @@ template <typename RegAddressType>
 void BaseCompiler::prepareMemoryAccess(MemoryAccessDesc* access,
                                        AccessCheck* check, RegPtr instance,
                                        RegAddressType ptr) {
-#  ifndef ENABLE_WASM_CUSTOM_PAGE_SIZES
+#ifndef ENABLE_WASM_CUSTOM_PAGE_SIZES
   MOZ_ASSERT(codeMeta_.memories[access->memoryIndex()].pageSize() ==
              PageSize::Standard);
-#  endif
+#endif
 
   uint64_t offsetGuardLimit = GetMaxOffsetGuardLimit(
       codeMeta_.hugeMemoryEnabled(access->memoryIndex()),
@@ -429,24 +426,24 @@ void BaseCompiler::prepareMemoryAccess(MemoryAccessDesc* access,
     // memoryBase nor boundsCheckLimit from instance.
     MOZ_ASSERT_IF(check->omitBoundsCheck, instance.isInvalid());
   }
-#  ifdef WASM_HAS_HEAPREG
+#ifdef WASM_HAS_HEAPREG
   // We have HeapReg and don't need to load the memoryBase from instance.
   MOZ_ASSERT_IF(check->omitBoundsCheck && access->memoryIndex() == 0,
                 instance.isInvalid());
-#  endif
+#endif
 
   // Bounds check if required.
 
-#  ifdef ENABLE_WASM_CUSTOM_PAGE_SIZES
+#ifdef ENABLE_WASM_CUSTOM_PAGE_SIZES
   MOZ_ASSERT_IF(codeMeta_.memories[access->memoryIndex()].pageSize() !=
                     PageSize::Standard,
                 !codeMeta_.hugeMemoryEnabled(access->memoryIndex()));
-#  endif
+#endif
 
   if (!codeMeta_.hugeMemoryEnabled(access->memoryIndex()) &&
       !check->omitBoundsCheck) {
     Label ok;
-#  ifdef JS_64BIT
+#ifdef JS_64BIT
     // The checking depends on how many bits are in the pointer and how many
     // bits are in the bound.
     if (!codeMeta_.memories[access->memoryIndex()]
@@ -460,10 +457,10 @@ void BaseCompiler::prepareMemoryAccess(MemoryAccessDesc* access,
       boundsCheckBelow4GBAccess(access->memoryIndex(), access->byteSize(),
                                 instance, ptr, &ok);
     }
-#  else
+#else
     boundsCheckBelow4GBAccess(access->memoryIndex(), access->byteSize(),
                               instance, ptr, &ok);
-#  endif
+#endif
     trap(Trap::OutOfBounds);
     masm.bind(&ok);
   }
@@ -486,17 +483,17 @@ void BaseCompiler::computeEffectiveAddress(MemoryAccessDesc* access) {
 
 RegPtr BaseCompiler::maybeLoadMemoryBaseForAccess(
     RegPtr instance, const MemoryAccessDesc* access) {
-#  ifdef JS_CODEGEN_X86
+#ifdef JS_CODEGEN_X86
   // x86 adds the memory base to the wasm pointer directly using an addressing
   // mode and doesn't require the memory base to be loaded to a register.
   return RegPtr();
-#  endif
+#endif
 
-#  ifdef WASM_HAS_HEAPREG
+#ifdef WASM_HAS_HEAPREG
   if (access->memoryIndex() == 0) {
     return RegPtr(HeapReg);
   }
-#  endif
+#endif
   RegPtr memoryBase = needPtr();
   uint32_t offset = instanceOffsetOfMemoryBase(access->memoryIndex());
   masm.loadPtr(Address(instance, offset), memoryBase);
@@ -505,23 +502,23 @@ RegPtr BaseCompiler::maybeLoadMemoryBaseForAccess(
 
 bool BaseCompiler::needInstanceForAccess(const MemoryAccessDesc* access,
                                          const AccessCheck& check) {
-#  ifndef WASM_HAS_HEAPREG
+#ifndef WASM_HAS_HEAPREG
   // Platform requires instance for memory base.
   return true;
-#  else
+#else
   if (access->memoryIndex() != 0) {
     // Need instance to load the memory base
     return true;
   }
   return !codeMeta_.hugeMemoryEnabled(access->memoryIndex()) &&
          !check.omitBoundsCheck;
-#  endif
+#endif
 }
 
 RegPtr BaseCompiler::maybeLoadInstanceForAccess(const MemoryAccessDesc* access,
                                                 const AccessCheck& check) {
   if (needInstanceForAccess(access, check)) {
-#  ifdef RABALDR_PIN_INSTANCE
+#ifdef RABALDR_PIN_INSTANCE
     // NOTE, returning InstanceReg here depends for correctness on *ALL*
     // clients not attempting to free this register and not push it on the value
     // stack.
@@ -534,11 +531,11 @@ RegPtr BaseCompiler::maybeLoadInstanceForAccess(const MemoryAccessDesc* access,
     // end up in that union via the regalloc, and if it is pushed incorrectly it
     // will end up in the union via the stack.
     return RegPtr(InstanceReg);
-#  else
+#else
     RegPtr instance = need<RegPtr>();
     fr.loadInstancePtr(instance);
     return instance;
-#  endif
+#endif
   }
   return RegPtr::Invalid();
 }
@@ -547,11 +544,11 @@ RegPtr BaseCompiler::maybeLoadInstanceForAccess(const MemoryAccessDesc* access,
                                                 const AccessCheck& check,
                                                 RegPtr specific) {
   if (needInstanceForAccess(access, check)) {
-#  ifdef RABALDR_PIN_INSTANCE
+#ifdef RABALDR_PIN_INSTANCE
     movePtr(RegPtr(InstanceReg), specific);
-#  else
+#else
     fr.loadInstancePtr(specific);
-#  endif
+#endif
     return specific;
   }
   return RegPtr::Invalid();
@@ -566,7 +563,7 @@ void BaseCompiler::executeLoad(MemoryAccessDesc* access, AccessCheck* check,
                                AnyReg dest, RegI32 temp) {
   // Emit the load. At this point, 64-bit offsets will have been folded away by
   // prepareMemoryAccess.
-#  if defined(JS_CODEGEN_X64)
+#if defined(JS_CODEGEN_X64)
   MOZ_ASSERT(temp.isInvalid());
   Operand srcAddr(memoryBase, ptr, TimesOne, access->offset32());
 
@@ -575,7 +572,7 @@ void BaseCompiler::executeLoad(MemoryAccessDesc* access, AccessCheck* check,
   } else {
     masm.wasmLoad(*access, srcAddr, dest.any());
   }
-#  elif defined(JS_CODEGEN_X86)
+#elif defined(JS_CODEGEN_X86)
   MOZ_ASSERT(memoryBase.isInvalid() && temp.isInvalid());
   masm.addPtr(
       Address(instance, instanceOffsetOfMemoryBase(access->memoryIndex())),
@@ -590,7 +587,7 @@ void BaseCompiler::executeLoad(MemoryAccessDesc* access, AccessCheck* check,
     // there's no constraint on what the output register may be.
     masm.wasmLoad(*access, srcAddr, dest.any());
   }
-#  elif defined(JS_CODEGEN_MIPS64)
+#elif defined(JS_CODEGEN_MIPS64)
   if (IsUnaligned(*access)) {
     switch (dest.tag) {
       case AnyReg::I64:
@@ -618,37 +615,44 @@ void BaseCompiler::executeLoad(MemoryAccessDesc* access, AccessCheck* check,
       masm.wasmLoad(*access, memoryBase, ptr, ptr, dest.any());
     }
   }
-#  elif defined(JS_CODEGEN_ARM)
+#elif defined(JS_CODEGEN_ARM)
   MOZ_ASSERT(temp.isInvalid());
   if (dest.tag == AnyReg::I64) {
     masm.wasmLoadI64(*access, memoryBase, ptr, ptr, dest.i64());
   } else {
     masm.wasmLoad(*access, memoryBase, ptr, ptr, dest.any());
   }
-#  elif defined(JS_CODEGEN_ARM64)
+#elif defined(JS_CODEGEN_ARM64)
   MOZ_ASSERT(temp.isInvalid());
   if (dest.tag == AnyReg::I64) {
     masm.wasmLoadI64(*access, memoryBase, ptr, dest.i64());
   } else {
     masm.wasmLoad(*access, memoryBase, ptr, dest.any());
   }
-#  elif defined(JS_CODEGEN_LOONG64)
+#elif defined(JS_CODEGEN_LOONG64)
   MOZ_ASSERT(temp.isInvalid());
   if (dest.tag == AnyReg::I64) {
     masm.wasmLoadI64(*access, memoryBase, ptr, ptr, dest.i64());
   } else {
     masm.wasmLoad(*access, memoryBase, ptr, ptr, dest.any());
   }
-#  elif defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_RISCV64)
   MOZ_ASSERT(temp.isInvalid());
   if (dest.tag == AnyReg::I64) {
     masm.wasmLoadI64(*access, memoryBase, ptr, ptr, dest.i64());
   } else {
     masm.wasmLoad(*access, memoryBase, ptr, ptr, dest.any());
   }
-#  else
+#elif defined(JS_CODEGEN_PPC64)
+  MOZ_ASSERT(temp.isInvalid());
+  if (dest.tag == AnyReg::I64) {
+    masm.wasmLoadI64(*access, memoryBase, ptr, ptr, dest.i64());
+  } else {
+    masm.wasmLoad(*access, memoryBase, ptr, ptr, dest.any());
+  }
+#else
   MOZ_CRASH("BaseCompiler platform hook: load");
-#  endif
+#endif
 }
 
 // ptr and dest may be the same iff dest is I32.
@@ -665,33 +669,33 @@ void BaseCompiler::load(MemoryAccessDesc* access, AccessCheck* check,
                         AnyReg dest, RegI64 temp) {
   prepareMemoryAccess(access, check, instance, ptr);
 
-#  if !defined(JS_64BIT)
+#if !defined(JS_64BIT)
   // On 32-bit systems we have a maximum 2GB heap and bounds checking has
   // been applied to ensure that the 64-bit pointer is valid.
   return executeLoad(access, check, instance, memoryBase, RegI32(ptr.low), dest,
                      maybeFromI64(temp));
-#  elif defined(JS_CODEGEN_X64) || defined(JS_CODEGEN_ARM64)
+#elif defined(JS_CODEGEN_X64) || defined(JS_CODEGEN_ARM64)
   // On x64 and arm64 the 32-bit code simply assumes that the high bits of the
   // 64-bit pointer register are zero and performs a 64-bit add.  Thus the code
   // generated is the same for the 64-bit and the 32-bit case.
   return executeLoad(access, check, instance, memoryBase, RegI32(ptr.reg), dest,
                      maybeFromI64(temp));
-#  elif defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
-      defined(JS_CODEGEN_PPC64)
+#elif defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
+    defined(JS_CODEGEN_PPC64)
   // On mips64 and loongarch64, the 'prepareMemoryAccess' function will make
   // sure that ptr holds a valid 64-bit index value. Thus the code generated in
   // 'executeLoad' is the same for the 64-bit and the 32-bit case.
   return executeLoad(access, check, instance, memoryBase, RegI32(ptr.reg), dest,
                      maybeFromI64(temp));
-#  elif defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_RISCV64)
   // RISCV the 'prepareMemoryAccess' function will make
   // sure that ptr holds a valid 64-bit index value. Thus the code generated in
   // 'executeLoad' is the same for the 64-bit and the 32-bit case.
   return executeLoad(access, check, instance, memoryBase, RegI32(ptr.reg), dest,
                      maybeFromI64(temp));
-#  else
+#else
   MOZ_CRASH("Missing platform hook");
-#  endif
+#endif
 }
 
 void BaseCompiler::executeStore(MemoryAccessDesc* access, AccessCheck* check,
@@ -699,12 +703,12 @@ void BaseCompiler::executeStore(MemoryAccessDesc* access, AccessCheck* check,
                                 AnyReg src, RegI32 temp) {
   // Emit the store. At this point, 64-bit offsets will have been folded away by
   // prepareMemoryAccess.
-#  if defined(JS_CODEGEN_X64)
+#if defined(JS_CODEGEN_X64)
   MOZ_ASSERT(temp.isInvalid());
   Operand dstAddr(memoryBase, ptr, TimesOne, access->offset32());
 
   masm.wasmStore(*access, src.any(), dstAddr);
-#  elif defined(JS_CODEGEN_X86)
+#elif defined(JS_CODEGEN_X86)
   MOZ_ASSERT(memoryBase.isInvalid() && temp.isInvalid());
   masm.addPtr(
       Address(instance, instanceOffsetOfMemoryBase(access->memoryIndex())),
@@ -732,7 +736,7 @@ void BaseCompiler::executeStore(MemoryAccessDesc* access, AccessCheck* check,
 
     masm.wasmStore(*access, value, dstAddr);
   }
-#  elif defined(JS_CODEGEN_ARM)
+#elif defined(JS_CODEGEN_ARM)
   MOZ_ASSERT(temp.isInvalid());
   if (access->type() == Scalar::Int64) {
     masm.wasmStoreI64(*access, src.i64(), memoryBase, ptr, ptr);
@@ -741,7 +745,7 @@ void BaseCompiler::executeStore(MemoryAccessDesc* access, AccessCheck* check,
   } else {
     masm.wasmStore(*access, src.any(), memoryBase, ptr, ptr);
   }
-#  elif defined(JS_CODEGEN_MIPS64)
+#elif defined(JS_CODEGEN_MIPS64)
   if (IsUnaligned(*access)) {
     switch (src.tag) {
       case AnyReg::I64:
@@ -769,30 +773,37 @@ void BaseCompiler::executeStore(MemoryAccessDesc* access, AccessCheck* check,
       masm.wasmStore(*access, src.any(), memoryBase, ptr, ptr);
     }
   }
-#  elif defined(JS_CODEGEN_ARM64)
+#elif defined(JS_CODEGEN_ARM64)
   MOZ_ASSERT(temp.isInvalid());
   if (access->type() == Scalar::Int64) {
     masm.wasmStoreI64(*access, src.i64(), memoryBase, ptr);
   } else {
     masm.wasmStore(*access, src.any(), memoryBase, ptr);
   }
-#  elif defined(JS_CODEGEN_LOONG64)
+#elif defined(JS_CODEGEN_LOONG64)
   MOZ_ASSERT(temp.isInvalid());
   if (access->type() == Scalar::Int64) {
     masm.wasmStoreI64(*access, src.i64(), memoryBase, ptr, ptr);
   } else {
     masm.wasmStore(*access, src.any(), memoryBase, ptr, ptr);
   }
-#  elif defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_RISCV64)
   MOZ_ASSERT(temp.isInvalid());
   if (access->type() == Scalar::Int64) {
     masm.wasmStoreI64(*access, src.i64(), memoryBase, ptr, ptr);
   } else {
     masm.wasmStore(*access, src.any(), memoryBase, ptr, ptr);
   }
-#  else
+#elif defined(JS_CODEGEN_PPC64)
+  MOZ_ASSERT(temp.isInvalid());
+  if (access->type() == Scalar::Int64) {
+    masm.wasmStoreI64(*access, src.i64(), memoryBase, ptr, ptr);
+  } else {
+    masm.wasmStore(*access, src.any(), memoryBase, ptr, ptr);
+  }
+#else
   MOZ_CRASH("BaseCompiler platform hook: store");
-#  endif
+#endif
 }
 
 // ptr and src must not be the same register.
@@ -809,17 +820,17 @@ void BaseCompiler::store(MemoryAccessDesc* access, AccessCheck* check,
                          AnyReg src, RegI64 temp) {
   prepareMemoryAccess(access, check, instance, ptr);
   // See comments in load()
-#  if !defined(JS_64BIT)
+#if !defined(JS_64BIT)
   return executeStore(access, check, instance, memoryBase, RegI32(ptr.low), src,
                       maybeFromI64(temp));
-#  elif defined(JS_CODEGEN_X64) || defined(JS_CODEGEN_ARM64) ||    \
-      defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
-      defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_PPC64)
+#elif defined(JS_CODEGEN_X64) || defined(JS_CODEGEN_ARM64) ||    \
+    defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
+    defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_PPC64)
   return executeStore(access, check, instance, memoryBase, RegI32(ptr.reg), src,
                       maybeFromI64(temp));
-#  else
+#else
   MOZ_CRASH("Missing platform hook");
-#  endif
+#endif
 }
 
 template <typename RegType>
@@ -828,9 +839,9 @@ void BaseCompiler::doLoadCommon(MemoryAccessDesc* access, AccessCheck check,
   RegPtr instance;
   RegPtr memoryBase;
   RegType temp;
-#  if defined(JS_CODEGEN_MIPS64)
+#if defined(JS_CODEGEN_MIPS64)
   temp = need<RegType>();
-#  endif
+#endif
 
   switch (type.kind()) {
     case ValType::I32: {
@@ -846,14 +857,14 @@ void BaseCompiler::doLoadCommon(MemoryAccessDesc* access, AccessCheck check,
     case ValType::I64: {
       RegI64 rv;
       RegType rp;
-#  ifdef JS_CODEGEN_X86
+#ifdef JS_CODEGEN_X86
       rv = specific_.abiReturnRegI64;
       needI64(rv);
       rp = popMemoryAccess<RegType>(access, &check);
-#  else
+#else
       rp = popMemoryAccess<RegType>(access, &check);
       rv = needI64();
-#  endif
+#endif
       instance = maybeLoadInstanceForAccess(access, check);
       memoryBase = maybeLoadMemoryBaseForAccess(instance, access);
       load(access, &check, instance, memoryBase, rp, AnyReg(rv), temp);
@@ -881,7 +892,7 @@ void BaseCompiler::doLoadCommon(MemoryAccessDesc* access, AccessCheck check,
       free(rp);
       break;
     }
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
     case ValType::V128: {
       RegType rp = popMemoryAccess<RegType>(access, &check);
       RegV128 rv = needV128();
@@ -892,22 +903,22 @@ void BaseCompiler::doLoadCommon(MemoryAccessDesc* access, AccessCheck check,
       free(rp);
       break;
     }
-#  endif
+#endif
     default:
       MOZ_CRASH("load type");
       break;
   }
 
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
   maybeFree(instance);
-#  endif
-#  ifdef WASM_HAS_HEAPREG
+#endif
+#ifdef WASM_HAS_HEAPREG
   if (memoryBase != HeapReg) {
     maybeFree(memoryBase);
   }
-#  else
+#else
   maybeFree(memoryBase);
-#  endif
+#endif
   maybeFree(temp);
 }
 
@@ -926,9 +937,9 @@ void BaseCompiler::doStoreCommon(MemoryAccessDesc* access, AccessCheck check,
   RegPtr instance;
   RegPtr memoryBase;
   RegType temp;
-#  if defined(JS_CODEGEN_MIPS64)
+#if defined(JS_CODEGEN_MIPS64)
   temp = need<RegType>();
-#  endif
+#endif
 
   switch (resultType.kind()) {
     case ValType::I32: {
@@ -971,7 +982,7 @@ void BaseCompiler::doStoreCommon(MemoryAccessDesc* access, AccessCheck check,
       free(rv);
       break;
     }
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
     case ValType::V128: {
       RegV128 rv = popV128();
       RegType rp = popMemoryAccess<RegType>(access, &check);
@@ -982,22 +993,22 @@ void BaseCompiler::doStoreCommon(MemoryAccessDesc* access, AccessCheck check,
       free(rv);
       break;
     }
-#  endif
+#endif
     default:
       MOZ_CRASH("store type");
       break;
   }
 
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
   maybeFree(instance);
-#  endif
-#  ifdef WASM_HAS_HEAPREG
+#endif
+#ifdef WASM_HAS_HEAPREG
   if (memoryBase != HeapReg) {
     maybeFree(memoryBase);
   }
-#  else
+#else
   maybeFree(memoryBase);
-#  endif
+#endif
   maybeFree(temp);
 }
 
@@ -1014,11 +1025,11 @@ void BaseCompiler::storeCommon(MemoryAccessDesc* access, AccessCheck check,
 // used in an access.
 
 static inline Register ToRegister(RegI32 r) { return Register(r); }
-#  ifdef JS_PUNBOX64
+#ifdef JS_PUNBOX64
 static inline Register ToRegister(RegI64 r) { return r.reg; }
-#  else
+#else
 static inline Register ToRegister(RegI64 r) { return r.low; }
-#  endif
+#endif
 
 //////////////////////////////////////////////////////////////////////////////
 //
@@ -1044,7 +1055,7 @@ Address BaseCompiler::prepareAtomicMemoryAccess(MemoryAccessDesc* access,
   MOZ_ASSERT(needInstanceForAccess(access, *check) == instance.isValid());
   prepareMemoryAccess(access, check, instance, ptr);
 
-#  ifdef WASM_HAS_HEAPREG
+#ifdef WASM_HAS_HEAPREG
   if (access->memoryIndex() == 0) {
     masm.addPtr(HeapReg, ToRegister(ptr));
   } else {
@@ -1052,24 +1063,24 @@ Address BaseCompiler::prepareAtomicMemoryAccess(MemoryAccessDesc* access,
         Address(instance, instanceOffsetOfMemoryBase(access->memoryIndex())),
         ToRegister(ptr));
   }
-#  else
+#else
   masm.addPtr(
       Address(instance, instanceOffsetOfMemoryBase(access->memoryIndex())),
       ToRegister(ptr));
-#  endif
+#endif
 
   // At this point, 64-bit offsets will have been folded away by
   // prepareMemoryAccess.
   return Address(ToRegister(ptr), access->offset32());
 }
 
-#  ifndef WASM_HAS_HEAPREG
-#    ifdef JS_CODEGEN_X86
+#ifndef WASM_HAS_HEAPREG
+#  ifdef JS_CODEGEN_X86
 using ScratchAtomicNoHeapReg = ScratchEBX;
-#    else
-#      error "Unimplemented porting interface"
-#    endif
+#  else
+#    error "Unimplemented porting interface"
 #  endif
+#endif
 
 //////////////////////////////////////////////////////////////////////////////
 //
@@ -1077,7 +1088,7 @@ using ScratchAtomicNoHeapReg = ScratchEBX;
 
 namespace atomic_load64 {
 
-#  ifdef JS_CODEGEN_ARM
+#ifdef JS_CODEGEN_ARM
 
 static void Allocate(BaseCompiler* bc, RegI64* rd, RegI64*) {
   *rd = bc->needI64Pair();
@@ -1085,7 +1096,7 @@ static void Allocate(BaseCompiler* bc, RegI64* rd, RegI64*) {
 
 static void Deallocate(BaseCompiler* bc, RegI64) {}
 
-#  elif defined JS_CODEGEN_X86
+#elif defined JS_CODEGEN_X86
 
 static void Allocate(BaseCompiler* bc, RegI64* rd, RegI64* temp) {
   // The result is in edx:eax, and we need ecx:ebx as a temp.  But ebx will also
@@ -1102,16 +1113,16 @@ static void Deallocate(BaseCompiler* bc, RegI64 temp) {
   bc->freeI32(bc->specific_.ecx);
 }
 
-#  elif defined(__wasi__) || (defined(JS_CODEGEN_NONE) && !defined(JS_64BIT))
+#elif defined(__wasi__) || (defined(JS_CODEGEN_NONE) && !defined(JS_64BIT))
 
 static void Allocate(BaseCompiler*, RegI64*, RegI64*) {}
 static void Deallocate(BaseCompiler*, RegI64) {}
 
-#  endif
+#endif
 
 }  // namespace atomic_load64
 
-#  if !defined(JS_64BIT)
+#if !defined(JS_64BIT)
 template <typename RegAddressType>
 void BaseCompiler::atomicLoad64(MemoryAccessDesc* access) {
   RegI64 rd, temp;
@@ -1120,27 +1131,27 @@ void BaseCompiler::atomicLoad64(MemoryAccessDesc* access) {
   AccessCheck check;
   RegAddressType rp = popMemoryAccess<RegAddressType>(access, &check);
 
-#    ifdef WASM_HAS_HEAPREG
+#  ifdef WASM_HAS_HEAPREG
   RegPtr instance = maybeLoadInstanceForAccess(access, check);
   auto memaddr = prepareAtomicMemoryAccess(access, &check, instance, rp);
   masm.wasmAtomicLoad64(*access, memaddr, temp, rd);
-#      ifndef RABALDR_PIN_INSTANCE
+#    ifndef RABALDR_PIN_INSTANCE
   maybeFree(instance);
-#      endif
-#    else
+#    endif
+#  else
   ScratchAtomicNoHeapReg scratch(*this);
   RegPtr instance =
       maybeLoadInstanceForAccess(access, check, RegIntptrToRegPtr(scratch));
   auto memaddr = prepareAtomicMemoryAccess(access, &check, instance, rp);
   masm.wasmAtomicLoad64(*access, memaddr, temp, rd);
   MOZ_ASSERT(instance == scratch);
-#    endif
+#  endif
 
   free(rp);
   atomic_load64::Deallocate(this, temp);
   pushI64(rd);
 }
-#  endif
+#endif
 
 void BaseCompiler::atomicLoad(MemoryAccessDesc* access, ValType type) {
   Scalar::Type viewType = access->type();
@@ -1151,15 +1162,15 @@ void BaseCompiler::atomicLoad(MemoryAccessDesc* access, ValType type) {
 
   MOZ_ASSERT(type == ValType::I64 && Scalar::byteSize(viewType) == 8);
 
-#  if !defined(JS_64BIT)
+#if !defined(JS_64BIT)
   if (isMem32(access->memoryIndex())) {
     atomicLoad64<RegI32>(access);
   } else {
     atomicLoad64<RegI64>(access);
   }
-#  else
+#else
   MOZ_CRASH("Should not happen");
-#  endif
+#endif
 }
 
 void BaseCompiler::atomicStore(MemoryAccessDesc* access, ValType type) {
@@ -1172,15 +1183,15 @@ void BaseCompiler::atomicStore(MemoryAccessDesc* access, ValType type) {
 
   MOZ_ASSERT(type == ValType::I64 && Scalar::byteSize(viewType) == 8);
 
-#  if !defined(JS_64BIT)
+#if !defined(JS_64BIT)
   if (isMem32(access->memoryIndex())) {
     atomicXchg64<RegI32>(access, WantResult(false));
   } else {
     atomicXchg64<RegI64>(access, WantResult(false));
   }
-#  else
+#else
   MOZ_CRASH("Should not happen");
-#  endif
+#endif
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -1208,14 +1219,14 @@ void BaseCompiler::atomicRMW(MemoryAccessDesc* access, ValType type,
 
 namespace atomic_rmw32 {
 
-#  if defined(JS_CODEGEN_X64) || defined(JS_CODEGEN_X86)
+#if defined(JS_CODEGEN_X64) || defined(JS_CODEGEN_X86)
 
 struct Temps {
   // On x86 we use the ScratchI32 for the temp, otherwise we'd run out of
   // registers for 64-bit operations.
-#    if defined(JS_CODEGEN_X64)
+#  if defined(JS_CODEGEN_X64)
   RegI32 t0;
-#    endif
+#  endif
 };
 
 static void PopAndAllocate(BaseCompiler* bc, ValType type,
@@ -1242,24 +1253,24 @@ static void PopAndAllocate(BaseCompiler* bc, ValType type,
       *rv = bc->popI32();
     }
     *rd = bc->specific_.eax;
-#    ifdef JS_CODEGEN_X64
+#  ifdef JS_CODEGEN_X64
     temps->t0 = bc->needI32();
-#    endif
+#  endif
   }
 }
 
 template <typename T>
 static void Perform(BaseCompiler* bc, const MemoryAccessDesc& access, T srcAddr,
                     AtomicOp op, RegI32 rv, RegI32 rd, const Temps& temps) {
-#    ifdef JS_CODEGEN_X64
+#  ifdef JS_CODEGEN_X64
   RegI32 temp = temps.t0;
-#    else
+#  else
   RegI32 temp;
   ScratchI32 scratch(*bc);
   if (op != AtomicOp::Add && op != AtomicOp::Sub) {
     temp = scratch;
   }
-#    endif
+#  endif
   bc->masm.wasmAtomicFetchOp(access, op, rv, srcAddr, temp, rd);
 }
 
@@ -1267,12 +1278,12 @@ static void Deallocate(BaseCompiler* bc, RegI32 rv, const Temps& temps) {
   if (rv != bc->specific_.eax) {
     bc->freeI32(rv);
   }
-#    ifdef JS_CODEGEN_X64
+#  ifdef JS_CODEGEN_X64
   bc->maybeFree(temps.t0);
-#    endif
+#  endif
 }
 
-#  elif defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_ARM64)
+#elif defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_ARM64)
 
 struct Temps {
   RegI32 t0;
@@ -1297,8 +1308,8 @@ static void Deallocate(BaseCompiler* bc, RegI32 rv, const Temps& temps) {
   bc->freeI32(temps.t0);
 }
 
-#  elif defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
-      defined(JS_CODEGEN_PPC64)
+#elif defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
+    defined(JS_CODEGEN_PPC64)
 
 struct Temps {
   RegI32 t0, t1, t2;
@@ -1334,7 +1345,7 @@ static void Deallocate(BaseCompiler* bc, RegI32 rv, const Temps& temps) {
   bc->maybeFree(temps.t2);
 }
 
-#  elif defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_RISCV64)
 
 struct Temps {
   RegI32 t0, t1, t2;
@@ -1366,7 +1377,7 @@ static void Deallocate(BaseCompiler* bc, RegI32 rv, const Temps& temps) {
   bc->maybeFree(temps.t2);
 }
 
-#  elif defined(JS_CODEGEN_NONE) || defined(JS_CODEGEN_WASM32)
+#elif defined(JS_CODEGEN_NONE) || defined(JS_CODEGEN_WASM32)
 
 using Temps = Nothing;
 
@@ -1378,7 +1389,7 @@ static void Perform(BaseCompiler*, const MemoryAccessDesc&, Address, AtomicOp,
 
 static void Deallocate(BaseCompiler*, RegI32, const Temps&) {}
 
-#  endif
+#endif
 
 }  // namespace atomic_rmw32
 
@@ -1397,9 +1408,9 @@ void BaseCompiler::atomicRMW32(MemoryAccessDesc* access, ValType type,
   auto memaddr = prepareAtomicMemoryAccess(access, &check, instance, rp);
   atomic_rmw32::Perform(this, *access, memaddr, op, rv, rd, temps);
 
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
   maybeFree(instance);
-#  endif
+#endif
   atomic_rmw32::Deallocate(this, rv, temps);
   free(rp);
 
@@ -1412,7 +1423,7 @@ void BaseCompiler::atomicRMW32(MemoryAccessDesc* access, ValType type,
 
 namespace atomic_rmw64 {
 
-#  if defined(JS_CODEGEN_X64)
+#if defined(JS_CODEGEN_X64)
 
 static void PopAndAllocate(BaseCompiler* bc, AtomicOp op, RegI64* rd,
                            RegI64* rv, RegI64* temp) {
@@ -1442,7 +1453,7 @@ static void Deallocate(BaseCompiler* bc, AtomicOp op, RegI64 rv, RegI64 temp) {
   }
 }
 
-#  elif defined(JS_CODEGEN_X86)
+#elif defined(JS_CODEGEN_X86)
 
 // Register allocation is tricky, see comments at atomic_xchg64 below.
 //
@@ -1484,7 +1495,7 @@ static void Deallocate(BaseCompiler* bc, AtomicOp, RegI64, RegI64) {
   bc->freeI32(bc->specific_.ecx);
 }
 
-#  elif defined(JS_CODEGEN_ARM)
+#elif defined(JS_CODEGEN_ARM)
 
 static void PopAndAllocate(BaseCompiler* bc, AtomicOp op, RegI64* rd,
                            RegI64* rv, RegI64* temp) {
@@ -1506,8 +1517,8 @@ static void Deallocate(BaseCompiler* bc, AtomicOp op, RegI64 rv, RegI64 temp) {
   bc->freeI64(temp);
 }
 
-#  elif defined(JS_CODEGEN_ARM64) || defined(JS_CODEGEN_MIPS64) || \
-      defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_PPC64)
+#elif defined(JS_CODEGEN_ARM64) || defined(JS_CODEGEN_MIPS64) || \
+    defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_PPC64)
 
 static void PopAndAllocate(BaseCompiler* bc, AtomicOp op, RegI64* rd,
                            RegI64* rv, RegI64* temp) {
@@ -1526,7 +1537,7 @@ static void Deallocate(BaseCompiler* bc, AtomicOp op, RegI64 rv, RegI64 temp) {
   bc->freeI64(rv);
   bc->freeI64(temp);
 }
-#  elif defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_RISCV64)
 
 static void PopAndAllocate(BaseCompiler* bc, AtomicOp op, RegI64* rd,
                            RegI64* rv, RegI64* temp) {
@@ -1546,7 +1557,7 @@ static void Deallocate(BaseCompiler* bc, AtomicOp op, RegI64 rv, RegI64 temp) {
   bc->freeI64(temp);
 }
 
-#  elif defined(JS_CODEGEN_NONE) || defined(JS_CODEGEN_WASM32)
+#elif defined(JS_CODEGEN_NONE) || defined(JS_CODEGEN_WASM32)
 
 static void PopAndAllocate(BaseCompiler*, AtomicOp, RegI64*, RegI64*, RegI64*) {
 }
@@ -1556,7 +1567,7 @@ static void Perform(BaseCompiler*, const MemoryAccessDesc&, Address,
 
 static void Deallocate(BaseCompiler*, AtomicOp, RegI64, RegI64) {}
 
-#  endif
+#endif
 
 }  // namespace atomic_rmw64
 
@@ -1569,14 +1580,14 @@ void BaseCompiler::atomicRMW64(MemoryAccessDesc* access, ValType type,
   AccessCheck check;
   RegAddressType rp = popMemoryAccess<RegAddressType>(access, &check);
 
-#  if defined(WASM_HAS_HEAPREG)
+#if defined(WASM_HAS_HEAPREG)
   RegPtr instance = maybeLoadInstanceForAccess(access, check);
   auto memaddr = prepareAtomicMemoryAccess(access, &check, instance, rp);
   atomic_rmw64::Perform(this, *access, memaddr, op, rv, temp, rd);
-#    ifndef RABALDR_PIN_INSTANCE
+#  ifndef RABALDR_PIN_INSTANCE
   maybeFree(instance);
-#    endif
-#  else
+#  endif
+#else
   ScratchAtomicNoHeapReg scratch(*this);
   RegPtr instance =
       maybeLoadInstanceForAccess(access, check, RegIntptrToRegPtr(scratch));
@@ -1584,7 +1595,7 @@ void BaseCompiler::atomicRMW64(MemoryAccessDesc* access, ValType type,
   atomic_rmw64::Setup(this, &rd);
   atomic_rmw64::Perform(this, *access, memaddr, op, rv, temp, rd, scratch);
   MOZ_ASSERT(instance == scratch);
-#  endif
+#endif
 
   free(rp);
   atomic_rmw64::Deallocate(this, op, rv, temp);
@@ -1616,7 +1627,7 @@ void BaseCompiler::atomicXchg(MemoryAccessDesc* access, ValType type) {
 
 namespace atomic_xchg32 {
 
-#  if defined(JS_CODEGEN_X64)
+#if defined(JS_CODEGEN_X64)
 
 using Temps = Nothing;
 
@@ -1635,7 +1646,7 @@ static void Perform(BaseCompiler* bc, const MemoryAccessDesc& access,
 
 static void Deallocate(BaseCompiler* bc, RegI32, const Temps&) {}
 
-#  elif defined(JS_CODEGEN_X86)
+#elif defined(JS_CODEGEN_X86)
 
 using Temps = Nothing;
 
@@ -1661,7 +1672,7 @@ static void Perform(BaseCompiler* bc, const MemoryAccessDesc& access,
 
 static void Deallocate(BaseCompiler* bc, RegI32, const Temps&) {}
 
-#  elif defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_ARM64)
+#elif defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_ARM64)
 
 using Temps = Nothing;
 
@@ -1681,8 +1692,8 @@ static void Deallocate(BaseCompiler* bc, RegI32 rv, const Temps&) {
   bc->freeI32(rv);
 }
 
-#  elif defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
-      defined(JS_CODEGEN_PPC64)
+#elif defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
+    defined(JS_CODEGEN_PPC64)
 
 struct Temps {
   RegI32 t0, t1, t2;
@@ -1717,7 +1728,7 @@ static void Deallocate(BaseCompiler* bc, RegI32 rv, const Temps& temps) {
   bc->maybeFree(temps.t2);
 }
 
-#  elif defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_RISCV64)
 
 struct Temps {
   RegI32 t0, t1, t2;
@@ -1748,7 +1759,7 @@ static void Deallocate(BaseCompiler* bc, RegI32 rv, const Temps& temps) {
   bc->maybeFree(temps.t2);
 }
 
-#  elif defined(JS_CODEGEN_NONE) || defined(JS_CODEGEN_WASM32)
+#elif defined(JS_CODEGEN_NONE) || defined(JS_CODEGEN_WASM32)
 
 using Temps = Nothing;
 
@@ -1758,7 +1769,7 @@ static void Perform(BaseCompiler*, const MemoryAccessDesc&, Address, RegI32,
                     RegI32, const Temps&) {}
 static void Deallocate(BaseCompiler*, RegI32, const Temps&) {}
 
-#  endif
+#endif
 
 }  // namespace atomic_xchg32
 
@@ -1778,9 +1789,9 @@ void BaseCompiler::atomicXchg32(MemoryAccessDesc* access, ValType type) {
   auto memaddr = prepareAtomicMemoryAccess(access, &check, instance, rp);
   atomic_xchg32::Perform(this, *access, memaddr, rv, rd, temps);
 
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
   maybeFree(instance);
-#  endif
+#endif
   free(rp);
   atomic_xchg32::Deallocate(this, rv, temps);
 
@@ -1793,7 +1804,7 @@ void BaseCompiler::atomicXchg32(MemoryAccessDesc* access, ValType type) {
 
 namespace atomic_xchg64 {
 
-#  if defined(JS_CODEGEN_X64)
+#if defined(JS_CODEGEN_X64)
 
 static void PopAndAllocate(BaseCompiler* bc, RegI64* rd, RegI64* rv) {
   *rv = bc->popI64();
@@ -1804,7 +1815,7 @@ static void Deallocate(BaseCompiler* bc, RegI64 rd, RegI64) {
   bc->maybeFree(rd);
 }
 
-#  elif defined(JS_CODEGEN_X86)
+#elif defined(JS_CODEGEN_X86)
 
 // Register allocation is tricky in several ways.
 //
@@ -1847,8 +1858,8 @@ static void Deallocate(BaseCompiler* bc, RegI64 rd, RegI64 rv) {
   bc->freeI32(bc->specific_.ecx);
 }
 
-#  elif defined(JS_CODEGEN_ARM64) || defined(JS_CODEGEN_MIPS64) || \
-      defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_PPC64)
+#elif defined(JS_CODEGEN_ARM64) || defined(JS_CODEGEN_MIPS64) || \
+    defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_PPC64)
 
 static void PopAndAllocate(BaseCompiler* bc, RegI64* rd, RegI64* rv) {
   *rv = bc->popI64();
@@ -1860,7 +1871,7 @@ static void Deallocate(BaseCompiler* bc, RegI64 rd, RegI64 rv) {
   bc->maybeFree(rd);
 }
 
-#  elif defined(JS_CODEGEN_ARM)
+#elif defined(JS_CODEGEN_ARM)
 
 static void PopAndAllocate(BaseCompiler* bc, RegI64* rd, RegI64* rv) {
   // Both rv and rd must be odd/even pairs.
@@ -1873,7 +1884,7 @@ static void Deallocate(BaseCompiler* bc, RegI64 rd, RegI64 rv) {
   bc->maybeFree(rd);
 }
 
-#  elif defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_RISCV64)
 
 static void PopAndAllocate(BaseCompiler* bc, RegI64* rd, RegI64* rv) {
   *rv = bc->popI64();
@@ -1884,12 +1895,12 @@ static void Deallocate(BaseCompiler* bc, RegI64 rd, RegI64 rv) {
   bc->freeI64(rv);
   bc->maybeFree(rd);
 }
-#  elif defined(JS_CODEGEN_NONE) || defined(JS_CODEGEN_WASM32)
+#elif defined(JS_CODEGEN_NONE) || defined(JS_CODEGEN_WASM32)
 
 static void PopAndAllocate(BaseCompiler*, RegI64*, RegI64*) {}
 static void Deallocate(BaseCompiler*, RegI64, RegI64) {}
 
-#  endif
+#endif
 
 }  // namespace atomic_xchg64
 
@@ -1902,15 +1913,15 @@ void BaseCompiler::atomicXchg64(MemoryAccessDesc* access,
   AccessCheck check;
   RegAddressType rp = popMemoryAccess<RegAddressType>(access, &check);
 
-#  ifdef WASM_HAS_HEAPREG
+#ifdef WASM_HAS_HEAPREG
   RegPtr instance = maybeLoadInstanceForAccess(access, check);
   auto memaddr =
       prepareAtomicMemoryAccess<RegAddressType>(access, &check, instance, rp);
   masm.wasmAtomicExchange64(*access, memaddr, rv, rd);
-#    ifndef RABALDR_PIN_INSTANCE
+#  ifndef RABALDR_PIN_INSTANCE
   maybeFree(instance);
-#    endif
-#  else
+#  endif
+#else
   ScratchAtomicNoHeapReg scratch(*this);
   RegPtr instance =
       maybeLoadInstanceForAccess(access, check, RegIntptrToRegPtr(scratch));
@@ -1918,7 +1929,7 @@ void BaseCompiler::atomicXchg64(MemoryAccessDesc* access,
   atomic_xchg64::Setup(this, &rv, &rd, scratch);
   masm.wasmAtomicExchange64(*access, memaddr, rv, rd);
   MOZ_ASSERT(instance == scratch);
-#  endif
+#endif
 
   free(rp);
   if (wantResult) {
@@ -1952,7 +1963,7 @@ void BaseCompiler::atomicCmpXchg(MemoryAccessDesc* access, ValType type) {
 
 namespace atomic_cmpxchg32 {
 
-#  if defined(JS_CODEGEN_X64) || defined(JS_CODEGEN_X86)
+#if defined(JS_CODEGEN_X64) || defined(JS_CODEGEN_X86)
 
 using Temps = Nothing;
 
@@ -1974,7 +1985,7 @@ static void PopAndAllocate(BaseCompiler* bc, ValType type,
 template <typename T>
 static void Perform(BaseCompiler* bc, const MemoryAccessDesc& access, T srcAddr,
                     RegI32 rexpect, RegI32 rnew, RegI32 rd, const Temps&) {
-#    if defined(JS_CODEGEN_X86)
+#  if defined(JS_CODEGEN_X86)
   ScratchI8 scratch(*bc);
   if (access.type() == Scalar::Uint8) {
     MOZ_ASSERT(rd == bc->specific_.eax);
@@ -1984,7 +1995,7 @@ static void Perform(BaseCompiler* bc, const MemoryAccessDesc& access, T srcAddr,
       rnew = scratch;
     }
   }
-#    endif
+#  endif
   bc->masm.wasmCompareExchange(access, srcAddr, rexpect, rnew, rd);
 }
 
@@ -1992,7 +2003,7 @@ static void Deallocate(BaseCompiler* bc, RegI32, RegI32 rnew, const Temps&) {
   bc->freeI32(rnew);
 }
 
-#  elif defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_ARM64)
+#elif defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_ARM64)
 
 using Temps = Nothing;
 
@@ -2021,8 +2032,8 @@ static void Deallocate(BaseCompiler* bc, RegI32 rexpect, RegI32 rnew,
   bc->freeI32(rexpect);
 }
 
-#  elif defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
-      defined(JS_CODEGEN_PPC64)
+#elif defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
+    defined(JS_CODEGEN_PPC64)
 
 struct Temps {
   RegI32 t0, t1, t2;
@@ -2064,7 +2075,7 @@ static void Deallocate(BaseCompiler* bc, RegI32 rexpect, RegI32 rnew,
   bc->maybeFree(temps.t2);
 }
 
-#  elif defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_RISCV64)
 
 struct Temps {
   RegI32 t0, t1, t2;
@@ -2104,7 +2115,7 @@ static void Deallocate(BaseCompiler* bc, RegI32 rexpect, RegI32 rnew,
   bc->maybeFree(temps.t2);
 }
 
-#  elif defined(JS_CODEGEN_NONE) || defined(JS_CODEGEN_WASM32)
+#elif defined(JS_CODEGEN_NONE) || defined(JS_CODEGEN_WASM32)
 
 using Temps = Nothing;
 
@@ -2116,7 +2127,7 @@ static void Perform(BaseCompiler*, const MemoryAccessDesc&, Address, RegI32,
 
 static void Deallocate(BaseCompiler*, RegI32, RegI32, const Temps&) {}
 
-#  endif
+#endif
 
 }  // namespace atomic_cmpxchg32
 
@@ -2135,9 +2146,9 @@ void BaseCompiler::atomicCmpXchg32(MemoryAccessDesc* access, ValType type) {
   auto memaddr = prepareAtomicMemoryAccess(access, &check, instance, rp);
   atomic_cmpxchg32::Perform(this, *access, memaddr, rexpect, rnew, rd, temps);
 
-#  ifndef RABALDR_PIN_INSTANCE
+#ifndef RABALDR_PIN_INSTANCE
   maybeFree(instance);
-#  endif
+#endif
   free(rp);
   atomic_cmpxchg32::Deallocate(this, rexpect, rnew, temps);
 
@@ -2160,7 +2171,7 @@ static void PopAndAllocate(BaseCompiler* bc, RegI64* rexpect, RegI64* rnew,
 template <typename RegAddressType>
 static void Deallocate(BaseCompiler* bc, RegI64 rexpect, RegI64 rnew);
 
-#  if defined(JS_CODEGEN_X64)
+#if defined(JS_CODEGEN_X64)
 
 template <typename RegAddressType>
 static void PopAndAllocate(BaseCompiler* bc, RegI64* rexpect, RegI64* rnew,
@@ -2182,7 +2193,7 @@ static void Deallocate(BaseCompiler* bc, RegI64 rexpect, RegI64 rnew) {
   bc->freeI64(rnew);
 }
 
-#  elif defined(JS_CODEGEN_X86)
+#elif defined(JS_CODEGEN_X86)
 
 template <typename RegAddressType>
 static void Perform(BaseCompiler* bc, const MemoryAccessDesc& access,
@@ -2269,7 +2280,7 @@ void Deallocate<RegI64>(BaseCompiler* bc, RegI64 rexpect, RegI64 rnew) {
   bc->free(bc->specific_.ecx);
 }
 
-#  elif defined(JS_CODEGEN_ARM)
+#elif defined(JS_CODEGEN_ARM)
 
 template <typename RegAddressType>
 static void PopAndAllocate(BaseCompiler* bc, RegI64* rexpect, RegI64* rnew,
@@ -2291,8 +2302,8 @@ static void Deallocate(BaseCompiler* bc, RegI64 rexpect, RegI64 rnew) {
   bc->freeI64(rnew);
 }
 
-#  elif defined(JS_CODEGEN_ARM64) || defined(JS_CODEGEN_MIPS64) || \
-      defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_PPC64)
+#elif defined(JS_CODEGEN_ARM64) || defined(JS_CODEGEN_MIPS64) || \
+    defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_PPC64)
 
 template <typename RegAddressType>
 static void PopAndAllocate(BaseCompiler* bc, RegI64* rexpect, RegI64* rnew,
@@ -2313,7 +2324,7 @@ static void Deallocate(BaseCompiler* bc, RegI64 rexpect, RegI64 rnew) {
   bc->freeI64(rnew);
 }
 
-#  elif defined(JS_CODEGEN_RISCV64)
+#elif defined(JS_CODEGEN_RISCV64)
 
 template <typename RegAddressType>
 static void PopAndAllocate(BaseCompiler* bc, RegI64* rexpect, RegI64* rnew,
@@ -2334,7 +2345,7 @@ static void Deallocate(BaseCompiler* bc, RegI64 rexpect, RegI64 rnew) {
   bc->freeI64(rnew);
 }
 
-#  elif defined(JS_CODEGEN_NONE) || defined(JS_CODEGEN_WASM32)
+#elif defined(JS_CODEGEN_NONE) || defined(JS_CODEGEN_WASM32)
 
 template <typename RegAddressType>
 static void PopAndAllocate(BaseCompiler* bc, RegI64* rexpect, RegI64* rnew,
@@ -2344,7 +2355,7 @@ static void Perform(BaseCompiler* bc, const MemoryAccessDesc& access,
 template <typename RegAddressType>
 static void Deallocate(BaseCompiler* bc, RegI64 rexpect, RegI64 rnew) {}
 
-#  endif
+#endif
 
 }  // namespace atomic_cmpxchg64
 
@@ -2356,14 +2367,14 @@ void BaseCompiler::atomicCmpXchg64(MemoryAccessDesc* access, ValType type) {
   AccessCheck check;
   RegAddressType rp = popMemoryAccess<RegAddressType>(access, &check);
 
-#  ifdef WASM_HAS_HEAPREG
+#ifdef WASM_HAS_HEAPREG
   RegPtr instance = maybeLoadInstanceForAccess(access, check);
   auto memaddr = prepareAtomicMemoryAccess(access, &check, instance, rp);
   atomic_cmpxchg64::Perform(this, *access, memaddr, rexpect, rnew, rd);
-#    ifndef RABALDR_PIN_INSTANCE
+#  ifndef RABALDR_PIN_INSTANCE
   maybeFree(instance);
-#    endif
-#  else
+#  endif
+#else
   ScratchAtomicNoHeapReg scratch(*this);
   RegPtr instance =
       maybeLoadInstanceForAccess(access, check, RegIntptrToRegPtr(scratch));
@@ -2371,7 +2382,7 @@ void BaseCompiler::atomicCmpXchg64(MemoryAccessDesc* access, ValType type) {
   atomic_cmpxchg64::Perform<RegAddressType>(this, *access, memaddr, rexpect,
                                             rnew, rd, scratch);
   MOZ_ASSERT(instance == scratch);
-#  endif
+#endif
 
   free(rp);
   atomic_cmpxchg64::Deallocate<RegAddressType>(this, rexpect, rnew);
@@ -2412,21 +2423,21 @@ bool BaseCompiler::atomicWait(ValType type, MemoryAccessDesc* access) {
       if (isMem32(access->memoryIndex())) {
         computeEffectiveAddress<RegI32>(access);
       } else {
-#  ifdef JS_CODEGEN_X86
+#ifdef JS_CODEGEN_X86
         {
           ScratchPtr scratch(*this);
           stashI64(scratch, val);
           freeI64(val);
         }
-#  endif
+#endif
         computeEffectiveAddress<RegI64>(access);
-#  ifdef JS_CODEGEN_X86
+#ifdef JS_CODEGEN_X86
         {
           ScratchPtr scratch(*this);
           val = needI64();
           unstashI64(scratch, val);
         }
-#  endif
+#endif
       }
 
       pushI64(val);
@@ -2484,17 +2495,17 @@ void BaseCompiler::memCopyInlineM32() {
 
   // Compute the number of copies of each width we will need to do
   size_t remainder = length;
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
   size_t numCopies16 = 0;
   if (MacroAssembler::SupportsFastUnalignedFPAccesses()) {
     numCopies16 = remainder / sizeof(V128);
     remainder %= sizeof(V128);
   }
-#  endif
-#  ifdef JS_64BIT
+#endif
+#ifdef JS_64BIT
   size_t numCopies8 = remainder / sizeof(uint64_t);
   remainder %= sizeof(uint64_t);
-#  endif
+#endif
   size_t numCopies4 = remainder / sizeof(uint32_t);
   remainder %= sizeof(uint32_t);
   size_t numCopies2 = remainder / sizeof(uint16_t);
@@ -2507,7 +2518,7 @@ void BaseCompiler::memCopyInlineM32() {
   bool omitBoundsCheck = false;
   size_t offset = 0;
 
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
   for (uint32_t i = 0; i < numCopies16; i++) {
     RegI32 temp = needI32();
     moveI32(src, temp);
@@ -2522,9 +2533,9 @@ void BaseCompiler::memCopyInlineM32() {
     offset += sizeof(V128);
     omitBoundsCheck = true;
   }
-#  endif
+#endif
 
-#  ifdef JS_64BIT
+#ifdef JS_64BIT
   for (uint32_t i = 0; i < numCopies8; i++) {
     RegI32 temp = needI32();
     moveI32(src, temp);
@@ -2539,7 +2550,7 @@ void BaseCompiler::memCopyInlineM32() {
     offset += sizeof(uint64_t);
     omitBoundsCheck = true;
   }
-#  endif
+#endif
 
   for (uint32_t i = 0; i < numCopies4; i++) {
     RegI32 temp = needI32();
@@ -2642,7 +2653,7 @@ void BaseCompiler::memCopyInlineM32() {
     omitBoundsCheck = true;
   }
 
-#  ifdef JS_64BIT
+#ifdef JS_64BIT
   for (uint32_t i = 0; i < numCopies8; i++) {
     offset -= sizeof(uint64_t);
 
@@ -2660,9 +2671,9 @@ void BaseCompiler::memCopyInlineM32() {
 
     omitBoundsCheck = true;
   }
-#  endif
+#endif
 
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
   for (uint32_t i = 0; i < numCopies16; i++) {
     offset -= sizeof(V128);
 
@@ -2680,7 +2691,7 @@ void BaseCompiler::memCopyInlineM32() {
 
     omitBoundsCheck = true;
   }
-#  endif
+#endif
 
   freeI32(dest);
   freeI32(src);
@@ -2703,17 +2714,17 @@ void BaseCompiler::memFillInlineM32() {
 
   // Compute the number of copies of each width we will need to do
   size_t remainder = length;
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
   size_t numCopies16 = 0;
   if (MacroAssembler::SupportsFastUnalignedFPAccesses()) {
     numCopies16 = remainder / sizeof(V128);
     remainder %= sizeof(V128);
   }
-#  endif
-#  ifdef JS_64BIT
+#endif
+#ifdef JS_64BIT
   size_t numCopies8 = remainder / sizeof(uint64_t);
   remainder %= sizeof(uint64_t);
-#  endif
+#endif
   size_t numCopies4 = remainder / sizeof(uint32_t);
   remainder %= sizeof(uint32_t);
   size_t numCopies2 = remainder / sizeof(uint16_t);
@@ -2723,12 +2734,12 @@ void BaseCompiler::memFillInlineM32() {
   MOZ_ASSERT(numCopies2 <= 1 && numCopies1 <= 1);
 
   // Generate splatted definitions for wider fills as needed
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
   V128 val16(value);
-#  endif
-#  ifdef JS_64BIT
+#endif
+#ifdef JS_64BIT
   uint64_t val8 = SplatByteToUInt<uint64_t>(value, 8);
-#  endif
+#endif
   uint32_t val4 = SplatByteToUInt<uint32_t>(value, 4);
   uint32_t val2 = SplatByteToUInt<uint32_t>(value, 2);
   uint32_t val1 = value;
@@ -2789,7 +2800,7 @@ void BaseCompiler::memFillInlineM32() {
     omitBoundsCheck = true;
   }
 
-#  ifdef JS_64BIT
+#ifdef JS_64BIT
   for (uint32_t i = 0; i < numCopies8; i++) {
     offset -= sizeof(uint64_t);
 
@@ -2806,9 +2817,9 @@ void BaseCompiler::memFillInlineM32() {
 
     omitBoundsCheck = true;
   }
-#  endif
+#endif
 
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
   for (uint32_t i = 0; i < numCopies16; i++) {
     offset -= sizeof(V128);
 
@@ -2825,7 +2836,7 @@ void BaseCompiler::memFillInlineM32() {
 
     omitBoundsCheck = true;
   }
-#  endif
+#endif
 
   freeI32(dest);
 }
@@ -2834,7 +2845,7 @@ void BaseCompiler::memFillInlineM32() {
 //
 // SIMD and Relaxed SIMD.
 
-#  ifdef ENABLE_WASM_SIMD
+#ifdef ENABLE_WASM_SIMD
 void BaseCompiler::loadSplat(MemoryAccessDesc* access) {
   // We can implement loadSplat mostly as load + splat because the push of the
   // result onto the value stack in loadCommon normally will not generate any
@@ -2978,9 +2989,7 @@ void BaseCompiler::storeLane(MemoryAccessDesc* access, uint32_t laneIndex) {
 
   storeCommon(access, AccessCheck(), type);
 }
-#  endif  // ENABLE_WASM_SIMD
+#endif  // ENABLE_WASM_SIMD
 
 }  // namespace wasm
 }  // namespace js
-
-#endif  // !defined(JS_CODEGEN_PPC64)

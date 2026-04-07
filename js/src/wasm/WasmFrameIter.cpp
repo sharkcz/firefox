@@ -240,6 +240,23 @@ static inline void AssertJitExitFrame(const void* fp,
   // is the expected one.
 #ifdef DEBUG
   auto* jitCaller = (ExitFrameLayout*)fp;
+  auto actualType = jitCaller->footer()->type();
+  if (actualType != expected) {
+    uintptr_t rawData = *reinterpret_cast<const uintptr_t*>(
+        reinterpret_cast<const uint8_t*>(fp) - sizeof(uintptr_t));
+    fprintf(stderr,
+            "[WASM-FRAME-DEBUG] AssertJitExitFrame MISMATCH: fp=%p, "
+            "footer=%p, rawData=0x%lx, actualType=%u, expected=%u\n",
+            fp, jitCaller->footer(), rawData, (unsigned)actualType,
+            (unsigned)expected);
+    const uintptr_t* p = reinterpret_cast<const uintptr_t*>(
+        reinterpret_cast<const uint8_t*>(fp) - 32);
+    for (int i = 0; i < 12; i++) {
+      fprintf(stderr, "[WASM-FRAME-DEBUG]   [fp%+d] = 0x%016lx\n",
+              (int)((i * 8) - 32), p[i]);
+    }
+    fflush(stderr);
+  }
   MOZ_ASSERT(jitCaller->footer()->type() == expected);
 #endif
 }
@@ -296,6 +313,18 @@ void WasmFrameIter::popFrame(bool isLeavingFrame) {
   }
 
   if (!code_) {
+#ifdef DEBUG
+    fprintf(stderr,
+            "[WASM-FRAME-DEBUG] popFrame: code_==null, fp_=%p, "
+            "returnAddress=%p, callerFP=%p\n",
+            fp_, returnAddress, fp_->rawCaller());
+    // Dump Frame contents
+    const uintptr_t* fpp = reinterpret_cast<const uintptr_t*>(fp_);
+    for (int i = -2; i < 6; i++) {
+      fprintf(stderr, "[WASM-FRAME-DEBUG]   fp_[%+d] = 0x%016lx\n", i, fpp[i]);
+    }
+    fflush(stderr);
+#endif
     // This is a direct call from the jit into the wasm function's body. The
     // call stack resembles this at this point:
     //
@@ -623,11 +652,14 @@ static const unsigned SetFP = 20;
 static const unsigned PoppedFP = 4;
 static const unsigned PoppedFPJitEntry = 8;
 #elif defined(JS_CODEGEN_PPC64)
+// pushReturnAddress = mflr(4) + stdu(4) = 8 bytes.
+// push(FP) = stdu(4) = 4 bytes (PPC64 stdu is a single DS-form instruction).
+// moveStackPtrTo = mr(4) = 4 bytes.
 static const unsigned PushedRetAddr = 8;
-static const unsigned PushedFP = 16;
-static const unsigned SetFP = 20;
+static const unsigned PushedFP = 12;
+static const unsigned SetFP = 16;
 static const unsigned PoppedFP = 4;
-static const unsigned PoppedFPJitEntry = 8;
+static const unsigned PoppedFPJitEntry = 4;
 #elif defined(JS_CODEGEN_NONE) || defined(JS_CODEGEN_WASM32)
 // Synthetic values to satisfy asserts and avoid compiler warnings.
 static const unsigned PushedRetAddr = 0;
@@ -715,6 +747,35 @@ static void GenerateCallablePrologue(MacroAssembler& masm, uint32_t* entry) {
     MOZ_ASSERT_IF(!masm.oom(), PushedFP == masm.currentOffset() - *entry);
     masm.moveStackPtrTo(FramePointer);
     MOZ_ASSERT_IF(!masm.oom(), SetFP == masm.currentOffset() - *entry);
+  }
+#elif defined(JS_CODEGEN_PPC64)
+  {
+    *entry = masm.currentOffset();
+
+    masm.pushReturnAddress();
+    MOZ_ASSERT_IF(!masm.oom(), PushedRetAddr == masm.currentOffset() - *entry);
+    masm.push(FramePointer);
+    MOZ_ASSERT_IF(!masm.oom(), PushedFP == masm.currentOffset() - *entry);
+    masm.moveStackPtrTo(FramePointer);
+    MOZ_ASSERT_IF(!masm.oom(), SetFP == masm.currentOffset() - *entry);
+#  ifdef DEBUG
+    // Check callerFP right after prologue: [FP+0] should be either 0 (top),
+    // exit-tagged, or a valid stack address (>= SP). Uses raw assembly to
+    // avoid scratch register pool clobbering r11.
+    {
+      Label ok;
+      masm.loadPtr(Address(FramePointer, Frame::callerFPOffset()),
+                   js::jit::r11);
+      masm.as_cmpdi(js::jit::r11, 0);
+      masm.ma_b(Assembler::Equal, &ok);
+      masm.as_andi_rc(ScratchRegister, js::jit::r11, wasm::ExitFPTag);
+      masm.ma_b(Assembler::NotEqual, &ok);
+      masm.as_cmpld(js::jit::r11, StackPointer);
+      masm.ma_b(Assembler::GreaterThanOrEqual, &ok);
+      masm.breakpoint();
+      masm.bind(&ok);
+    }
+#  endif
   }
 #elif defined(JS_CODEGEN_ARM64)
   {
@@ -809,6 +870,44 @@ static void GenerateCallableEpilogue(MacroAssembler& masm, unsigned framePushed,
     masm.jalr(zero, ra, 0);
     masm.nop();
   }
+#elif defined(JS_CODEGEN_PPC64)
+#  ifdef DEBUG
+  // Check callerFP in the Frame BEFORE we restore it. If this traps, then
+  // something in the function body corrupted [FP+0] (callerFP_).
+  // IMPORTANT: Use raw assembly (as_cmpdi, as_cmpld, as_andi_rc) and ma_b
+  // instead of branchPtr/branchTestPtr, because those helpers acquire a
+  // scratch register from the pool (r11 or r12) and would clobber r11.
+  {
+    Label ok;
+    masm.loadPtr(Address(StackPointer, Frame::callerFPOffset()), js::jit::r11);
+    // Skip if callerFP == 0 (null caller, e.g. top-level entry).
+    masm.as_cmpdi(js::jit::r11, 0);
+    masm.ma_b(Assembler::Equal, &ok);
+    // Skip if callerFP has ExitFPTag (bit 0 set) — it's an exit frame ptr.
+    // andi. sets CR0 based on the result; write to r0 to avoid clobbering r11.
+    masm.as_andi_rc(ScratchRegister, js::jit::r11, wasm::ExitFPTag);
+    masm.ma_b(Assembler::NotEqual, &ok);
+    // Skip if callerFP >= SP (unsigned) — looks like a valid stack address.
+    masm.as_cmpld(js::jit::r11, StackPointer);
+    masm.ma_b(Assembler::GreaterThanOrEqual, &ok);
+    // callerFP < SP means it's not a valid stack address. Trap.
+    masm.breakpoint();
+    masm.bind(&ok);
+  }
+#  endif
+  // Load RA and FP from the Frame while it's still on the stack.
+  // Using r0 (ScratchRegister) for RA is safe: it's volatile, used as
+  // RT (not base), and we're in an epilogue where it's not live.
+  masm.loadPtr(Address(StackPointer, Frame::returnAddressOffset()),
+               ScratchRegister);
+  masm.loadPtr(Address(StackPointer, Frame::callerFPOffset()), FramePointer);
+  poppedFP = masm.currentOffset();
+
+  masm.addToStackPtr(Imm32(sizeof(Frame)));
+  *ret = masm.currentOffset();
+  masm.xs_mtlr(ScratchRegister);
+  masm.as_blr();
+
 #elif defined(JS_CODEGEN_ARM64)
 
   // See comment at equivalent place in |GenerateCallablePrologue| above.
@@ -1489,6 +1588,9 @@ void wasm::GenerateJitEntryPrologue(MacroAssembler& masm,
     BlockTrampolinePoolScope block_trampoline_pool(&masm, 10);
     offsets->begin = masm.currentOffset();
     masm.push(ra);
+#elif defined(JS_CODEGEN_PPC64)
+    offsets->begin = masm.currentOffset();
+    masm.pushReturnAddress();
 #elif defined(JS_CODEGEN_ARM64)
     {
       AutoForbidPoolsAndNops afp(&masm,
@@ -1542,6 +1644,18 @@ void wasm::GenerateJitEntryEpilogue(MacroAssembler& masm,
     masm.Ret(ARMRegister(lr, 64));
     masm.setFramePushed(0);
   }
+#elif defined(JS_CODEGEN_PPC64)
+  // Load RA and FP from the frame while it's still on the stack, then
+  // pop the frame, restore LR, and return.
+  masm.loadPtr(Address(StackPointer, Frame::returnAddressOffset()),
+               ScratchRegister);
+  masm.loadPtr(Address(StackPointer, Frame::callerFPOffset()), FramePointer);
+  poppedFP = masm.currentOffset();
+
+  masm.addToStackPtr(Imm32(sizeof(Frame)));
+  offsets->ret = masm.currentOffset();
+  masm.xs_mtlr(ScratchRegister);
+  masm.as_blr();
 #else
   // Forbid pools for the same reason as described in GenerateCallablePrologue.
 #  if defined(JS_CODEGEN_ARM)
@@ -1735,6 +1849,19 @@ const Instance* js::wasm::GetNearestEffectiveInstance(const Frame* fp) {
     const Code* code = LookupCode(returnAddress, &codeRange);
 
     if (!code) {
+#ifdef DEBUG
+      fprintf(stderr,
+              "[WASM-FRAME-DEBUG] GetNearestEffectiveInstance: !code, "
+              "fp=%p, returnAddress=%p, callerFP=%p\n",
+              fp, returnAddress, fp->rawCaller());
+      const uintptr_t* callerWords =
+          reinterpret_cast<const uintptr_t*>(fp->rawCaller());
+      for (int i = -2; i < 6; i++) {
+        fprintf(stderr, "[WASM-FRAME-DEBUG]   callerFP[%+d] = 0x%016lx\n", i,
+                callerWords[i]);
+      }
+      fflush(stderr);
+#endif
       // It is a direct call from JIT.
       AssertDirectJitCall(fp->jitEntryCaller());
       return ExtractCalleeInstanceFromFrameWithInstances(fp);
@@ -1911,6 +2038,22 @@ bool js::wasm::StartUnwinding(const RegisterState& registers,
         fixedFP = fp;
         AssertMatchesCallSite(fixedPC, fixedFP);
       } else
+#elif defined(JS_CODEGEN_PPC64)
+      if (codeRange->isThunk()) {
+        // The FarJumpIsland sequence temporary scrambles the link register.
+        fixedPC = pc;
+        fixedFP = fp;
+        *unwoundCaller = false;
+        AssertMatchesCallSite(
+            Frame::fromUntaggedWasmExitFP(fp)->returnAddress(),
+            Frame::fromUntaggedWasmExitFP(fp)->rawCaller());
+      } else if (offsetFromEntry < PushedFP) {
+        // On PPC64 the return address is in LR (registers.lr) until
+        // pushReturnAddress() saves it to the stack.
+        fixedPC = (uint8_t*)registers.lr;
+        fixedFP = fp;
+        AssertMatchesCallSite(fixedPC, fixedFP);
+      } else
 #elif defined(JS_CODEGEN_ARM64)
       if (offsetFromEntry < SetFP || codeRange->isThunk()) {
         // On ARM64 we rely on register state instead of state saved on
@@ -1958,6 +2101,15 @@ bool js::wasm::StartUnwinding(const RegisterState& registers,
         // The fixedFP field of the Frame has been loaded into fp.
         // The ra might also be loaded, but the Frame structure is still on
         // stack, so we can acess the ra from there.
+        MOZ_ASSERT(*sp == fp);
+        fixedPC = Frame::fromUntaggedWasmExitFP(sp)->returnAddress();
+        fixedFP = fp;
+        AssertMatchesCallSite(fixedPC, fixedFP);
+#elif defined(JS_CODEGEN_PPC64)
+      } else if (offsetInCode >= codeRange->ret() - PoppedFP &&
+                 offsetInCode <= codeRange->ret()) {
+        // FP and RA are loaded from the Frame before addToStackPtr, so
+        // the Frame is still on the stack. Read RA from there.
         MOZ_ASSERT(*sp == fp);
         fixedPC = Frame::fromUntaggedWasmExitFP(sp)->returnAddress();
         fixedFP = fp;

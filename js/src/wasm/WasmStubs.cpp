@@ -646,8 +646,9 @@ static bool GenerateInterpEntry(MacroAssembler& masm, const FuncExport& fe,
 
   // Save the return address if it wasn't already saved by the call insn.
 #ifdef JS_USE_LINK_REGISTER
-#  if defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_MIPS64) || \
-      defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64)
+#  if defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_MIPS64) ||      \
+      defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64) || \
+      defined(JS_CODEGEN_PPC64)
   masm.pushReturnAddress();
 #  elif defined(JS_CODEGEN_ARM64)
   // WasmPush updates framePushed() unlike pushReturnAddress(), but that's
@@ -1240,6 +1241,17 @@ static bool GenerateJitEntry(MacroAssembler& masm, size_t funcExportIndex,
 
   // Call into the real function.
   masm.assertStackAlignment(WasmStackAlignment);
+#if defined(DEBUG) && defined(JS_CODEGEN_PPC64)
+  // Diagnostic: verify FP (r31) still points into the stack before calling
+  // the wasm function. FP should be above SP.
+  {
+    Label ok;
+    masm.branchPtr(Assembler::AboveOrEqual, FramePointer,
+                   masm.getStackPointer(), &ok);
+    masm.breakpoint();
+    masm.bind(&ok);
+  }
+#endif
   CallFuncExport(masm, fe, funcPtr);
   masm.assertStackAlignment(WasmStackAlignment);
 
@@ -1542,6 +1554,19 @@ void wasm::GenerateDirectCallFromJit(MacroAssembler& masm, const FuncExport& fe,
 
   masm.assertStackAlignment(WasmStackAlignment);
   MoveSPForJitABI(masm);
+#if defined(DEBUG) && defined(JS_CODEGEN_PPC64)
+  // Diagnostic: verify FP (r31) still points to our ExitFrameLayout on the
+  // stack. If r31 was corrupted between moveStackPtrTo(FramePointer) and here,
+  // this will trap. We compare FP against SP: FP should be above SP (higher
+  // address on a downward-growing stack).
+  {
+    Label ok;
+    masm.branchPtr(Assembler::AboveOrEqual, FramePointer,
+                   masm.getStackPointer(), &ok);
+    masm.breakpoint();
+    masm.bind(&ok);
+  }
+#endif
   masm.callJit(ImmPtr(callee));
 #ifdef JS_CODEGEN_ARM64
   // WASM does not always keep PSP in sync with SP.  So reinitialize it as it
@@ -2123,9 +2148,10 @@ static bool GenerateImportInterpExit(MacroAssembler& masm, const FuncImport& fi,
   // The native ABI preserves the instance, heap and global registers since they
   // are non-volatile.
   MOZ_ASSERT(NonVolatileRegs.has(InstanceReg));
-#if defined(JS_CODEGEN_X64) || defined(JS_CODEGEN_ARM) ||      \
-    defined(JS_CODEGEN_ARM64) || defined(JS_CODEGEN_MIPS64) || \
-    defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64)
+#if defined(JS_CODEGEN_X64) || defined(JS_CODEGEN_ARM) ||         \
+    defined(JS_CODEGEN_ARM64) || defined(JS_CODEGEN_MIPS64) ||    \
+    defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_RISCV64) || \
+    defined(JS_CODEGEN_PPC64)
   MOZ_ASSERT(NonVolatileRegs.has(HeapReg));
 #endif
 
@@ -2655,6 +2681,18 @@ static const LiveRegisterSet RegsToPreserve(
                          (uint32_t(1) << Registers::fp) |
                          (uint32_t(1) << Registers::sp) |
                          (uint32_t(1) << Registers::zero))),
+    FloatRegisterSet(FloatRegisters::AllDoubleMask));
+#  ifdef ENABLE_WASM_SIMD
+#    error "high lanes of SIMD registers need to be saved too."
+#  endif
+#elif defined(JS_CODEGEN_PPC64)
+// Exclude r0 (ScratchRegister, not allocatable, special addressing semantics),
+// r1 (SP), r2 (TOC pointer, reserved), and r13 (TLS pointer, reserved).
+static const LiveRegisterSet RegsToPreserve(
+    GeneralRegisterSet(Registers::AllMask & ~((uint32_t(1) << Registers::r0) |
+                                              (uint32_t(1) << Registers::r1) |
+                                              (uint32_t(1) << Registers::r2) |
+                                              (uint32_t(1) << Registers::r13))),
     FloatRegisterSet(FloatRegisters::AllDoubleMask));
 #  ifdef ENABLE_WASM_SIMD
 #    error "high lanes of SIMD registers need to be saved too."
