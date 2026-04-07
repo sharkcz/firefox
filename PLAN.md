@@ -521,6 +521,39 @@ sync                        # barrier after
 3. Deferred scratch allocation in `AtomicExchange`/`AtomicFetchOp` — acquire second scratch after `computeEffectiveAddress()` instead of before (matches upstream Bug 2008301 fix for loong64/riscv64)
 **Notes:** The test now fails with "got NaN, expected 22" (recategorized under Bug 3, wrong result) instead of a pool exhaustion crash. `check-date-format-xparb.js` also no longer pool-exhausts (recategorized under Bug 15, WarpOracle).
 
+### Phase 3f: WASM Bug Fixes [IN PROGRESS]
+
+Iterative bug fixing for wasm test failures on real ppc64le hardware.
+
+| Commit | Fix | Root Cause | Tests Fixed |
+|--------|-----|-----------|-------------|
+| `3b3f9fb95394` | Wasm baseline and Ion support (21 files, 2577+/1013-) | Initial wasm implementation | Baseline |
+| Signal handler fix | kWasmTrapSignal SIGTRAP + FP_sig r31 | PPC64 tw trap = SIGTRAP not SIGILL; FP = r31 not r1 | 591→1236 |
+| `callWithPatch` offset fix | Return offset AFTER 7-NOP stanza | lookupCallSite binary search failed | 443→591 |
+| `ed689e5193ac` | storeImmediatePtrToStack sign-ext + needRotate64Temp | LA64 gating gaps | 438→448 |
+| `d1c4fefff500` | ICTailCallReg (r8) allocatable | Wasm Ion with 6+ int args couldn't allocate r8 | 315→438 |
+| `15e1bf56456b` | ABIArgGenerator >= check + MoveResolver aliases | intRegIndex_ overflow; aliased FPR no-op moves | 254→315 |
+| `c47fe3a29a1c` | loadConstantFloat32 sNaN bit-preserving load | C++ double(f) cast quiets sNaN to qNaN | **254→285** |
+| Removed WasmBuiltins linkage area adjustment | Was WRONG, caused 62 exception/exnref failures | - | - |
+| IsPlausibleStackMapKey return true | Debug-only assertion, match MIPS64/LA64 | - | - |
+| PopcntTemp → Invalid() | PPC64 has native popcntd/popcntw | - | - |
+| RabaldrScratchI32 = r25 | r10 conflicted with IntArgReg7 | - | - |
+
+**Current test status:** 254 FAIL, 7 TIMEOUT (wasm jit-tests)
+
+**Failure categories (254 FAIL):**
+- ~71 SIGSEGV (Exit code -11)
+- ~24 tail-calls wrong values (litmus/return_call tests)
+- ~23 expected-exception not thrown (RuntimeError/Exception/TypeError)
+- ~12 BigInt JSON (test infrastructure issue)
+- ~10 f32 wrong value (e.g., basic.js: got 13.37, expected -1.08e-19)
+- ~5 conversions integer overflow (RuntimeError from conversions.wast.js)
+- ~5 bug1947697 (got 0n, expected 4294967360n)
+- ~4 builtin.js (got 0, expected NaN)
+- ~4 wasm errors.js / excessive-inlining.js (got false, expected true)
+- 2 SIGTRAP (Exit code -5)
+- 7 TIMEOUT: bigint/stubs.js (4), gc/arrays.js, gc/cast-abstract.js, gc/limits/struct-fields.js
+
 ## Phase 4: WASM Integration
 
 The old fork had ZERO WASM support. This is all fresh implementation modeled on LA64.
