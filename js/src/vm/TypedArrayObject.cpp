@@ -1760,6 +1760,58 @@ static bool LengthGetterImpl(JSContext* cx, const CallArgs& args) {
 }
 
 static bool TypedArray_lengthGetter(JSContext* cx, unsigned argc, Value* vp) {
+  bool thisIsTA = vp[1].isObject() && vp[1].toObject().is<TypedArrayObject>();
+  if (!thisIsTA) {
+    fprintf(stderr, "[DBG-FAIL] argc=%u vp=%p vp[0]=0x%016lx vp[1]=0x%016lx\n",
+            argc, (void*)vp, (unsigned long)vp[0].asRawBits(),
+            (unsigned long)vp[1].asRawBits());
+    if (vp[1].isObject()) {
+      JSObject* obj = &vp[1].toObject();
+      fprintf(stderr, "[DBG-FAIL]   this ptr=%p class=%s\n", (void*)obj,
+              obj->getClass()->name);
+      fprintf(stderr, "[DBG-FAIL]   is<TypedArrayObject>=%d\n",
+              obj->is<TypedArrayObject>());
+      // Dump raw words of the object
+      uint64_t* objRaw = (uint64_t*)obj;
+      for (int i = 0; i < 6; i++) {
+        fprintf(stderr, "[DBG-FAIL]   this[%d] = 0x%016lx\n", i,
+                (unsigned long)objRaw[i]);
+      }
+    } else {
+      fprintf(stderr, "[DBG-FAIL]   this is NOT an object (tag=0x%lx)\n",
+              (unsigned long)(vp[1].asRawBits() >> 47));
+    }
+    if (vp[0].isObject()) {
+      JSObject* callee = &vp[0].toObject();
+      fprintf(stderr, "[DBG-FAIL]   callee ptr=%p\n", (void*)callee);
+      uint64_t* calleeRaw = (uint64_t*)callee;
+      for (int i = 0; i < 6; i++) {
+        fprintf(stderr, "[DBG-FAIL]   callee[%d] = 0x%016lx\n", i,
+                (unsigned long)calleeRaw[i]);
+      }
+    }
+    // Dump raw memory around vp
+    fprintf(stderr, "[DBG-FAIL]   memory around vp:\n");
+    for (int i = -4; i <= 8; i++) {
+      fprintf(stderr, "[DBG-FAIL]     vp[%+d] @%p = 0x%016lx\n", i,
+              (void*)(vp + i), (unsigned long)((uint64_t*)(vp))[i]);
+    }
+    void* sp;
+#if defined(__powerpc64__)
+    asm volatile("mr %0, 1" : "=r"(sp));
+#elif defined(__aarch64__)
+    asm volatile("mov %0, sp" : "=r"(sp));
+#else
+    sp = __builtin_frame_address(0);
+#endif
+    fprintf(stderr, "[DBG-FAIL]   current SP=%p\n", sp);
+    // Also dump the LR (return address) for PPC64
+#if defined(__powerpc64__)
+    void* lr;
+    asm volatile("mflr %0" : "=r"(lr));
+    fprintf(stderr, "[DBG-FAIL]   LR=%p\n", lr);
+#endif
+  }
   CallArgs args = CallArgsFromVp(argc, vp);
   return CallNonGenericMethod<IsTypedArrayObject, LengthGetterImpl>(cx, args);
 }
@@ -1773,6 +1825,21 @@ static bool ByteOffsetGetterImpl(JSContext* cx, const CallArgs& args) {
 static bool TypedArray_byteOffsetGetter(JSContext* cx, unsigned argc,
                                         Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
+  if (!IsTypedArrayObject(args.thisv())) {
+    fprintf(stderr,
+            "[PPC64-DBG] byteOffsetGetter: this is NOT a TypedArray!\n");
+    fprintf(stderr, "[PPC64-DBG]   argc=%u vp=%p\n", argc, vp);
+    fprintf(stderr, "[PPC64-DBG]   vp[0] (callee) = 0x%016lx\n",
+            vp[0].asRawBits());
+    fprintf(stderr, "[PPC64-DBG]   vp[1] (this)   = 0x%016lx\n",
+            vp[1].asRawBits());
+    if (args.thisv().isObject()) {
+      JSObject* obj = &args.thisv().toObject();
+      fprintf(stderr, "[PPC64-DBG]   this obj ptr = %p\n", obj);
+      fprintf(stderr, "[PPC64-DBG]   this obj class = %s\n",
+              obj->getClass()->name);
+    }
+  }
   return CallNonGenericMethod<IsTypedArrayObject, ByteOffsetGetterImpl>(cx,
                                                                         args);
 }
