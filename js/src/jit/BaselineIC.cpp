@@ -121,7 +121,7 @@ AllocatableGeneralRegisterSet BaselineICAvailableGeneralRegs(size_t numInputs) {
   MOZ_ASSERT(!regs.has(RealStackPointer));
   MOZ_ASSERT(!regs.has(ICTailCallReg));
 #elif defined(JS_CODEGEN_PPC64)
-  MOZ_ASSERT(!regs.has(ICTailCallReg));
+  regs.take(ICTailCallReg);
 #endif
   regs.take(ICStubReg);
 
