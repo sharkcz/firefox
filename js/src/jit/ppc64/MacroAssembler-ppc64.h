@@ -447,11 +447,22 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     xs_li(scratch, 1);
     xs_li(dest, 0);
     uint32_t base = uint32_t(cond) & 0xff;
+    bool hasUnorderedFlag = uint32_t(cond) & DoubleConditionUnordered;
     uint32_t setbase = (base & ~BranchOptionMask) | BranchOnSet;
     if ((base & BranchOptionMask) == BranchOnSet) {
       as_isel(dest, scratch, dest, setbase, cr0);
     } else {
       as_isel(dest, dest, scratch, setbase, cr0);
+    }
+    // For ordered comparisons that negate a CR bit (BranchOnClear), NaN
+    // produces all-zero LT/GT/EQ bits which makes the negation return true.
+    // Fix by forcing dest=0 when the comparison was unordered (SO bit set),
+    // UNLESS the condition explicitly includes DoubleConditionUnordered or
+    // is DoubleOrdered (which tests SO directly).
+    if ((base & BranchOptionMask) != BranchOnSet && !hasUnorderedFlag &&
+        cond != DoubleOrdered) {
+      // isel dest, r0(=0), dest, SO — if SO set: dest=0, else: unchanged
+      as_isel0(dest, r0, dest, uint16_t(SOBit), cr0);
     }
   }
 
@@ -639,13 +650,26 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     push(scratch);
   }
   void push(Register reg) { as_stdu(reg, StackPointer, -8); }
-  void push(FloatRegister reg) { as_stfdu(reg, StackPointer, -8); }
+  void push(FloatRegister reg) {
+    // Always allocate 8 bytes on stack, but store in the correct format
+    // so that loadFloat32/loadDouble reads back the right value.
+    as_addi(StackPointer, StackPointer, -8);
+    if (reg.isSingle()) {
+      as_stfs(reg, StackPointer, 0);
+    } else {
+      as_stfd(reg, StackPointer, 0);
+    }
+  }
   void pop(Register reg) {
     as_ld(reg, StackPointer, 0);
     as_addi(StackPointer, StackPointer, 8);
   }
   void pop(FloatRegister reg) {
-    as_lfd(reg, StackPointer, 0);
+    if (reg.isSingle()) {
+      as_lfs(reg, StackPointer, 0);
+    } else {
+      as_lfd(reg, StackPointer, 0);
+    }
     as_addi(StackPointer, StackPointer, 8);
   }
 

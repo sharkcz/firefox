@@ -1873,25 +1873,15 @@ void MacroAssembler::wasmTruncateDoubleToInt32(FloatRegister input,
                                                bool isSaturating,
                                                Label* oolEntry) {
   ScratchDoubleScope fpscratch(asMasm());
-  // fctiwz: convert to 32-bit int with truncation.
-  // If overflow/invalid, fctiwz produces 0x80000000.
+  // Clear VXCVI (bit 23) before the conversion so we can detect overflow.
+  as_mtfsb0(23);
   as_fctiwz(fpscratch, input);
   as_mfvsrd(output, fpscratch);
   as_extsw(output, output);
-  if (!isSaturating) {
-    // Check for 0x80000000 (overflow marker).
-    UseScratchRegisterScope temps(asMasm());
-    Register scratch = temps.Acquire();
-    as_cmpwi(output, -1);
-    // If output == INT32_MIN, it might be overflow or legitimate.
-    // For simplicity, branch to ool if output == INT32_MIN.
-    Label notOverflow;
-    ma_b(GreaterThan, &notOverflow);
-    as_xoris(scratch, output, 0x8000);
-    as_cmpwi(scratch, 0);
-    ma_b(Equal, oolEntry);
-    bind(&notOverflow);
-  }
+  // Move FPSCR field 5 (which contains VXCVI) to CR0.
+  // If the conversion was invalid (NaN or out-of-range), VXCVI=1 → SO set.
+  as_mcrfs(cr0, 5);
+  ma_b(SOBit, oolEntry);
 }
 
 void MacroAssembler::wasmTruncateDoubleToUInt32(FloatRegister input,
@@ -1901,22 +1891,15 @@ void MacroAssembler::wasmTruncateDoubleToUInt32(FloatRegister input,
   ScratchDoubleScope fpscratch(asMasm());
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
-  if (!isSaturating) {
-    // Check for NaN.
-    as_fcmpu(input, input);
-    ma_b(DoubleUnordered, oolEntry);
-  }
-  // Convert to int64 with truncation.
+  // Always check for NaN — the ool handler clamps for saturating mode.
+  as_fcmpu(input, input);
+  ma_b(DoubleUnordered, oolEntry);
   as_fctidz(fpscratch, input);
   as_mfvsrd(output, fpscratch);
-  // Check upper 32 bits are zero (valid uint32 range).
   x_srdi(scratch, output, 32);
-  // Sign-extend the 32-bit result (uint32 values with bit 31 set need this).
   as_extsw(output, output);
   as_cmpdi(scratch, 0);
-  if (!isSaturating) {
-    ma_b(NotEqual, oolEntry);
-  }
+  ma_b(NotEqual, oolEntry);
 }
 
 void MacroAssembler::wasmTruncateFloat32ToInt32(FloatRegister input,
@@ -1924,20 +1907,12 @@ void MacroAssembler::wasmTruncateFloat32ToInt32(FloatRegister input,
                                                 bool isSaturating,
                                                 Label* oolEntry) {
   ScratchDoubleScope fpscratch(asMasm());
+  as_mtfsb0(23);
   as_fctiwz(fpscratch, input);
   as_mfvsrd(output, fpscratch);
   as_extsw(output, output);
-  if (!isSaturating) {
-    UseScratchRegisterScope temps(asMasm());
-    Register scratch = temps.Acquire();
-    Label notOverflow;
-    as_cmpwi(output, -1);
-    ma_b(GreaterThan, &notOverflow);
-    as_xoris(scratch, output, 0x8000);
-    as_cmpwi(scratch, 0);
-    ma_b(Equal, oolEntry);
-    bind(&notOverflow);
-  }
+  as_mcrfs(cr0, 5);
+  ma_b(SOBit, oolEntry);
 }
 
 void MacroAssembler::wasmTruncateFloat32ToUInt32(FloatRegister input,
@@ -1947,19 +1922,14 @@ void MacroAssembler::wasmTruncateFloat32ToUInt32(FloatRegister input,
   ScratchDoubleScope fpscratch(asMasm());
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
-  if (!isSaturating) {
-    as_fcmpu(input, input);
-    ma_b(DoubleUnordered, oolEntry);
-  }
+  as_fcmpu(input, input);
+  ma_b(DoubleUnordered, oolEntry);
   as_fctidz(fpscratch, input);
   as_mfvsrd(output, fpscratch);
   x_srdi(scratch, output, 32);
-  // Sign-extend the 32-bit result (uint32 values with bit 31 set need this).
   as_extsw(output, output);
   as_cmpdi(scratch, 0);
-  if (!isSaturating) {
-    ma_b(NotEqual, oolEntry);
-  }
+  ma_b(NotEqual, oolEntry);
 }
 
 void MacroAssembler::wasmTruncateDoubleToInt64(
@@ -1971,9 +1941,7 @@ void MacroAssembler::wasmTruncateDoubleToInt64(
   as_fctidz(fpscratch, input);
   as_mfvsrd(output.reg, fpscratch);
   as_mcrfs(cr0, 5);
-  if (!isSaturating) {
-    ma_b(SOBit, oolEntry);
-  }
+  ma_b(SOBit, oolEntry);
   if (isSaturating) {
     bind(oolRejoin);
   }
@@ -1988,9 +1956,7 @@ void MacroAssembler::wasmTruncateFloat32ToInt64(
   as_fctidz(fpscratch, input);
   as_mfvsrd(output.reg, fpscratch);
   as_mcrfs(cr0, 5);
-  if (!isSaturating) {
-    ma_b(SOBit, oolEntry);
-  }
+  ma_b(SOBit, oolEntry);
   if (isSaturating) {
     bind(oolRejoin);
   }
@@ -2005,9 +1971,7 @@ void MacroAssembler::wasmTruncateDoubleToUInt64(
   as_fctiduz(fpscratch, input);
   as_mfvsrd(output.reg, fpscratch);
   as_mcrfs(cr0, 5);
-  if (!isSaturating) {
-    ma_b(SOBit, oolEntry);
-  }
+  ma_b(SOBit, oolEntry);
   if (isSaturating) {
     bind(oolRejoin);
   }
@@ -2022,9 +1986,7 @@ void MacroAssembler::wasmTruncateFloat32ToUInt64(
   as_fctiduz(fpscratch, input);
   as_mfvsrd(output.reg, fpscratch);
   as_mcrfs(cr0, 5);
-  if (!isSaturating) {
-    ma_b(SOBit, oolEntry);
-  }
+  ma_b(SOBit, oolEntry);
   if (isSaturating) {
     bind(oolRejoin);
   }

@@ -1000,7 +1000,12 @@ void MacroAssembler::flexibleLshift32(Register src, Register dest) {
 }
 
 void MacroAssembler::lshift64(Register shift, Register64 dest) {
-  as_sld(dest.reg, dest.reg, shift);
+  // PPC64 sld uses a 7-bit shift field; shifts >= 64 produce 0.
+  // Wasm i64.shl requires shift count modulo 64, so mask to 6 bits.
+  UseScratchRegisterScope temps(asMasm());
+  Register masked = temps.Acquire();
+  as_rldicl(masked, shift, 0, 58);  // clrldi: keep low 6 bits
+  as_sld(dest.reg, dest.reg, masked);
 }
 
 void MacroAssembler::lshift64(Imm32 imm, Register64 dest) {
@@ -1067,7 +1072,10 @@ void MacroAssembler::flexibleRshift32Arithmetic(Register src, Register dest) {
 }
 
 void MacroAssembler::rshift64(Register shift, Register64 dest) {
-  as_srd(dest.reg, dest.reg, shift);
+  UseScratchRegisterScope temps(asMasm());
+  Register masked = temps.Acquire();
+  as_rldicl(masked, shift, 0, 58);
+  as_srd(dest.reg, dest.reg, masked);
 }
 
 void MacroAssembler::rshift64(Imm32 imm, Register64 dest) {
@@ -1081,7 +1089,10 @@ void MacroAssembler::rshift64Arithmetic(Imm32 imm, Register64 dest) {
 }
 
 void MacroAssembler::rshift64Arithmetic(Register shift, Register64 dest) {
-  as_srad(dest.reg, dest.reg, shift);
+  UseScratchRegisterScope temps(asMasm());
+  Register masked = temps.Acquire();
+  as_rldicl(masked, shift, 0, 58);
+  as_srad(dest.reg, dest.reg, masked);
 }
 
 void MacroAssembler::rshiftPtr(Register shift, Register dest) {
