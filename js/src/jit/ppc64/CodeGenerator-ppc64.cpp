@@ -746,6 +746,19 @@ void CodeGenerator::visitModI(LModI* ins) {
     }
   }
 
+  // Handle INT32_MIN % -1.
+  // PPC64 divw is undefined for INT32_MIN / -1 (quotient overflows), so we
+  // must return 0 explicitly.  The wasm spec also defines rem_s(MIN, -1) = 0.
+  if (!mir->isUnsigned()) {
+    Label notMinOverflow;
+    masm.branchPtr(Assembler::NotEqual, lhs, ImmWord(INT32_MIN),
+                   &notMinOverflow);
+    masm.branchPtr(Assembler::NotEqual, rhs, ImmWord(-1), &notMinOverflow);
+    masm.move32(Imm32(0), dest);
+    masm.jump(&done);
+    masm.bind(&notMinOverflow);
+  }
+
   // Synthesize: dest = lhs - (lhs/rhs)*rhs
   masm.as_divw(temp, lhs, rhs);
   masm.as_mullw(temp, temp, rhs);

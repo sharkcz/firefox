@@ -765,6 +765,17 @@ void MacroAssembler::flexibleDivMod32(Register lhs, Register rhs,
   MOZ_ASSERT(rhs != divOutput && rhs != remOutput, "rhs is preserved");
 
   // PPC64 has no modulus instruction. Compute: rem = lhs - (lhs/rhs)*rhs
+  // PPC64 divw(INT32_MIN, -1) is undefined; quotient=INT32_MIN, remainder=0.
+  Label done;
+  if (!isUnsigned) {
+    Label notMinOverflow;
+    branchPtr(Assembler::NotEqual, lhs, ImmWord(INT32_MIN), &notMinOverflow);
+    branchPtr(Assembler::NotEqual, rhs, ImmWord(-1), &notMinOverflow);
+    move32(Imm32(INT32_MIN), divOutput);
+    move32(Imm32(0), remOutput);
+    jump(&done);
+    bind(&notMinOverflow);
+  }
   if (isUnsigned) {
     as_divwu(divOutput, lhs, rhs);
   } else {
@@ -774,6 +785,7 @@ void MacroAssembler::flexibleDivMod32(Register lhs, Register rhs,
   as_mullw(remOutput, divOutput, rhs);
   as_subf(remOutput, remOutput, lhs);
   as_extsw(remOutput, remOutput);
+  bind(&done);
 }
 
 void MacroAssembler::shiftIndex32AndAdd(Register indexTemp32, int shift,
@@ -1088,6 +1100,16 @@ void MacroAssembler::flexibleRemainder32(Register lhs, Register rhs,
                                          Register dest, bool isUnsigned,
                                          const LiveRegisterSet&) {
   // rem = lhs - (lhs/rhs)*rhs
+  // PPC64 divw(INT32_MIN, -1) is undefined; result is 0.
+  Label done;
+  if (!isUnsigned) {
+    Label notMinOverflow;
+    branchPtr(Assembler::NotEqual, lhs, ImmWord(INT32_MIN), &notMinOverflow);
+    branchPtr(Assembler::NotEqual, rhs, ImmWord(-1), &notMinOverflow);
+    move32(Imm32(0), dest);
+    jump(&done);
+    bind(&notMinOverflow);
+  }
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   if (isUnsigned) {
@@ -1098,21 +1120,45 @@ void MacroAssembler::flexibleRemainder32(Register lhs, Register rhs,
   as_mullw(scratch, scratch, rhs);
   as_subf(dest, scratch, lhs);
   as_extsw(dest, dest);
+  bind(&done);
 }
 
 void MacroAssembler::flexibleQuotientPtr(Register lhs, Register rhs,
                                          Register dest, bool isUnsigned,
                                          const LiveRegisterSet&) {
+  // PPC64 divd(INT64_MIN, -1) is undefined; return INT64_MIN to match
+  // ARM64/LoongArch64 hardware sdiv behavior.
+  Label done;
+  if (!isUnsigned) {
+    Label notMinOverflow;
+    branchPtr(Assembler::NotEqual, lhs, ImmWord(INT64_MIN), &notMinOverflow);
+    branchPtr(Assembler::NotEqual, rhs, ImmWord(-1), &notMinOverflow);
+    movePtr(ImmWord(INT64_MIN), dest);
+    jump(&done);
+    bind(&notMinOverflow);
+  }
   if (isUnsigned) {
     as_divdu(dest, lhs, rhs);
   } else {
     as_divd(dest, lhs, rhs);
   }
+  bind(&done);
 }
 
 void MacroAssembler::flexibleRemainderPtr(Register lhs, Register rhs,
                                           Register dest, bool isUnsigned,
                                           const LiveRegisterSet&) {
+  // rem = lhs - (lhs/rhs)*rhs
+  // PPC64 divd(INT64_MIN, -1) is undefined; result is 0.
+  Label done;
+  if (!isUnsigned) {
+    Label notMinOverflow;
+    branchPtr(Assembler::NotEqual, lhs, ImmWord(INT64_MIN), &notMinOverflow);
+    branchPtr(Assembler::NotEqual, rhs, ImmWord(-1), &notMinOverflow);
+    movePtr(ImmWord(0), dest);
+    jump(&done);
+    bind(&notMinOverflow);
+  }
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   if (isUnsigned) {
@@ -1122,6 +1168,7 @@ void MacroAssembler::flexibleRemainderPtr(Register lhs, Register rhs,
   }
   as_mulld(scratch, scratch, rhs);
   as_subf(dest, scratch, lhs);
+  bind(&done);
 }
 
 // ===============================================================
@@ -1616,12 +1663,24 @@ void MacroAssembler::convertUInt64ToFloat32(Register64 src, FloatRegister dest,
 void MacroAssembler::flexibleQuotient32(
     Register lhs, Register rhs, Register dest, bool isUnsigned,
     const LiveRegisterSet& volatileLiveRegs) {
+  // PPC64 divw(INT32_MIN, -1) is undefined; return INT32_MIN to match
+  // ARM64/LoongArch64 hardware sdiv behavior.
+  Label done;
+  if (!isUnsigned) {
+    Label notMinOverflow;
+    branchPtr(Assembler::NotEqual, lhs, ImmWord(INT32_MIN), &notMinOverflow);
+    branchPtr(Assembler::NotEqual, rhs, ImmWord(-1), &notMinOverflow);
+    move32(Imm32(INT32_MIN), dest);
+    jump(&done);
+    bind(&notMinOverflow);
+  }
   if (isUnsigned) {
     as_divwu(dest, lhs, rhs);
   } else {
     as_divw(dest, lhs, rhs);
   }
   as_extsw(dest, dest);
+  bind(&done);
 }
 
 void MacroAssembler::oolWasmTruncateCheckF32ToI32(
