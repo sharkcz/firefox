@@ -1013,8 +1013,10 @@ void MacroAssembler::patchCall(uint32_t callerOffset, uint32_t calleeOffset) {
 void MacroAssembler::patchFarJump(CodeOffset farJump, uint32_t targetOffset) {
   Instruction* inst =
       (Instruction*)m_buffer.getInst(BufferOffset(farJump.offset()));
-  // Write placeholder; will be resolved to absolute address during link.
-  WriteLoad64Instructions(inst, ScratchRegister, LabelBase::INVALID_OFFSET);
+  // Extract the register from the existing load64 sequence so we don't
+  // change it and create a mismatch with the mtctr that follows.
+  Register reg = Register::FromCode(inst->extractRT());
+  WriteLoad64Instructions(inst, reg, LabelBase::INVALID_OFFSET);
   addLongJump(BufferOffset(farJump.offset()), BufferOffset(targetOffset));
 }
 
