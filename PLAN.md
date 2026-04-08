@@ -215,45 +215,24 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 
 **PASS ALL directories:** atomics, auto-regress, cacheir, warp, baseline, wasm, sharedbuf, profiler, inlining, generators, asm.js, arguments, closures, class, collections, environments, parser, errors, dataview, bigint, arrays, fields, for-of, arrow-functions, async, decorators, saved-stacks, self-hosting, xdr, watchtower, fuses, heap-analysis, jaeger, latin1, pic, resist-fingerprinting, self-test, v8-v5, constant-compare, coverage, truthiness, explicit-resource-management, optional-chain, strings, structured-clone, symbol, function, proxy, realms, promise, modules, Date, JSON, Set, ctypes, js_microtask, ion (all 1055), basic (1458 pass, 1 intermittent), gc (all pass at 600s except 2 OOM crashes), debug (all pass at 600s except pre-existing timeout), and all 152 top-level .js files.
 
-**Remaining real failures (~13 total, Bug 17 pool exhaustion now fixed):**
+**Remaining real failures (updated 2026-04-08, after session fixes):**
 
 | Category | Count | Tests | Notes |
 |----------|-------|-------|-------|
-| Bug 1 (wrong-this) | 2 | testTypedArrayInit.js, arraybuffer-transfer.js | Hard, deprioritized |
-| Bug 9 (heap corruption) | 1 | bug1411294.js | Intermittent, passes standalone |
+| Bug 1 (wrong-this) | ~~2~~ **0** | ~~testTypedArrayInit.js~~ | **FIXED** (`fe328a59bd2c` CallTempReg4 r5→r8) |
+| Bug 3 (atomics sub-word) | ~~1~~ **0** | ~~optimization-tests.js~~ | **FIXED** (likely by ICStubReg/CallTempReg changes) |
+| Bug 9 (heap corruption) | ~~1~~ **0** | ~~bug1411294.js~~ | **FIXED** (was secondary to Bug 1) |
 | Bug 14 (OOM crashes) | 4 | bug-1224710.js, oomInParseAsmJS.js, bug1263868.js, bug1636306.js | All pass --no-ion |
-| Bug 15 (WarpOracle) | 4 | check-access-binary-trees.js, check-string-fasta.js, check-date-format-xparb.js (x2 variants) | Pass --no-ion |
+| Bug 15 (WarpOracle) | ~~4~~ **2** | ~~check-access-binary-trees.js~~, check-string-fasta.js, ~~check-date-format-xparb.js~~ | binary-trees **FIXED** (extsw fix). fasta: intermittent, passes standalone, crashes under harness parallelism only |
 | Bug 16 (regexp stack) | 1 | over-recursion-with-leaf-nodes.js | Platform issue |
-| Bug 3 (wrong result) | 1 | address-offset-overflow.js | "got NaN, expected 22" even --no-ion |
+| Bug 3b (wrong result) | 1 | address-offset-overflow.js | "got NaN, expected 22" even --no-ion |
+| Intermittent (off-thread) | ~15 wasm + 2 jit | Various | All pass standalone; crash only under harness parallelism with off-thread Ion compilation |
 
 **Timeouts (all pass with longer timeout):** ~17 tests in gc/ (9), debug/ (6), basic/ (2) — all oomTest-heavy, pass at 600s.
 
 ---
 
 ### Known Bugs (Open)
-
-#### Bug 1: CallTempReg4 = JSReturnReg register conflict [FIXED]
-
-**Status:** FIXED (`fe328a59bd2c`). Root cause: `CallTempReg4 = r5 = JSReturnReg`.
-
-**Root cause:** `LMegamorphicLoadSlotPermissive` (Lowering.cpp:6020) uses `tempFixed(CallTempReg4)` for a saved object pointer AND `defineReturn` (JSReturnOperand = ValueOperand(r5)) for output. On PPC64, both were r5. The megamorphic cache lookup (`emitMegamorphicCacheLookup` → `emitExtractValueFromMegamorphicCacheEntry`) writes to the output register, clobbering the saved receiver. When `emitCallMegamorphicGetter` later uses the "saved" receiver as `this`, it's garbage.
-
-**Fix:** Changed `CallTempReg4` from r5 to r8. On LA64, `CallTempReg4 = t4 = r16` (volatile non-arg, different from `JSReturnReg = a2 = r6`). PPC64 lacks volatile non-arg GPRs, so all CallTempRegs are arg registers; must avoid aliasing return registers.
-
-**Tests fixed:** 13 TypedArray jstests + testTypedArrayInit.js jit-test. Some wasm tests (compare-select-i32-i64.js, conversion.js) still fail with SIGSEGV and are still CacheIR-related — likely another CallTempReg conflict.
-
-**Debug investigation path (for reference):**
-- GDB with `__builtin_trap()` + `__builtin_return_address(0)` tracing showed calls #1-118 via C++ `CallJSNative`, call #119 from JIT code
-- IONFLAGS=scripts showed the test function gets Warp-compiled (Ion)
-- Ion uses `MMegamorphicLoadSlotPermissive` for polymorphic TypedArray.length across `anyTypedArrayConstructors`
-- `emitCallMegamorphicGetter` → `IonGenericCallStub` → `generateIonGenericCallNativeFunction` — vp construction was actually correct in the trampoline, but the `obj` register passed to `emitCallMegamorphicGetter` was already clobbered
-
-**Reproducer:**
-```
-obj-sm-ppc64/dist/bin/js -f js/src/tests/shell.js -f js/src/tests/non262/shell.js \
-  -f js/src/tests/non262/TypedArray/shell.js \
-  -f js/src/tests/non262/TypedArray/constructor-iterable-packed-array.js
-```
 
 #### Bug 2: Ion bailout loop with off-thread compilation [PARTIALLY FIXED]
 
@@ -339,35 +318,17 @@ sync                        # barrier after
 - GC interference: ruled out by disabling all GC modes
 - makeOpMask(0x0024) = 0x00820000, producing bc word 0x4082FFE0 — verified correct
 
-**Theories remaining to investigate:**
-1. Something in the Ion frame/calling convention corrupts a register used in the LL/SC loop on repeated function calls
-2. The `andi.` (record form) setting CR0 before stwcx — unlikely since stwcx overwrites CR0, but possible pipeline/timing issue on POWER hardware
-3. Mask computation or big-endian byte offset (`subfic r7, r7, 24`) producing wrong offset for specific byte positions
-4. Cache/reservation granule interaction — the lwarx reservation may be lost by something outside the visible LL/SC window (e.g., a store to a nearby address in the GC unsafe region debug code)
+**Update (2026-04-08):** Passes all 3 runs after ICStubReg/ICTailCallReg and CallTempReg changes. Likely fixed by the register reassignment eliminating a clobbering issue in the Ion-compiled atomic loop.
 
-**Debug build observation:** DebugLeaveGCUnsafeRegion decrements a counter at offset 504 from the element data pointer (r3) instead of from the typed array object (r4). This writes into the SharedArrayBuffer data at byte 504 — different cache line from byte 0, but could theoretically affect the reservation if the reservation granule is very large. This is a bug in the debug GC region code but shouldn't affect release builds.
+#### Bug 9: jemalloc heap corruption (basic/bug1411294.js) [FIXED]
 
-**Key files:**
-- MacroAssembler-ppc64.cpp AtomicEffectOp sub-word path: lines ~2343-2403
-- MacroAssembler-ppc64.cpp AtomicFetchOp sub-word path: lines ~2146-2210
-- CodeGenerator-ppc64.cpp visitAtomicTypedArrayElementBinopForEffect: line ~1696
-- Test: `js/src/jit-test/tests/atomics/optimization-tests.js`
-- Custom debug test: `js/src/jit-test/tests/atomics/test_ppc64.js`
+**Status:** FIXED — was secondary to Bug 1 (CacheIR wrong-this corruption). Now passes consistently.
 
-#### Bug 9: jemalloc heap corruption (basic/bug1411294.js)
+#### Bug 15: WarpOracle resource exhaustion (check-string-fasta.js) [INTERMITTENT]
 
-**Status:** Known intermittent, likely secondary
-**Test:** `basic/bug1411294.js`
-**Symptom:** `run->mMagic == 0x384adf93` jemalloc assertion in `free()` path
-**Notes:** Passes when run standalone (5/5 times). Likely heap corruption caused by an earlier test (possibly testTypedArrayInit wrong-this bug). jemalloc magic corruption indicates a use-after-free or buffer overflow somewhere.
-
-#### Bug 15: WarpOracle resource exhaustion assertion (2 tests)
-
-**Status:** Open, low priority
-**Tests:**
-- `sunspider/check-access-binary-trees.js` — `cx_->hadResourceExhaustion()` at WarpOracle.cpp:215 (passes with --no-ion)
-- `sunspider/check-string-fasta.js` — same assertion (passes with --no-ion)
-**Notes:** Ion compilation exhausts resources during Warp oracle phase. May be related to Bug 2 (repeated bailout/recompile loop) or PPC64 code size being larger than other architectures, consuming more memory during compilation.
+**Status:** Same intermittent concurrency issue as remaining wasm failures.
+- `sunspider/check-access-binary-trees.js` — **FIXED** (by visitAddI extsw fix)
+- `sunspider/check-string-fasta.js` — passes standalone (5/5), crashes under harness parallelism (SIGSEGV). Same root cause as Bug 2 remaining failures.
 
 ### Phase 3f: WASM Bug Fixes [IN PROGRESS]
 
