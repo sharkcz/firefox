@@ -261,9 +261,11 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 - `--no-threads` fixes compare-select but conversion.js with `-P wasm_lazy_tiering` still intermittent
 
 **Critical finding: ALL remaining wasm failures are DEBUG-BUILD-ONLY.**
-- Release build (`obj-sm/dist/bin/js`): **0 wasm failures** across all tests
-- Debug build (`obj-sm-ppc64/dist/bin/js`): ~15 intermittent failures under harness parallelism
-- Crashes are triggered by debug JIT code poisoning (`JS_SWEPT_CODE_PATTERN = 0x5a`) which fills freed code with trap-like bytes. Stale references in debug builds hit poisoned code → crash. Release builds don't poison, so stale references either hit unmapped memory (clean SIGSEGV caught by signal handler) or still-valid code.
+- Release build (`obj-sm/dist/bin/js`): **0 wasm failures**, **0 bailouts** from `MBail`
+- Debug build (`obj-sm-ppc64/dist/bin/js`): ~15 intermittent failures, **10 bailouts** from `MBail`
+- The `MBail` nodes are ONLY inserted in the debug build. In release, Ion compiles without `MBail` and runs correctly. The debug build's extra assertions or instrumentation causes Ion to insert `MBail`, triggering the bailout loop that eventually crashes.
+- JIT code poisoning (`JS_SWEPT_CODE_PATTERN = 0x00`) happens in BOTH builds (not debug-only). The poisoning itself is correct. The issue is that debug builds trigger the bailout loop which doesn't occur in release.
+- ICache flush was verified correct: `FlushICache` does `dcbst+sync+icbi+isync`; `FlushExecutionContext` does `isync` (local) or `membarrier` (all threads). The `std::atomic_thread_fence(seq_cst)` in `ReprotectRegion` provides the necessary memory ordering (Bug 1529933 pattern).
 - This is a **debug-only diagnostic issue**, NOT a correctness bug in the PPC64 JIT.
 
 **Tests affected (debug only):** compare-select-i32-i64.js, conversion.js, conversions.wast.js, bug1762899.js — all pass in release build
