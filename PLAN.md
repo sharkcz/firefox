@@ -232,45 +232,21 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 
 ### Known Bugs (Open)
 
-#### Bug 1: Wrong `this` in CacheIR native getter IC stubs (CRITICAL)
+#### Bug 1: CallTempReg4 = JSReturnReg register conflict [FIXED]
 
-**Status:** Root cause IDENTIFIED via GDB — JIT code calls native getter directly with malformed vp array (callee Value never pushed). Fix pending.
+**Status:** FIXED (`fe328a59bd2c`). Root cause: `CallTempReg4 = r5 = JSReturnReg`.
 
-**Tests affected:** 13 jstests (non262/TypedArray/*) + 2 jit-tests + 15 wasm (CacheIR-induced)
+**Root cause:** `LMegamorphicLoadSlotPermissive` (Lowering.cpp:6020) uses `tempFixed(CallTempReg4)` for a saved object pointer AND `defineReturn` (JSReturnOperand = ValueOperand(r5)) for output. On PPC64, both were r5. The megamorphic cache lookup (`emitMegamorphicCacheLookup` → `emitExtractValueFromMegamorphicCacheEntry`) writes to the output register, clobbering the saved receiver. When `emitCallMegamorphicGetter` later uses the "saved" receiver as `this`, it's garbage.
 
-**Symptom:** Native getters like `TypedArray_lengthGetter` receive a `this` (vp[1]) pointing to the wrong object. `this[0]` equals the callee function pointer with 0x38-byte stride in subsequent words.
+**Fix:** Changed `CallTempReg4` from r5 to r8. On LA64, `CallTempReg4 = t4 = r16` (volatile non-arg, different from `JSReturnReg = a2 = r6`). PPC64 lacks volatile non-arg GPRs, so all CallTempRegs are arg registers; must avoid aliasing return registers.
 
-**Root cause analysis (GDB on ppc64le, 2026-04-08):**
+**Tests fixed:** 13 TypedArray jstests + testTypedArrayInit.js jit-test. Some wasm tests (compare-select-i32-i64.js, conversion.js) still fail with SIGSEGV and are still CacheIR-related — likely another CallTempReg conflict.
 
-1. **The corrupt call comes from JIT code, NOT the interpreter.** Added call counter + `__builtin_return_address(0)` tracing to `TypedArray_lengthGetter`. Calls #1-#118 all return to `CallJSNative+520` (C++ interpreter path, correct). Call #119 returns to JIT code address (corrupt).
-
-2. **It's NOT `emitCallNativeGetterResult`.** Neither `IonCacheIRCompiler::emitCallNativeGetterResult` nor `BaselineCacheIRCompiler::emitCallNativeGetterResult` is the caller. The Ion fprintf (`[IC-DEBUG]`) never fires for this test. The `[EMIT-NATIVE]` trace in `CodeGenerator::emitCallNative` fires only for `AssertEq`, not the getter.
-
-3. **The TypedArray.length access is normally inlined** by `tryAttachTypedArrayLength` (CacheIR.cpp:11699) which generates `loadArrayBufferViewLengthInt32Result` — this reads the length directly from the object without calling the C++ native at all.
-
-4. **The JIT disassembly reveals a CacheIR stub slow-path fallback** that calls the native directly when the getter guard fails. The disassembly shows:
-   ```
-   ; Fast path: check class, check getter at offset 32, if match → inline length read
-   ld r11,32(r9)          ; load getter from object's fixed slot
-   load64 r12, <expected> ; expected getter constant
-   cmpd r11,r12           ; compare
-   bne slow_path          ; if mismatch, fall through to slow path
-
-   ; Slow path (BUG): calls native directly with WRONG vp construction
-   ; Tags and pushes receiver (vp[1]) ✓
-   ; Captures SP as argVp → points to receiver, NOT to callee (vp[0])!
-   ; NEVER pushes callee Value to vp[0] ✗
-   ; Pushes argc below receiver
-   ; Calls native with vp = &receiver → vp[0]=receiver, vp[1]=stale stack data
-   ```
-
-5. **The callee Value push (`Push(ObjectValue(*target))`) is MISSING** from the emitted JIT code. Between the receiver push and the SP capture (`moveStackPtrTo(argVp)`), there are only 2 instructions (a load and the SP capture), not the expected 6 instructions (5-instruction load64 + store) for pushing the constant callee Value.
-
-**Next steps:**
-- Identify which CacheIR emit function generates this slow-path fallback code
-- The stub walks the prototype chain in a loop, checking shapes and getters at each level
-- When the getter doesn't match, it calls the native directly — this is where vp is malformed
-- The fix is to ensure the callee Value is properly pushed before capturing argVp
+**Debug investigation path (for reference):**
+- GDB with `__builtin_trap()` + `__builtin_return_address(0)` tracing showed calls #1-118 via C++ `CallJSNative`, call #119 from JIT code
+- IONFLAGS=scripts showed the test function gets Warp-compiled (Ion)
+- Ion uses `MMegamorphicLoadSlotPermissive` for polymorphic TypedArray.length across `anyTypedArrayConstructors`
+- `emitCallMegamorphicGetter` → `IonGenericCallStub` → `generateIonGenericCallNativeFunction` — vp construction was actually correct in the trampoline, but the `obj` register passed to `emitCallMegamorphicGetter` was already clobbered
 
 **Reproducer:**
 ```
@@ -410,6 +386,7 @@ Iterative bug fixing for wasm test failures on real ppc64le hardware.
 | `7925d44e373d` | convertFloat32ToDouble NaN canonicalization + missing as_extsw in 32-bit ops + wasm inlining threshold | sNaN not quieted on promote; and32/or32/xor32/wasmLoadImpl/visitAsmJSLoadHeap/mulHighUnsigned32 missing sign-extension; PPC64 needs higher inlining limit | 116→105 |
 | `11326dfe34f7` | WasmTailCallRAScratchReg = r14 | `WasmTailCallRAScratchReg` was `ABINonArgReg0` (r19), same register used by `wasmReturnCallImport`/`Indirect`/`Ref` for callee address. `CollapseWasmFrame*` overwrote it with RA. Changed to `ABINonVolatileReg` (r14). Other link-register archs use `ra`/`lr` GPR; PPC64's LR is an SPR. | 105→15 |
 | `147b074d1572` | ICStubReg r7→r26, ICTailCallReg r8→r27, remove dead ArgumentsRectifierReg | PPC64 ELFv2 has no volatile non-arg GPRs (r3-r10 are all arg regs). Using arg registers for IC regs risked clobbering by ABI calls with 5+/6+ args. Moved to callee-saved regs matching MIPS64/RISC-V strategy. No test count change but eliminates a class of potential register conflicts. | 15→15 |
+| `fe328a59bd2c` | CallTempReg4 r5→r8 (Bug 1 fix) | `CallTempReg4=r5=JSReturnReg`. `LMegamorphicLoadSlotPermissive` uses `tempFixed(CallTempReg4)` AND `defineReturn(JSReturnOperand=r5)` — same register. Megamorphic cache lookup clobbers saved receiver. | 15→? |
 | Removed WasmBuiltins linkage area adjustment | Was WRONG, caused 62 exception/exnref failures | - | - |
 | IsPlausibleStackMapKey return true | Debug-only assertion, match MIPS64/LA64 | - | - |
 | PopcntTemp → Invalid() | PPC64 has native popcntd/popcntw | - | - |
@@ -434,7 +411,8 @@ Iterative bug fixing for wasm test failures on real ppc64le hardware.
 | + i64.sub fix | ~116 | ~8 | |
 | + NaN promote + extsw + threshold | 105 | 7 | |
 | + WasmTailCallRAScratchReg fix | 15 | 12 | |
-| + ICStubReg/ICTailCallReg callee-saved | **15** | **12** | Current |
+| + ICStubReg/ICTailCallReg callee-saved | 15 | 12 | |
+| + CallTempReg4 r5→r8 (Bug 1) | **?** | **?** | Current (need full run) |
 
 #### Current Failure Breakdown (15 FAIL, 12 TIMEOUT)
 
