@@ -215,18 +215,20 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 
 **PASS ALL directories:** atomics, auto-regress, cacheir, warp, baseline, wasm, sharedbuf, profiler, inlining, generators, asm.js, arguments, closures, class, collections, environments, parser, errors, dataview, bigint, arrays, fields, for-of, arrow-functions, async, decorators, saved-stacks, self-hosting, xdr, watchtower, fuses, heap-analysis, jaeger, latin1, pic, resist-fingerprinting, self-test, v8-v5, constant-compare, coverage, truthiness, explicit-resource-management, optional-chain, strings, structured-clone, symbol, function, proxy, realms, promise, modules, Date, JSON, Set, ctypes, js_microtask, ion (all 1055), basic (1458 pass, 1 intermittent), gc (all pass at 600s except 2 OOM crashes), debug (all pass at 600s except pre-existing timeout), and all 152 top-level .js files.
 
-**Remaining real failures (updated 2026-04-08, after session fixes):**
+**Remaining real failures (updated 2026-04-09):**
 
 | Category | Count | Tests | Notes |
 |----------|-------|-------|-------|
 | Bug 1 (wrong-this) | ~~2~~ **0** | ~~testTypedArrayInit.js~~ | **FIXED** (`fe328a59bd2c` CallTempReg4 r5→r8) |
-| Bug 3 (atomics sub-word) | ~~1~~ **0** | ~~optimization-tests.js~~ | **FIXED** (likely by ICStubReg/CallTempReg changes) |
+| Bug 3 (atomics sub-word) | ~~1~~ **0** | ~~optimization-tests.js~~ | **FIXED** (ICStubReg/ICTailCallReg callee-saved register changes) |
 | Bug 9 (heap corruption) | ~~1~~ **0** | ~~bug1411294.js~~ | **FIXED** (was secondary to Bug 1) |
 | Bug 14 (OOM crashes) | 4 | bug-1224710.js, oomInParseAsmJS.js, bug1263868.js, bug1636306.js | All pass --no-ion |
 | Bug 15 (WarpOracle) | ~~4~~ **2** | ~~check-access-binary-trees.js~~, check-string-fasta.js, ~~check-date-format-xparb.js~~ | binary-trees **FIXED** (extsw fix). fasta: intermittent, passes standalone, crashes under harness parallelism only |
 | Bug 16 (regexp stack) | 1 | over-recursion-with-leaf-nodes.js | Platform issue |
 | Bug 3b (wrong result) | 1 | address-offset-overflow.js | "got NaN, expected 22" even --no-ion |
-| Intermittent (off-thread) | ~15 wasm + 2 jit | Various | All pass standalone; crash only under harness parallelism with off-thread Ion compilation |
+| Bug 2 (bailout loop) | 4 wasm | compare-select, conversion, conversions.wast, bug1762899 | Debug-only. All pass in release, standalone, or --ion-offthread-compile=off |
+| Bug 4 (pending exception) | ~60 wasm | memory_copy/fill, table_copy, passive-segs, memory-discard | Debug+opt only. Cross-platform bug, not PPC64-specific. See Bug 4 |
+| Intermittent (other) | ~2 jit | check-string-fasta.js + others | All pass standalone; crash only under harness parallelism |
 
 **Timeouts (all pass with longer timeout):** ~17 tests in gc/ (9), debug/ (6), basic/ (2) — all oomTest-heavy, pass at 600s.
 
@@ -267,13 +269,15 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 - JIT code poisoning (`JS_SWEPT_CODE_PATTERN = 0x00`) happens in BOTH builds (not debug-only). The poisoning itself is correct. The issue is that debug builds trigger the bailout loop which doesn't occur in release.
 - ICache flush was verified correct: `FlushICache` does `dcbst+sync+icbi+isync`; `FlushExecutionContext` does `isync` (local) or `membarrier` (all threads). The `std::atomic_thread_fence(seq_cst)` in `ReprotectRegion` provides the necessary memory ordering (Bug 1529933 pattern).
 - The bailout crash is a **debug-only issue** for the original 4 tests.
-- HOWEVER: debug+opt build (`--enable-debug --enable-optimize`) reveals **60 additional wasm failures** from a DIFFERENT bug: **64KB page size assertion failures** in wasm bulk memory operations (`memory_copy`, `memory_fill`, `table_copy`, `passive-segs-*`, `memory-discard`).
+- HOWEVER: debug+opt build (`--enable-debug --enable-optimize`) reveals **60 additional wasm failures** from a DIFFERENT bug: **pending exception leak in spec test harness** causing OOB writes and assertion failures in wasm bulk memory operations (`memory_copy`, `memory_fill`, `table_copy`, `passive-segs-*`, `memory-discard`). See **Bug 4** for root cause analysis.
 
 **Tests affected (debug only, bailout loop):** compare-select-i32-i64.js, conversion.js, conversions.wast.js, bug1762899.js — all pass in release build
 
-#### Bug 4: Pending exception leak in wasm spec test harness [FOUND 2026-04-09]
+#### Bug 4: Pending exception leak in wasm spec test harness [FOUND 2026-04-09] — [Bug 2030490](https://bugzilla.mozilla.org/show_bug.cgi?id=2030490)
 
-**Status:** ROOT CAUSE FOUND. ~60 test variants in debug+opt build. All pass in release AND standalone.
+**Status:** ROOT CAUSE FOUND, filed as Bug 2030490. ~60 test variants in debug+opt build. All pass in release AND standalone.
+
+**NOT PPC64-specific.** This is a cross-platform debug-build bug. The `MOZ_ASSERT(!JS_IsExceptionPending(cx_))` in `AutoUnsafeCallWithABI` fires on any architecture when a prior test case leaks a pending exception. On PPC64 it surfaced because our CI runs debug+opt builds. x86-64/ARM64 would exhibit the same failures in equivalent debug configurations.
 
 **Detailed investigation (2026-04-09):**
 
@@ -312,10 +316,10 @@ The `AutoUnsafeCallWithABI` constructor asserts `!JS_IsExceptionPending(cx_)` at
 
 **Tests:** sunspider/check-string-fasta.js (default), sunspider/check-string-fasta.js (--ion-regalloc=simple)
 
-#### Bug 3: Atomics — sub-word Ion JIT failure [PARTIALLY FIXED]
+#### Bug 3: Atomics — sub-word Ion JIT failure [FIXED]
 
-**Status:** Implementation committed (`0d6a00a5e5ba`), 27/28 tests pass, 1 remaining failure
-**Tests:** `atomics/optimization-tests.js` fails; all other atomics tests pass
+**Status:** FIXED. Implementation committed (`0d6a00a5e5ba`), all 28 tests pass after ICStubReg/ICTailCallReg callee-saved register changes (`147b074d1572`).
+**Tests:** All atomics tests pass including `atomics/optimization-tests.js`.
 
 **What was implemented:**
 - Added `ppc64` to 22+ DEFINED_ON groups in MacroAssembler.h for atomic and wasm atomic methods
