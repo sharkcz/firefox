@@ -421,82 +421,12 @@ sync                        # barrier after
 - Test: `js/src/jit-test/tests/atomics/optimization-tests.js`
 - Custom debug test: `js/src/jit-test/tests/atomics/test_ppc64.js`
 
-#### Bug 4: GC parameter mismatch (gc/gcparam.js) [FIXED]
-
-**Status:** Fixed (commit `8d6456a22de2`)
-**Test:** `gc/gcparam.js`
-**Root cause:** Test hardcoded x86 page size (4096). PPC64 uses 65536-byte pages. Fixed test to use system page size.
-
-#### Bug 5: Ion integer comparison wrong results (ion/bug736135.js, ion/bug816786.js) [FIXED]
-
-**Status:** Fixed (commit `ce09a1a065c2`)
-**Tests:**
-- `ion/bug736135.js` — `Assertion failed: got false, expected true` at line 32
-- `ion/bug816786.js` — `Assertion failed: got false, expected true` at line 32
-**Root cause:** `ma_cmp(Register lhs, Register rhs, Condition, bool)` in MacroAssembler-ppc64.h ignores the `ConditionZero` flag. When `Signed` (= `LessThan | ConditionZero`) is used as `bailoutCmp32(Signed, reg, reg, snapshot)`, it does `cmpw(reg, reg)` which always yields EQ, never LT. The bailout for negative zero from integer multiply never fires.
-**Fix:** Added early-return path in `ma_cmp(Register, Register, ...)` — when `ConditionZero` flag is set, emit `cmpwi(lhs, 0)` / `cmpdi(lhs, 0)` instead of comparing two registers. All 1055 ion/ tests pass.
-
-#### Bug 6: LIR allocation `a.isGeneralReg()` assertion (ion/dce-with-rinstructions.js) [FIXED]
-
-**Status:** Fixed (commit `46127953e3b7`)
-**Test:** `ion/dce-with-rinstructions.js`
-**Root cause:** `visitShiftI64` used wrong operand indices to access LIR operands.
-
-#### Bug 7: MIR type assertion `type() == MIRType::Int64` (auto-regress/bug1987481.js) [FIXED]
-
-**Status:** Fixed (commit `9750b6efddc0`)
-**Test:** `auto-regress/bug1987481.js`
-**Root cause:** `visitAddIntPtr`/`visitSubIntPtr`/`visitMulIntPtr` used `ToInt64` instead of `ToIntPtr`.
-
-#### Bug 8: SEGV in basic/bug1264954.js [FIXED]
-
-**Status:** Fixed (resolved by earlier commits, no dedicated fix needed)
-**Test:** `basic/bug1264954.js`
-**Symptom:** Exit code -11 (SEGV), no assertion printed
-**Notes:** Passes now after accumulated fixes. Likely fixed by Bug 6 or Bug 7 commits.
-
 #### Bug 9: jemalloc heap corruption (basic/bug1411294.js)
 
 **Status:** Known intermittent, likely secondary
 **Test:** `basic/bug1411294.js`
 **Symptom:** `run->mMagic == 0x384adf93` jemalloc assertion in `free()` path
 **Notes:** Passes when run standalone (5/5 times). Likely heap corruption caused by an earlier test (possibly testTypedArrayInit wrong-this bug). jemalloc magic corruption indicates a use-after-free or buffer overflow somewhere.
-
-#### Bug 10: Instruction patching assertion — `PPC_oris || PPC_b` (debug/bug1756592-2.js) [FIXED]
-
-**Status:** Fixed (commit `173bb5794b4d`)
-**Test:** `debug/bug1756592-2.js`
-**Root cause:** `ToggleCall()` expected `PPC_oris` or `PPC_b` at the first instruction of a `toggledCall()` stanza, but `toggledCall()` emits: 5 load64 instructions (addis+ori+rldicr+oris+ori) + mtctr/nop + bctrl/nop. The first instruction is `PPC_addis`, not `PPC_oris`. The comment described a guard-instruction design that was never implemented.
-**Fix:** Rewrote `ToggleCall()` to match the actual `toggledCall()` layout — toggles the last two instructions (mtctr/bctrl vs nop/nop) rather than the first. When enabling: extracts destination register from load64's last instruction RA field, reconstructs mtctr+bctrl. When disabling: replaces both with nop.
-
-#### Bug 11: Debug test timeouts (6 tests) [RESOLVED — NOT BUGS]
-
-**Status:** Resolved — all pass with longer timeout (600s)
-**Tests:**
-- `debug/bug-1248162.js` — passes at 600s
-- `debug/bug-1260725.js` — passes at 600s
-- `debug/bug1251919.js` — passes at 600s (~300s needed, fullcompartmentchecks)
-- `debug/bug1254578.js` — passes at 600s (~500s needed)
-- `debug/bug1254123.js` — passes at 600s
-- `debug/bug1370905.js` — passes at 600s (~300s needed)
-**Notes:** All are oomTest/debugger-related. The default jit_test.py timeout of 150s is too short for PPC64 debug builds running oomTest iterations with GC. Not real bugs, just slow on PPC64.
-
-#### Bug 12 (Historical): CacheIR.cpp:8073 `arg(0).isObject()` (regress-167658.js) [RESOLVED]
-
-**Status:** Resolved — fixed by earlier commits. cacheir/ suite passes all tests.
-
-#### Bug 13 (Historical): IonAssemblerBuffer.h:175 Assertion [RESOLVED]
-
-**Status:** Resolved — fixed by earlier commits. auto-regress/ suite passes all tests.
-
-#### Bug 14: OOM crashes under Ion compilation (4 tests) [FIXED]
-
-**Status:** Fixed — all 4 tests pass consistently (5/5 runs each). Likely fixed by earlier commits.
-**Tests:**
-- `gc/bug-1224710.js` — previously SEGV in oomTest+asm.js
-- `gc/oomInParseAsmJS.js` — previously SEGV in oomTest+asm.js
-- `basic/bug1263868.js` — previously SEGV in oomTest+entryPoints
-- `bug1636306.js` — previously intermittent (already has --no-ion directive)
 
 #### Bug 15: WarpOracle resource exhaustion assertion (2 tests)
 
@@ -505,21 +435,6 @@ sync                        # barrier after
 - `sunspider/check-access-binary-trees.js` — `cx_->hadResourceExhaustion()` at WarpOracle.cpp:215 (passes with --no-ion)
 - `sunspider/check-string-fasta.js` — same assertion (passes with --no-ion)
 **Notes:** Ion compilation exhausts resources during Warp oracle phase. May be related to Bug 2 (repeated bailout/recompile loop) or PPC64 code size being larger than other architectures, consuming more memory during compilation.
-
-#### Bug 16: RegExp stack overflow (1 test) [FIXED]
-
-**Status:** Fixed — no longer reproducible (passes 5/5 in all JIT modes). Likely fixed by earlier commits (scratch register refactoring or stack-related fixes).
-**Test:** `regexp/over-recursion-with-leaf-nodes.js` — previously `[unhandlable oom] RegExpCompiler`
-
-#### Bug 17: Register pool exhaustion [FIXED]
-
-**Status:** Fixed — scratch register pool refactoring
-**Test:** `large-arraybuffers/address-offset-overflow.js` — previously hit `!available_->empty()` at Assembler-ppc64.cpp:1860
-**Root cause:** Multiple nested MacroAssembler calls each acquired scratch registers from the pool (r11, r12), exhausting it. Three fixes applied:
-1. `ma_cmp(Register, ImmTag, Condition)` now uses `ScratchRegister` (r0) directly instead of acquiring from pool — tag values are 17-bit and always need a temp register, so every tag comparison was consuming a pool register
-2. `extractTag(BaseIndex, scratch)` conditionally acquires from pool only when `scratch == ScratchRegister` (r0) — avoids double-acquire when caller already holds a pool register
-3. Deferred scratch allocation in `AtomicExchange`/`AtomicFetchOp` — acquire second scratch after `computeEffectiveAddress()` instead of before (matches upstream Bug 2008301 fix for loong64/riscv64)
-**Notes:** The test now fails with "got NaN, expected 22" (recategorized under Bug 3, wrong result) instead of a pool exhaustion crash. `check-date-format-xparb.js` also no longer pool-exhausts (recategorized under Bug 15, WarpOracle).
 
 ### Phase 3f: WASM Bug Fixes [IN PROGRESS]
 
