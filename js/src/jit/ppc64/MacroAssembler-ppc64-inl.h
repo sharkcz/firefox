@@ -164,6 +164,7 @@ void MacroAssembler::and64(Register64 src, Register64 dest) {
 
 void MacroAssembler::and32(Register src, Register dest) {
   as_and_(dest, dest, src);
+  as_extsw(dest, dest);
 }
 
 void MacroAssembler::and32(Imm32 imm, Register dest) {
@@ -176,6 +177,7 @@ void MacroAssembler::and32(Imm32 imm, Register dest) {
     move32(imm, scratch);
     as_and_(dest, dest, scratch);
   }
+  as_extsw(dest, dest);
 }
 
 void MacroAssembler::and32(Imm32 imm, Register src, Register dest) {
@@ -198,6 +200,7 @@ void MacroAssembler::and32(const Address& src, Register dest) {
   Register scratch = temps.Acquire();
   load32(src, scratch);
   as_and_(dest, dest, scratch);
+  as_extsw(dest, dest);
 }
 
 void MacroAssembler::or64(Imm64 imm, Register64 dest) {
@@ -209,6 +212,7 @@ void MacroAssembler::or64(Imm64 imm, Register64 dest) {
 
 void MacroAssembler::or32(Register src, Register dest) {
   as_or_(dest, dest, src);
+  as_extsw(dest, dest);
 }
 
 void MacroAssembler::or32(Imm32 imm, Register dest) {
@@ -318,6 +322,7 @@ void MacroAssembler::xorPtr(Imm32 imm, Register src, Register dest) {
 
 void MacroAssembler::xor32(Register src, Register dest) {
   as_xor_(dest, dest, src);
+  as_extsw(dest, dest);
 }
 
 void MacroAssembler::xor32(Imm32 imm, Register dest) {
@@ -330,6 +335,7 @@ void MacroAssembler::xor32(Imm32 imm, Register dest) {
     move32(imm, scratch);
     as_xor_(dest, dest, scratch);
   }
+  as_extsw(dest, dest);
 }
 
 void MacroAssembler::xor32(Imm32 imm, Register src, Register dest) {
@@ -680,6 +686,7 @@ void MacroAssembler::mulHighUnsigned32(Imm32 imm, Register src, Register dest) {
   MOZ_ASSERT(src != scratch);
   move32(imm, scratch);
   as_mulhwu(dest, src, scratch);
+  as_extsw(dest, dest);
 }
 
 void MacroAssembler::mulFloat32(FloatRegister src, FloatRegister dest) {

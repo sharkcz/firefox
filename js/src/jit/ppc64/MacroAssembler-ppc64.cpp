@@ -3123,6 +3123,7 @@ void MacroAssemblerPPC64Compat::wasmLoadImpl(
     case Scalar::Int32:
     case Scalar::Uint32:
       as_lwzx(output.gpr(), memoryBase, ptr);
+      as_extsw(output.gpr(), output.gpr());
       break;
     case Scalar::Float64:
       as_lfdx(output.fpu(), memoryBase, ptr);

@@ -676,27 +676,6 @@ bool BaselineCacheIRCompiler::emitCallNativeGetterResult(
   ValueOperand receiver = allocator.useValueRegister(masm, receiverId);
   Address getterAddr(stubAddress(getterOffset));
 
-#ifdef DEBUG
-  fprintf(stderr,
-          "[BL-IC-DEBUG] emitCallNativeGetterResult: receiver=r%d, "
-          "ICStubReg=r%d, getterOffset=%u\n",
-          receiver.valueReg().code(), ICStubReg.code(), getterOffset);
-
-  // Runtime check: verify receiver has OBJECT tag (0x1FFFC in bits [63:47]).
-#  if defined(JS_CODEGEN_PPC64)
-  {
-    Label receiverOk;
-    masm.push(r11);
-    masm.movePtr(receiver.valueReg(), r11);
-    masm.rshiftPtr(Imm32(47), r11);
-    masm.branchPtr(Assembler::Equal, r11, Imm32(0x1FFFC), &receiverOk);
-    masm.breakpoint();
-    masm.bind(&receiverOk);
-    masm.pop(r11);
-  }
-#  endif
-#endif
-
   AutoScratchRegister scratch(allocator, masm);
 
   allocator.discardStack(masm);

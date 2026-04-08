@@ -1797,6 +1797,7 @@ void CodeGenerator::visitAsmJSLoadHeap(LAsmJSLoadHeap* ins) {
     case Scalar::Int32:
     case Scalar::Uint32:
       masm.as_lwzx(ToRegister(output), HeapReg, scratch);
+      masm.as_extsw(ToRegister(output), ToRegister(output));
       break;
     case Scalar::Float64:
       masm.as_lfdx(ToFloatRegister(output), HeapReg, scratch);

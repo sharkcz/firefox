@@ -125,15 +125,24 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   void convertFloat32ToInt32(FloatRegister src, Register dest, Label* fail,
                              bool negativeZeroCheck = true);
   void convertFloat32ToDouble(FloatRegister src, FloatRegister dest) {
-    // PPC single-precision ops auto-extend to double in FPR.
-    // But if src != dest we need an explicit move first, then widen.
-    // Actually PPC doesn't have fcvt_d_s — a load-as-single or frsp
-    // narrows, but widening just means "it's already double in the FPR".
-    // If the value was produced by single-precision ops, it's already
-    // representable as double. Just copy if needed.
+    // PPC FPRs always hold double-precision values internally, so a
+    // single-to-double "promotion" is normally a no-op. However,
+    // signaling NaNs (sNaN) must be quieted: the wasm spec requires
+    // f64.promote_f32 of any NaN to produce an arithmetic NaN (quiet bit
+    // set), and other architectures' fcvt instructions do this implicitly.
+    // PPC64's xscvspdpn preserves sNaN payloads, so we must canonicalize.
     if (src != dest) {
       as_fmr(dest, src);
     }
+    Label notNaN;
+    as_fcmpu(dest, dest);
+    ma_b(DoubleOrdered, &notNaN);
+    // Load canonical NaN (0x7FF8000000000000) via GPR → FPR.
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    movePtr(ImmWord(0x7FF8000000000000ULL), scratch);
+    as_mtvsrd(dest, scratch);
+    bind(&notNaN);
   }
   void convertInt32ToFloat32(Register src, FloatRegister dest) {
     UseScratchRegisterScope temps(*this);
