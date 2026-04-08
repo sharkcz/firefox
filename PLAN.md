@@ -234,89 +234,43 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 
 #### Bug 1: Wrong `this` in CacheIR native getter IC stubs (CRITICAL)
 
-**Status:** Under investigation — exhaustive static/dynamic analysis completed, root cause still unknown. Need upstream help.
-**Tests affected (44 jstests + 2 jit-tests):**
-- `jit-test/tests/basic/testTypedArrayInit.js` — SEGV
-- 44 `non262/TypedArray/` jstests — SEGV (MOZ_CRASH invalid UTF-8)
-  - constructor-iterable-packed-array.js, constructor-iterable-nonpacked-array.js
-  - filter-validation.js, from-iterable-validation.js, of-validation.js, sort_basics.js
-  - and ~38 more
+**Status:** Root cause IDENTIFIED via GDB — JIT code calls native getter directly with malformed vp array (callee Value never pushed). Fix pending.
 
-**Symptom:** Native getters like `TypedArray_lengthGetter` / `TypedArray_byteOffsetGetter` receive a `this` (vp[1]) that is a correctly-tagged OBJECT value (tag 0x1FFFC), but the **payload pointer** points to the wrong object. The corrupt object's first word (`this[0]`) equals the callee function pointer, and subsequent fields have a 0x38-byte stride, suggesting `this` is pointing at IC stub data or a prototype's slot storage rather than the actual TypedArray instance.
+**Tests affected:** 13 jstests (non262/TypedArray/*) + 2 jit-tests + 15 wasm (CacheIR-induced)
 
-**Isolation testing:**
-- `--no-ion --no-baseline` (interpreter only): PASS
-- `--no-ion` (baseline only): PASS
-- `--no-baseline` (ion only): PASS
-- Both JITs enabled (default): CRASH
-- `--cache-ir-stubs=off`: PASS
-- **Conclusion: CacheIR stubs are the problem, but only when both JITs are active**
+**Symptom:** Native getters like `TypedArray_lengthGetter` receive a `this` (vp[1]) pointing to the wrong object. `this[0]` equals the callee function pointer with 0x38-byte stride in subsequent words.
 
-**Confirmed: Baseline IC path, not Ion IC path:**
-- Compile-time fprintf in `IonCacheIRCompiler::emitCallNativeGetterResult` never fires
-- Compile-time fprintf in `BaselineCacheIRCompiler::emitCallNativeGetterResult` fires:
-  `receiver=r4, ICStubReg=r7, getterOffset=72`
+**Root cause analysis (GDB on ppc64le, 2026-04-08):**
 
-**ARM64 reference comparison:**
-- 561 calls to `TypedArray_lengthGetter`, ALL correct on ARM64
-- 372 calls on PPC64, first 371 correct, **last call has corrupt `this`**
+1. **The corrupt call comes from JIT code, NOT the interpreter.** Added call counter + `__builtin_return_address(0)` tracing to `TypedArray_lengthGetter`. Calls #1-#118 all return to `CallJSNative+520` (C++ interpreter path, correct). Call #119 returns to JIT code address (corrupt).
 
-**Investigation attempts (all inconclusive):**
+2. **It's NOT `emitCallNativeGetterResult`.** Neither `IonCacheIRCompiler::emitCallNativeGetterResult` nor `BaselineCacheIRCompiler::emitCallNativeGetterResult` is the caller. The Ion fprintf (`[IC-DEBUG]`) never fires for this test. The `[EMIT-NATIVE]` trace in `CodeGenerator::emitCallNative` fires only for `AssertEq`, not the getter.
 
-1. **Exhaustive static analysis of all code paths in IC stub for native getter:**
-   All verified correct — `unboxNonDouble`, `tagValue`, `ImmShiftedTag`, `WriteLoad64Instructions`,
-   CacheIR register allocator (`useValueRegister`, `useRegister`, `allocateRegister`),
-   `AutoSaveLiveRegisters`, `PushRegsInMask`/`PopRegsInMask`, `pushValue`, `callWithABIPre/Post`,
-   `setupUnalignedABICall`.
+3. **The TypedArray.length access is normally inlined** by `tryAttachTypedArrayLength` (CacheIR.cpp:11699) which generates `loadArrayBufferViewLengthInt32Result` — this reads the length directly from the object without calling the C++ native at all.
 
-2. **`branchTest*` audit:** All PPC64 `branchTest*` functions verified clean — none have r0 clobber issues.
+4. **The JIT disassembly reveals a CacheIR stub slow-path fallback** that calls the native directly when the getter guard fails. The disassembly shows:
+   ```
+   ; Fast path: check class, check getter at offset 32, if match → inline length read
+   ld r11,32(r9)          ; load getter from object's fixed slot
+   load64 r12, <expected> ; expected getter constant
+   cmpd r11,r12           ; compare
+   bne slow_path          ; if mismatch, fall through to slow path
 
-3. **Runtime JIT tag checks in `emitCallNativeGetterResult`:**
-   Two runtime checks added (push r11, extract tag, compare to 0x1FFFC, breakpoint if wrong, pop r11):
-   - Check #1: Right after `useValueRegister` returns receiver in r4 — **PASSED** (tag correct)
-   - Check #2: After `stubFrame.enter` and `loadPtr(getterAddr, scratch)` — **PASSED** (tag still correct)
-   - **Conclusion: The receiver value is correct when the JIT code pushes it onto the stack.**
+   ; Slow path (BUG): calls native directly with WRONG vp construction
+   ; Tags and pushes receiver (vp[1]) ✓
+   ; Captures SP as argVp → points to receiver, NOT to callee (vp[0])!
+   ; NEVER pushes callee Value to vp[0] ✗
+   ; Pushes argc below receiver
+   ; Calls native with vp = &receiver → vp[0]=receiver, vp[1]=stale stack data
+   ```
 
-4. **VM wrapper (`generateVMWrapper` in Trampoline-ppc64.cpp) analysis:**
-   Traced full stack layout: `argDisp = ExitFrameLayout::Size() = 24`. arg0 (callee) at [FP+24],
-   arg1 (receiver) at [FP+32], both passed as `WordByRef` (Handle). Verified correct.
+5. **The callee Value push (`Push(ObjectValue(*target))`) is MISSING** from the emitted JIT code. Between the receiver push and the SP capture (`moveStackPtrTo(argVp)`), there are only 2 instructions (a load and the SP capture), not the expected 6 instructions (5-instruction load64 + store) for pushing the constant callee Value.
 
-5. **`CallNativeGetter` (VMFunctions.cpp:1628-1645):** Creates local `vp[2]`, copies callee and
-   receiver from Handles, calls `natfun(cx, 0, vp.begin())`. The corruption is in `vp[1]`.
-
-6. **CacheIR operand flow analysis:** Traced how operand 0 transitions from ValueReg(r5) through
-   `guardToObject` → `guardShape` (unbox to PayloadReg) → `useValueRegister` (re-box via
-   `tagValue` into r4). The `receiverId` and `objId` share the same operand `.id()`.
-
-7. **ICStubReg (r7) conflict check:** r7 is NOT in `NonAllocatableMask` (normal — same on ARM64,
-   LoongArch64, RISC-V64). Explicitly excluded by `BaselineICAvailableGeneralRegs` at BaselineIC.cpp:127.
-
-8. **`EmitBaselineEnterStubFrame` check:** Verified it does NOT touch r4 (the receiver register).
-
-**Key contradictions:**
-- The receiver value is correct in the JIT-emitted code at Push time (runtime checks pass)
-- But `CallNativeGetter` receives a corrupt receiver via Handle
-- The Handle should point to the stack slot where we pushed the correct value
-- **Something between the Push and the actual native getter call corrupts the stack-stored value, OR the Handle itself points to the wrong stack location**
-
-**Theories remaining:**
-1. **Stack misalignment/corruption in the VM call trampoline** — the Handle address calculation
-   could be off by a stack slot, pointing to IC stub data instead of the pushed receiver
-2. **`callVM`/`EmitBaselineCallVM` interaction with stub frame** — the stub frame might push
-   extra data that shifts the expected stack offsets
-3. **Re-entrant IC attachment** — the IC stub is being re-compiled/moved while executing,
-   and a stale ICStubReg pointer causes subsequent stub calls to load wrong data
-4. **JIT → Baseline transition issue** — when Ion bails out to Baseline, the Baseline frame
-   might have incorrect IC state
-
-**What has NOT been investigated:**
-- Disassembly of the actual generated IC stub code (JIT-emitted machine code)
-- GDB session stepping through the IC stub execution at the instruction level
-- Whether the Baseline frame setup correctly positions R0 for the IC stub entry
-- Whether `discardStack(masm)` (which adjusts for CacheIR stack tracking) emits correct
-  stack adjustments
-- Whether the `AutoStubFrame::enter` stack setup is correct for PPC64 (shadow stack space,
-  alignment requirements)
+**Next steps:**
+- Identify which CacheIR emit function generates this slow-path fallback code
+- The stub walks the prototype chain in a loop, checking shapes and getters at each level
+- When the getter doesn't match, it calls the native directly — this is where vp is malformed
+- The fix is to ensure the callee Value is properly pushed before capturing argVp
 
 **Reproducer:**
 ```
