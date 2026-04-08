@@ -454,7 +454,8 @@ Iterative bug fixing for wasm test failures on real ppc64le hardware.
 | `1a74400f5295` | i64 shift masking, float NaN comparison, truncation overflow, f32 push/pop format | Multiple: 7-bit shift field, SO bit in CR, FPSCR VXCVI, stfs/lfs for Single format | 204→119 |
 | `61704233d777` | visitSubI64 Imm32 truncation | `Imm32(ToInt64(rhs))` truncated 64-bit constants to 32 bits | 119→116 |
 | `7925d44e373d` | convertFloat32ToDouble NaN canonicalization + missing as_extsw in 32-bit ops + wasm inlining threshold | sNaN not quieted on promote; and32/or32/xor32/wasmLoadImpl/visitAsmJSLoadHeap/mulHighUnsigned32 missing sign-extension; PPC64 needs higher inlining limit | 116→105 |
-| WasmTailCallRAScratchReg = r14 | Fix all 88 wasm tail-call failures | `WasmTailCallRAScratchReg` was `ABINonArgReg0` (r19), same register used by `wasmReturnCallImport`/`Indirect`/`Ref` for callee address. `CollapseWasmFrame*` overwrote it with RA. Changed to `ABINonVolatileReg` (r14). Other link-register archs use `ra`/`lr` GPR; PPC64's LR is an SPR. | 105→15 |
+| `11326dfe34f7` | WasmTailCallRAScratchReg = r14 | `WasmTailCallRAScratchReg` was `ABINonArgReg0` (r19), same register used by `wasmReturnCallImport`/`Indirect`/`Ref` for callee address. `CollapseWasmFrame*` overwrote it with RA. Changed to `ABINonVolatileReg` (r14). Other link-register archs use `ra`/`lr` GPR; PPC64's LR is an SPR. | 105→15 |
+| `147b074d1572` | ICStubReg r7→r26, ICTailCallReg r8→r27, remove dead ArgumentsRectifierReg | PPC64 ELFv2 has no volatile non-arg GPRs (r3-r10 are all arg regs). Using arg registers for IC regs risked clobbering by ABI calls with 5+/6+ args. Moved to callee-saved regs matching MIPS64/RISC-V strategy. No test count change but eliminates a class of potential register conflicts. | 15→15 |
 | Removed WasmBuiltins linkage area adjustment | Was WRONG, caused 62 exception/exnref failures | - | - |
 | IsPlausibleStackMapKey return true | Debug-only assertion, match MIPS64/LA64 | - | - |
 | PopcntTemp → Invalid() | PPC64 has native popcntd/popcntw | - | - |
@@ -478,7 +479,8 @@ Iterative bug fixing for wasm test failures on real ppc64le hardware.
 | + shift/trunc/NaN fixes | 119 | 8 | |
 | + i64.sub fix | ~116 | ~8 | |
 | + NaN promote + extsw + threshold | 105 | 7 | |
-| + WasmTailCallRAScratchReg fix | **15** | **12** | Current |
+| + WasmTailCallRAScratchReg fix | 15 | 12 | |
+| + ICStubReg/ICTailCallReg callee-saved | **15** | **12** | Current |
 
 #### Current Failure Breakdown (15 FAIL, 12 TIMEOUT)
 
