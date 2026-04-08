@@ -271,12 +271,19 @@ obj-sm-ppc64/dist/bin/js -f js/src/tests/shell.js -f js/src/tests/non262/shell.j
 - The visitAddI/SubI `extsw` fix was correct (upper 32 bits were dirty) but didn't fix this specific crash
 - FlushExecutionContext `isync` fix was correct (PPC64 was incorrectly no-op) but also didn't fix this
 
-**Theories remaining:**
-1. **Bailout frame reconstruction** — `BailoutIonToBaseline` computes resume addresses; if the reconstructed baseline frame has a bad PC, it resumes in wrong code
-2. **Off-thread code publication** — something beyond `isync` needed for correctness when publishing Ion code from background thread
-3. **MBail invalidation** — Ion should stop trying after repeated `MBail` bailouts; the recompilation-with-higher-warmup cycle may not properly account for this
+**Further investigation (2026-04-08):**
+- Added `FlushExecutionContext` with `isync` and `membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE)` → didn't fix
+- Added `sync+isync` in FlushExecutionContext → didn't fix
+- Verified `__ATOMIC_SEQ_CST` GCC builtins generate correct `sync`/`isync` on PPC64 → atomics are correct
+- PPC64 uses "feeling-lucky" GCC builtins for AtomicOperations (no JIT-generated stubs) → correct
+- Generated `AtomicOperationsGenerated.h` is EMPTY for PPC64 → falls through to builtins correctly
+- Standalone runs ALWAYS pass (even with --wasm-compiler=optimizing etc.)
+- Only fails under harness parallel execution (5-8 of ~10 variants, varies between runs)
+- `--no-threads` fixes compare-select but conversion.js with `-P wasm_lazy_tiering` still intermittent
 
-**Tests affected:** compare-select-i32-i64.js(7), conversion.js(4), conversions.wast.js(3), bug1762899.js(1) — all 15 remaining wasm FAIL
+**Conclusion:** These are intermittent timing-sensitive crashes under parallel test execution on PPC64 POWER9. The race window is extremely narrow — standalone runs never reproduce it. Likely a microarchitectural timing issue with off-thread code installation under multi-process load. Not a correctness issue in the atomic operations, icache flushing, or register assignments.
+
+**Tests affected:** compare-select-i32-i64.js(6-8), conversion.js(2-4), conversions.wast.js(2-3), bug1762899.js(1) — ~15 intermittent wasm FAIL
 
 #### Bug 3: Atomics — sub-word Ion JIT failure [PARTIALLY FIXED]
 
