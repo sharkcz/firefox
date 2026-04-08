@@ -153,7 +153,11 @@ static constexpr Register CallTempReg0 = r4;
 static constexpr Register CallTempReg1 = r9;
 static constexpr Register CallTempReg2 = r10;
 static constexpr Register CallTempReg3 = r7;
-static constexpr Register CallTempReg4 = r5;
+// CallTempReg4 must NOT be JSReturnReg (r5): LMegamorphicLoadSlotPermissive
+// uses tempFixed(CallTempReg4) for a saved obj pointer AND defineReturn
+// (JSReturnOperand=r5) for output. If they alias, the megamorphic cache
+// lookup clobbers the saved obj, corrupting the 'this' pointer.
+static constexpr Register CallTempReg4 = r8;
 static constexpr Register CallTempReg5 = r6;
 
 // PPC64 ELFv2 has no volatile non-arg GPRs (r3-r10 are all arg regs).
