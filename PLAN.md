@@ -454,12 +454,13 @@ Iterative bug fixing for wasm test failures on real ppc64le hardware.
 | `1a74400f5295` | i64 shift masking, float NaN comparison, truncation overflow, f32 push/pop format | Multiple: 7-bit shift field, SO bit in CR, FPSCR VXCVI, stfs/lfs for Single format | 204→119 |
 | `61704233d777` | visitSubI64 Imm32 truncation | `Imm32(ToInt64(rhs))` truncated 64-bit constants to 32 bits | 119→116 |
 | `7925d44e373d` | convertFloat32ToDouble NaN canonicalization + missing as_extsw in 32-bit ops + wasm inlining threshold | sNaN not quieted on promote; and32/or32/xor32/wasmLoadImpl/visitAsmJSLoadHeap/mulHighUnsigned32 missing sign-extension; PPC64 needs higher inlining limit | 116→105 |
+| WasmTailCallRAScratchReg = r14 | Fix all 88 wasm tail-call failures | `WasmTailCallRAScratchReg` was `ABINonArgReg0` (r19), same register used by `wasmReturnCallImport`/`Indirect`/`Ref` for callee address. `CollapseWasmFrame*` overwrote it with RA. Changed to `ABINonVolatileReg` (r14). Other link-register archs use `ra`/`lr` GPR; PPC64's LR is an SPR. | 105→15 |
 | Removed WasmBuiltins linkage area adjustment | Was WRONG, caused 62 exception/exnref failures | - | - |
 | IsPlausibleStackMapKey return true | Debug-only assertion, match MIPS64/LA64 | - | - |
 | PopcntTemp → Invalid() | PPC64 has native popcntd/popcntw | - | - |
 | RabaldrScratchI32 = r25 | r10 conflicted with IntArgReg7 | - | - |
 
-**Current test status: 105 FAIL, 7 TIMEOUT** (wasm jit-tests, down from 1236 initial)
+**Current test status: 15 FAIL, 12 TIMEOUT** (wasm jit-tests, down from 1236 initial)
 
 #### Test Results Progression
 
@@ -476,25 +477,20 @@ Iterative bug fixing for wasm test failures on real ppc64le hardware.
 | + f32 push/pop fix | 145 | 7 | |
 | + shift/trunc/NaN fixes | 119 | 8 | |
 | + i64.sub fix | ~116 | ~8 | |
-| + NaN promote + extsw + threshold | **105** | **7** | Current |
+| + NaN promote + extsw + threshold | 105 | 7 | |
+| + WasmTailCallRAScratchReg fix | **15** | **12** | Current |
 
-#### Current Failure Breakdown (105 FAIL, 7 TIMEOUT)
+#### Current Failure Breakdown (15 FAIL, 12 TIMEOUT)
 
 | Category | Count | Notes |
 |----------|-------|-------|
-| tail-calls/* | 73 | Dominant — litmus, return_call, exceptions, gc, bugs |
-| spec/return_call_*.wast.js | 10 | Tail calls (spec) |
-| spec/try_table.wast.js | 5 | Tail-call related (return_call_in_try_catch) |
-| compare-select-i32-i64.js | 6 | Bug 1 (JS Ion JIT CacheIR corruption, NOT wasm) |
-| conversion.js | 4 | SIGTRAP (Bug 1) |
-| spec/conversions.wast.js | 3 | SIGTRAP/SIGABRT (Bug 1) |
-| debug/wasm-15.js | 1 | Tail-call + debugger |
-| regress/bug1762899.js | 1 | Bug 1 |
-| excessive-inlining.js | 0 | FIXED |
-| integer.js | 0 | FIXED |
-| TIMEOUTS | 7 | bigint/stubs(4), gc/arrays(1), gc/cast-abstract(1), gc/limits/struct-fields(1) |
+| compare-select-i32-i64.js | 7 | Bug 1 (JS Ion JIT CacheIR corruption, NOT wasm) |
+| conversion.js | 4 | Bug 1 (CacheIR) |
+| spec/conversions.wast.js | 3 | Bug 1 (CacheIR) |
+| regress/bug1762899.js | 1 | Bug 1 (CacheIR) |
+| TIMEOUTS | 12 | bigint/stubs(4), gc/arrays(2), gc/cast-abstract(4), gc/ref-struct(1), gc/limits/struct-fields(1) |
 
-**Summary:** ~88 tail-call related (needs tail-call implementation work), ~14 Bug 1 (JS Ion JIT CacheIR corruption, deprioritized), 7 GC stress timeouts (debug build perf).
+**Summary:** All 15 remaining failures are Bug 1 (JS Ion JIT CacheIR corruption, not wasm-specific). All wasm-specific bugs are fixed. 12 timeouts are GC stress tests in debug build.
 
 ## Phase 4: WASM Integration
 

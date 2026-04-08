@@ -220,8 +220,14 @@ static constexpr Register WasmCallRefCallScratchReg2 = ABINonArgReg2;
 static constexpr Register WasmCallRefReg = ABINonArgReg3;
 
 // Wasm tail call scratch registers.
+// WasmTailCallRAScratchReg must NOT be ABINonArgReg0: the shared tail-call
+// code (wasmReturnCallImport, wasmReturnCallIndirect, wasmReturnCallRef)
+// stores the callee address in ABINonArgReg0, and CollapseWasmFrame*
+// overwrites tempForRA. On architectures with a GPR link register (ARM,
+// MIPS, LA64, RISC-V) this is ra/lr. PPC64's LR is an SPR, so we use r14
+// (ABINonVolatileReg) which is callee-saved and not used in call setup.
 static constexpr Register WasmTailCallInstanceScratchReg = ABINonArgReg1;
-static constexpr Register WasmTailCallRAScratchReg = ABINonArgReg0;
+static constexpr Register WasmTailCallRAScratchReg = ABINonVolatileReg;
 static constexpr Register WasmTailCallFPScratchReg = ABINonArgReg3;
 
 // Register used as a scratch along the return path in the fast js -> wasm stub
