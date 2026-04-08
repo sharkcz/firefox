@@ -463,7 +463,7 @@ void CodeGenerator::visitSubI64(LSubI64* lir) {
     if (lhs != dest) {
       masm.movePtr(lhs, dest);
     }
-    masm.subPtr(Imm32(ToInt64(rhs)), dest);
+    masm.sub64(Imm64(ToInt64(rhs)), Register64(dest));
   } else {
     // as_subf(d, a, b) = b - a
     masm.as_subf(dest, ToRegister(rhs), lhs);
