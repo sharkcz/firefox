@@ -266,9 +266,33 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 - The `MBail` nodes are ONLY inserted in the debug build. In release, Ion compiles without `MBail` and runs correctly. The debug build's extra assertions or instrumentation causes Ion to insert `MBail`, triggering the bailout loop that eventually crashes.
 - JIT code poisoning (`JS_SWEPT_CODE_PATTERN = 0x00`) happens in BOTH builds (not debug-only). The poisoning itself is correct. The issue is that debug builds trigger the bailout loop which doesn't occur in release.
 - ICache flush was verified correct: `FlushICache` does `dcbst+sync+icbi+isync`; `FlushExecutionContext` does `isync` (local) or `membarrier` (all threads). The `std::atomic_thread_fence(seq_cst)` in `ReprotectRegion` provides the necessary memory ordering (Bug 1529933 pattern).
-- This is a **debug-only diagnostic issue**, NOT a correctness bug in the PPC64 JIT.
+- The bailout crash is a **debug-only issue** for the original 4 tests.
+- HOWEVER: debug+opt build (`--enable-debug --enable-optimize`) reveals **60 additional wasm failures** from a DIFFERENT bug: **64KB page size assertion failures** in wasm bulk memory operations (`memory_copy`, `memory_fill`, `table_copy`, `passive-segs-*`, `memory-discard`).
 
-**Tests affected (debug only):** compare-select-i32-i64.js, conversion.js, conversions.wast.js, bug1762899.js — all pass in release build
+**Tests affected (debug only, bailout loop):** compare-select-i32-i64.js, conversion.js, conversions.wast.js, bug1762899.js — all pass in release build
+
+#### Bug 4: 64KB page size assertion in wasm bulk memory [NEW, FOUND 2026-04-09]
+
+**Status:** Open, affects ~40 test variants in debug+opt build. All pass in release.
+
+**Root cause:** PPC64 Linux uses 65536-byte (64KB) OS pages. The assertion `committedSize % gc::SystemPageSize() == 0` at `ArrayBufferObject.cpp:1697` fails because wasm memory committed sizes aren't aligned to 64KB. All other platforms use 4KB pages where the alignment is trivially satisfied.
+
+**Failing test categories:**
+- `spec/memory_copy.wast.js`, `spec/memory_copy64.wast.js` (12 variants)
+- `spec/memory_fill.wast.js` (5 variants)
+- `spec/table_copy.wast.js`, `spec/table_copy64.wast.js` (10 variants)
+- `passive-segs-boundary.js`, `passive-segs-nonboundary.js`, `passive-segs-partial-mem.js` (16 variants)
+- `memory-control/memory-discard.js` (4 variants)
+
+**Fix approach:** Need to ensure wasm memory committed sizes are rounded up to `gc::SystemPageSize()` on platforms with large pages. This affects `WasmArrayRawBuffer` allocation and growth in `ArrayBufferObject.cpp` and `WasmMemory.cpp`.
+
+#### Bug 5: --ion-regalloc=simple crash (check-string-fasta.js)
+
+**Status:** Open, 2 test variants. Only with `--ion-regalloc=simple` (non-default test mode).
+
+**Root cause:** The simple register allocator makes different register assignments that expose a codegen bug. The crash is in `AssertValidValue` (debug check) called from Ion-compiled code with a corrupt value. Default backtracking allocator works fine.
+
+**Tests:** sunspider/check-string-fasta.js (default), sunspider/check-string-fasta.js (--ion-regalloc=simple)
 
 #### Bug 3: Atomics — sub-word Ion JIT failure [PARTIALLY FIXED]
 
