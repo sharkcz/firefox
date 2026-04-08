@@ -366,6 +366,7 @@ void CodeGenerator::visitAddI(LAddI* ins) {
       Label overflow;
       masm.as_cmpd(dest, SecondScratchReg);
       masm.ma_b(Assembler::NotEqual, &overflow);
+      masm.as_extsw(dest, dest);
       bailoutFrom(&overflow, ins->snapshot());
     } else {
       masm.as_add(dest, ToRegister(lhs), rhsReg);
@@ -430,6 +431,7 @@ void CodeGenerator::visitSubI(LSubI* ins) {
       Label overflow;
       masm.as_cmpd(dest, SecondScratchReg);
       masm.ma_b(Assembler::NotEqual, &overflow);
+      masm.as_extsw(dest, dest);
       bailoutFrom(&overflow, ins->snapshot());
     } else {
       masm.as_subf(dest, rhsReg, ToRegister(lhs));
