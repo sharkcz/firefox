@@ -271,9 +271,9 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 
 **Tests affected (debug only, bailout loop):** compare-select-i32-i64.js, conversion.js, conversions.wast.js, bug1762899.js — all pass in release build
 
-#### Bug 4: 64KB page size assertion in wasm bulk memory [NEW, FOUND 2026-04-09]
+#### Bug 4: Pending exception leak in wasm spec test harness [FOUND 2026-04-09]
 
-**Status:** Open, affects ~40 test variants in debug+opt build. All pass in release.
+**Status:** ROOT CAUSE FOUND. ~60 test variants in debug+opt build. All pass in release AND standalone.
 
 **Detailed investigation (2026-04-09):**
 
@@ -287,9 +287,15 @@ The assertion `committedSize % gc::SystemPageSize()` fires on CLEANUP (WasmArray
 
 4. **On cleanup, Release() reads the poisoned header** → assertion failure.
 
-**Key finding:** The trap propagation from the builtin thunk return to the wasm trap handler is broken in debug+opt builds. The C++ function `MemoryFill` returns -1, the builtin thunk preserves r3=-1, and `wasmTrapOnFailedInstanceCall` should check `branchTest32(NotSigned, r3, r3, &noTrap)`. But the trap never fires. This needs further investigation into the thunk return path and the trap check codegen.
+**ROOT CAUSE FOUND (GDB trace 2026-04-09):**
 
-**Note:** Standalone wasm test (direct `memory.fill` call) traps CORRECTLY. The issue is specific to how the spec test harness invokes the wasm module, possibly affecting register state or compilation mode.
+The `AutoUnsafeCallWithABI` constructor asserts `!JS_IsExceptionPending(cx_)` at `JSContext.cpp:1668`. A PRIOR test case in the spec test file leaves a pending exception on the JSContext. When the next test calls `memory.fill` OOB, the `ReportTrapError` can't report the new trap because the assertion fires first. This prevents r3 from being set to -1; instead the assertion failure path sets r3=0 (success), so the wasm code thinks the fill succeeded.
+
+**In release builds:** `MOZ_ASSERT` is a no-op, so the pending exception is overwritten and the trap proceeds normally → test passes.
+
+**Standalone test:** Traps correctly because there's no prior test case to leave a pending exception.
+
+**Fix approach:** The spec test harness (`harness.js`) needs to clear pending exceptions between test cases. Alternatively, `AutoUnsafeCallWithABI` could be made more tolerant of pre-existing exceptions for wasm builtins that already handle errors via return codes.
 
 **Failing test categories:**
 - `spec/memory_copy.wast.js`, `spec/memory_copy64.wast.js` (12 variants)
