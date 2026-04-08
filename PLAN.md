@@ -255,32 +255,28 @@ obj-sm-ppc64/dist/bin/js -f js/src/tests/shell.js -f js/src/tests/non262/shell.j
   -f js/src/tests/non262/TypedArray/constructor-iterable-packed-array.js
 ```
 
-#### Bug 2: WarpOracle IC hash bailout loop (toSpliced-dense.js)
+#### Bug 2: Ion bailout loop with off-thread compilation [PARTIALLY FIXED]
 
-**Status:** Under investigation, Ion-only
-**Test:** `test262/staging/sm/Array/toSpliced-dense.js`
+**Status:** visitAddI/SubI `extsw` fix applied (`4f34e6f4f78a`), FlushExecutionContext `isync` fix applied (`bcc1afea5889`). Fixes sunspider/check-access-binary-trees.js. Remaining failures in wasm tests (compare-select-i32-i64.js, conversion.js, conversions.wast.js, bug1762899.js) are all the same bailout loop pattern.
 
-**Symptom:** Assertion failure `cx_->hadResourceExhaustion()` at WarpOracle.cpp:215. Ion recompiles the global script with the same IC hash, indicating a bailout loop — the JIT keeps bailing out and recompiling without IC stubs changing.
+**Symptom:** Ion compiles with `MBail` nodes (empty IC data from fallback stubs with entered-count=0), bails out ~10 times, recompiles with higher warmup, eventually crashes at a garbage PC (jump to corrupted function pointer via `mtctr r12; bctrl`).
 
-**Bailout spew (IONFLAGS=bailouts):**
-- `MIR: Bail` (unconditional bailout, 2 nodes [867] and [871])
-- `MIR: GuardElementsArePacked` (2 nodes [941] and [1046])
-- `MIR: GuardShape` (2 nodes [890] and [896])
-- `MIR: Add [893], LIR: addi [1158]` — integer add overflow, 10+ repeated bailouts
+**Key findings:**
+- All pass with `--ion-offthread-compile=off` (on-thread compilation works)
+- All pass with `--no-ion`, `--ion-eager`, `--baseline-eager`
+- Only crashes with default warmup + off-thread compilation
+- IONFLAGS=bailouts shows: `MIR: Bail [23], LIR: bail [17]` at `JumpTarget` bytecode, 10× repeated
+- IONFLAGS=scripts shows: script recompiled 3× with increasing warmup (2062→3350→5177)
+- Crash is SIGSEGV at garbage PC after the 10th bailout, during re-execution of baseline code
+- The visitAddI/SubI `extsw` fix was correct (upper 32 bits were dirty) but didn't fix this specific crash
+- FlushExecutionContext `isync` fix was correct (PPC64 was incorrectly no-op) but also didn't fix this
 
-**Analysis:**
-- Confirmed Ion-only: `--no-ion --baseline-eager` passes
-- The Bail and GuardElementsArePacked bailouts are likely legitimate (polymorphic arrays with holes)
-- The repeated `Add` bailouts suggest spurious overflow detection
-- Compared `visitAddI` with all other backends: PPC64's register+register overflow-checking path (CodeGenerator-ppc64.cpp:333-341) does `as_add` + `extsw(scratch)` + `cmpd` + branch, but is MISSING `extsw(dest, dest)` after the check (unlike the non-overflow path at line 343-344 and unlike `branchAdd32` which does normalize)
-- All other backends (MIPS64, LoongArch64, RISC-V64) use a separate helper (`ma_add32TestOverflow`) that computes both 64-bit add and 32-bit add to separate registers, then compares
-- `visitSubI` has the same missing `extsw` pattern (line 400-405 vs 407-408)
-- Still under investigation whether the missing `extsw` is the root cause or if the issue is elsewhere
+**Theories remaining:**
+1. **Bailout frame reconstruction** — `BailoutIonToBaseline` computes resume addresses; if the reconstructed baseline frame has a bad PC, it resumes in wrong code
+2. **Off-thread code publication** — something beyond `isync` needed for correctness when publishing Ion code from background thread
+3. **MBail invalidation** — Ion should stop trying after repeated `MBail` bailouts; the recompilation-with-higher-warmup cycle may not properly account for this
 
-**Reproducer:**
-```
-obj-sm-ppc64/dist/bin/js --baseline-eager -f js/src/tests/shell.js -f js/src/tests/test262/shell.js -f js/src/tests/test262/staging/shell.js -f js/src/tests/test262/staging/sm/shell.js -f js/src/tests/test262/staging/sm/Array/shell.js -f js/src/tests/test262/staging/sm/Array/toSpliced-dense.js
-```
+**Tests affected:** compare-select-i32-i64.js(7), conversion.js(4), conversions.wast.js(3), bug1762899.js(1) — all 15 remaining wasm FAIL
 
 #### Bug 3: Atomics — sub-word Ion JIT failure [PARTIALLY FIXED]
 
@@ -386,13 +382,15 @@ Iterative bug fixing for wasm test failures on real ppc64le hardware.
 | `7925d44e373d` | convertFloat32ToDouble NaN canonicalization + missing as_extsw in 32-bit ops + wasm inlining threshold | sNaN not quieted on promote; and32/or32/xor32/wasmLoadImpl/visitAsmJSLoadHeap/mulHighUnsigned32 missing sign-extension; PPC64 needs higher inlining limit | 116→105 |
 | `11326dfe34f7` | WasmTailCallRAScratchReg = r14 | `WasmTailCallRAScratchReg` was `ABINonArgReg0` (r19), same register used by `wasmReturnCallImport`/`Indirect`/`Ref` for callee address. `CollapseWasmFrame*` overwrote it with RA. Changed to `ABINonVolatileReg` (r14). Other link-register archs use `ra`/`lr` GPR; PPC64's LR is an SPR. | 105→15 |
 | `147b074d1572` | ICStubReg r7→r26, ICTailCallReg r8→r27, remove dead ArgumentsRectifierReg | PPC64 ELFv2 has no volatile non-arg GPRs (r3-r10 are all arg regs). Using arg registers for IC regs risked clobbering by ABI calls with 5+/6+ args. Moved to callee-saved regs matching MIPS64/RISC-V strategy. No test count change but eliminates a class of potential register conflicts. | 15→15 |
-| `fe328a59bd2c` | CallTempReg4 r5→r8 (Bug 1 fix) | `CallTempReg4=r5=JSReturnReg`. `LMegamorphicLoadSlotPermissive` uses `tempFixed(CallTempReg4)` AND `defineReturn(JSReturnOperand=r5)` — same register. Megamorphic cache lookup clobbers saved receiver. | 15→? |
+| `fe328a59bd2c` | CallTempReg4 r5→r8 (Bug 1 fix) | `CallTempReg4=r5=JSReturnReg`. `LMegamorphicLoadSlotPermissive` uses `tempFixed(CallTempReg4)` AND `defineReturn(JSReturnOperand=r5)` — same register. Megamorphic cache lookup clobbers saved receiver. | 15→15 |
+| `4f34e6f4f78a` | visitAddI/SubI missing extsw | Overflow-checking path did as_add/as_subf + extsw(scratch) + cmpd + branch but did NOT sign-extend dest after check passed. Left garbage in upper 32 bits. | 15→15 |
+| `bcc1afea5889` | FlushExecutionContext isync | PPC64 was no-op for FlushExecutionContext. After off-thread Ion compilation, main thread needs isync to discard stale prefetched instructions. icbi is broadcast (coherent) but isync is core-local. | 15→15 |
 | Removed WasmBuiltins linkage area adjustment | Was WRONG, caused 62 exception/exnref failures | - | - |
 | IsPlausibleStackMapKey return true | Debug-only assertion, match MIPS64/LA64 | - | - |
 | PopcntTemp → Invalid() | PPC64 has native popcntd/popcntw | - | - |
 | RabaldrScratchI32 = r25 | r10 conflicted with IntArgReg7 | - | - |
 
-**Current test status: 15 FAIL, 12 TIMEOUT** (wasm jit-tests, down from 1236 initial)
+**Current test status: 15 FAIL, 12 TIMEOUT** (wasm jit-tests, down from 1236 initial; 105 before this session)
 
 #### Test Results Progression
 
@@ -412,19 +410,21 @@ Iterative bug fixing for wasm test failures on real ppc64le hardware.
 | + NaN promote + extsw + threshold | 105 | 7 | |
 | + WasmTailCallRAScratchReg fix | 15 | 12 | |
 | + ICStubReg/ICTailCallReg callee-saved | 15 | 12 | |
-| + CallTempReg4 r5→r8 (Bug 1) | **?** | **?** | Current (need full run) |
+| + CallTempReg4 r5→r8 (Bug 1) | 15 | 12 | |
+| + visitAddI/SubI extsw (Bug 2) | 15 | 12 | |
+| + FlushExecutionContext isync | **15** | **12** | Current |
 
 #### Current Failure Breakdown (15 FAIL, 12 TIMEOUT)
 
 | Category | Count | Notes |
 |----------|-------|-------|
-| compare-select-i32-i64.js | 7 | Bug 1 (JS Ion JIT CacheIR corruption, NOT wasm) |
-| conversion.js | 4 | Bug 1 (CacheIR) |
-| spec/conversions.wast.js | 3 | Bug 1 (CacheIR) |
-| regress/bug1762899.js | 1 | Bug 1 (CacheIR) |
+| compare-select-i32-i64.js | 7 | Ion bailout loop (off-thread compilation timing) |
+| conversion.js | 4 | Ion bailout loop |
+| spec/conversions.wast.js | 3 | Ion bailout loop |
+| regress/bug1762899.js | 1 | Ion bailout loop |
 | TIMEOUTS | 12 | bigint/stubs(4), gc/arrays(2), gc/cast-abstract(4), gc/ref-struct(1), gc/limits/struct-fields(1) |
 
-**Summary:** All 15 remaining failures are Bug 1 (JS Ion JIT CacheIR corruption, not wasm-specific). All wasm-specific bugs are fixed. 12 timeouts are GC stress tests in debug build.
+**Summary:** All 15 remaining failures are from an **Ion bailout loop** — Ion compiles with `MBail` nodes (empty IC data), bails out repeatedly, recompiles, and eventually crashes at a garbage PC. All pass with `--ion-offthread-compile=off`, `--no-ion`, `--ion-eager`, or `--baseline-eager`. The crash is specific to default-warmup off-thread Ion compilation timing. Not a wasm-specific bug. 12 timeouts are GC stress tests in debug build.
 
 ## Phase 4: WASM Integration
 

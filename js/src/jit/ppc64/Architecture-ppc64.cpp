@@ -78,5 +78,12 @@ void FlushICache(void* code, size_t size) {
 #endif
 }
 
+void FlushExecutionContext() {
+  // PPC64's isync flushes the instruction pipeline on the current core,
+  // ensuring any previously invalidated icache entries are discarded and
+  // instructions are re-fetched from coherent memory.
+  asm volatile("isync" ::: "memory");
+}
+
 }  // namespace jit
 }  // namespace js
