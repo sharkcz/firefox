@@ -148,7 +148,6 @@ class UseScratchRegisterScope {
 static constexpr Register OsrFrameReg = r6;
 static constexpr Register PreBarrierReg = r4;
 static constexpr Register InterpreterPCReg = r17;
-static constexpr Register ArgumentsRectifierReg = r19;
 
 static constexpr Register CallTempReg0 = r4;
 static constexpr Register CallTempReg1 = r9;

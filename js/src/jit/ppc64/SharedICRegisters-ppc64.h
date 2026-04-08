@@ -22,10 +22,13 @@ static constexpr ValueOperand R1(r15);
 static constexpr ValueOperand R2(r4);
 
 // ICTailCallReg and ICStubReg.
-// On PPC64, LR is not a GPR, so ICTailCallReg is a GPR that shadows it.
-// These use registers that are not preserved across calls.
-static constexpr Register ICTailCallReg = r8;
-static constexpr Register ICStubReg = r7;
+// On PPC64, LR is not a GPR, so ICTailCallReg must be a normal GPR.
+// PPC64 ELFv2 has no volatile non-arg GPRs (r3-r10 are all arg regs), so
+// using an arg register risks clobbering by ABI calls with enough arguments.
+// We use callee-saved registers instead, matching MIPS64/RISC-V strategy.
+// These are excluded from BaselineICAvailableGeneralRegs.
+static constexpr Register ICTailCallReg = r27;
+static constexpr Register ICStubReg = r26;
 
 // FloatReg0 must be equal to ReturnFloatReg.
 static constexpr FloatRegister FloatReg0 = {FloatRegisters::f1,
