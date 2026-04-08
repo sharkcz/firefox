@@ -180,7 +180,7 @@ All non-wasm MOZ_CRASH stubs implemented and building cleanly. Committed as `649
 **Remaining intentional MOZ_CRASH stubs:**
 - "Not supported for this target" (3), branchAdd32/branchSub32 defaults (2), float16 (2), wasm truncate checks (4), wasm atomics (4), typed array atomics (8), unreachable switch cases (2)
 
-### Phase 3e: Runtime Bug Fixes [IN PROGRESS]
+### Phase 3e: Runtime Bug Fixes [DONE]
 
 Iterative bug fixing from test runs on real ppc64le hardware.
 
@@ -209,7 +209,7 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 | `37145d05a26c` | `branchSubPtr` Overflow handling | Missing case — fell through to NonZero/Zero path |
 | `9dd32f9a829b` | 32-bit sign extension | `move32(Reg,Reg)` did full 64-bit copy; `add32`/`sub32`/`mul32` left upper bits dirty; `branchAdd32`/`branchSub32`/`branchMul32`/`branchNeg32` overflow detection used wrong approach |
 
-#### Test Results (jit-tests comprehensive run)
+#### Test Results (non-wasm jit-tests)
 
 **Full suite run with --timeout 300 (600 for known-slow tests).**
 
@@ -448,26 +448,53 @@ Iterative bug fixing for wasm test failures on real ppc64le hardware.
 | `ed689e5193ac` | storeImmediatePtrToStack sign-ext + needRotate64Temp | LA64 gating gaps | 438→448 |
 | `d1c4fefff500` | ICTailCallReg (r8) allocatable | Wasm Ion with 6+ int args couldn't allocate r8 | 315→438 |
 | `15e1bf56456b` | ABIArgGenerator >= check + MoveResolver aliases | intRegIndex_ overflow; aliased FPR no-op moves | 254→315 |
-| `c47fe3a29a1c` | loadConstantFloat32 sNaN bit-preserving load | C++ double(f) cast quiets sNaN to qNaN | **254→285** |
+| `c47fe3a29a1c` | loadConstantFloat32 sNaN bit-preserving load | C++ double(f) cast quiets sNaN to qNaN | 254→285 |
+| `f897e31f0d51` | patchFarJump register mismatch + wasm tail-call LR restore | Wrong register in far jump patching; LR not restored in tail calls | 285→206 |
+| `975fc298d5ab` | Guard all synthesized division/remainder against INT_MIN/-1 | PPC64 divw(INT_MIN,-1) is UNDEFINED per Power ISA | 206→204 |
+| `1a74400f5295` | i64 shift masking, float NaN comparison, truncation overflow, f32 push/pop format | Multiple: 7-bit shift field, SO bit in CR, FPSCR VXCVI, stfs/lfs for Single format | 204→119 |
+| `61704233d777` | visitSubI64 Imm32 truncation | `Imm32(ToInt64(rhs))` truncated 64-bit constants to 32 bits | 119→116 |
+| `7925d44e373d` | convertFloat32ToDouble NaN canonicalization + missing as_extsw in 32-bit ops + wasm inlining threshold | sNaN not quieted on promote; and32/or32/xor32/wasmLoadImpl/visitAsmJSLoadHeap/mulHighUnsigned32 missing sign-extension; PPC64 needs higher inlining limit | 116→105 |
 | Removed WasmBuiltins linkage area adjustment | Was WRONG, caused 62 exception/exnref failures | - | - |
 | IsPlausibleStackMapKey return true | Debug-only assertion, match MIPS64/LA64 | - | - |
 | PopcntTemp → Invalid() | PPC64 has native popcntd/popcntw | - | - |
 | RabaldrScratchI32 = r25 | r10 conflicted with IntArgReg7 | - | - |
 
-**Current test status:** 254 FAIL, 7 TIMEOUT (wasm jit-tests)
+**Current test status: 105 FAIL, 7 TIMEOUT** (wasm jit-tests, down from 1236 initial)
 
-**Failure categories (254 FAIL):**
-- ~71 SIGSEGV (Exit code -11)
-- ~24 tail-calls wrong values (litmus/return_call tests)
-- ~23 expected-exception not thrown (RuntimeError/Exception/TypeError)
-- ~12 BigInt JSON (test infrastructure issue)
-- ~10 f32 wrong value (e.g., basic.js: got 13.37, expected -1.08e-19)
-- ~5 conversions integer overflow (RuntimeError from conversions.wast.js)
-- ~5 bug1947697 (got 0n, expected 4294967360n)
-- ~4 builtin.js (got 0, expected NaN)
-- ~4 wasm errors.js / excessive-inlining.js (got false, expected true)
-- 2 SIGTRAP (Exit code -5)
-- 7 TIMEOUT: bigint/stubs.js (4), gc/arrays.js, gc/cast-abstract.js, gc/limits/struct-fields.js
+#### Test Results Progression
+
+| Run | FAIL | TIMEOUT | Key changes |
+|-----|------|---------|-------------|
+| Pre-wasm baseline | 1236 | - | Before signal handler fix |
+| + signal handler fix | 591 | 6 | |
+| + callWithPatch offset fix | 443 | 6 | |
+| + r8 allocatable fix | 315 | 8 | |
+| + ABIArgGenerator + MoveResolver | 285 | 7 | |
+| + loadConstantFloat32 sNaN fix | 254 | 7 | |
+| + patchFarJump + tail-call LR | 206 | 8 | |
+| + division overflow guards | 204 | 8 | |
+| + f32 push/pop fix | 145 | 7 | |
+| + shift/trunc/NaN fixes | 119 | 8 | |
+| + i64.sub fix | ~116 | ~8 | |
+| + NaN promote + extsw + threshold | **105** | **7** | Current |
+
+#### Current Failure Breakdown (105 FAIL, 7 TIMEOUT)
+
+| Category | Count | Notes |
+|----------|-------|-------|
+| tail-calls/* | 73 | Dominant — litmus, return_call, exceptions, gc, bugs |
+| spec/return_call_*.wast.js | 10 | Tail calls (spec) |
+| spec/try_table.wast.js | 5 | Tail-call related (return_call_in_try_catch) |
+| compare-select-i32-i64.js | 6 | Bug 1 (JS Ion JIT CacheIR corruption, NOT wasm) |
+| conversion.js | 4 | SIGTRAP (Bug 1) |
+| spec/conversions.wast.js | 3 | SIGTRAP/SIGABRT (Bug 1) |
+| debug/wasm-15.js | 1 | Tail-call + debugger |
+| regress/bug1762899.js | 1 | Bug 1 |
+| excessive-inlining.js | 0 | FIXED |
+| integer.js | 0 | FIXED |
+| TIMEOUTS | 7 | bigint/stubs(4), gc/arrays(1), gc/cast-abstract(1), gc/limits/struct-fields(1) |
+
+**Summary:** ~88 tail-call related (needs tail-call implementation work), ~14 Bug 1 (JS Ion JIT CacheIR corruption, deprioritized), 7 GC stress timeouts (debug build perf).
 
 ## Phase 4: WASM Integration
 
@@ -528,7 +555,7 @@ Not needed for initial bring-up on real PPC64 hardware. Required for cross-devel
 - **Shell:** fish
 - **Compilers:** clang/clang++ 22.1.1, rustc 1.96.0-nightly, cargo 1.96.0-nightly
 - **Source path:** `/home/tle/Work/firefox`
-- **Object directory:** `/home/tle/Work/firefox/obj-powerpc64le-unknown-linux-gnu`
+- **Object directory:** `/home/tle/Work/firefox/obj-sm-ppc64`
 
 ### Syncing Source to Remote
 
@@ -542,7 +569,7 @@ rsync -az --delete --exclude='.git' --exclude='obj-*' \
   /Users/tle/Work/firefox/ tle@192.168.1.247:/home/tle/Work/firefox/
 
 # Recreate mozconfig on remote (fish shell doesn't support heredoc)
-ssh tle@192.168.1.247 'printf "ac_add_options --enable-application=js\nac_add_options --enable-debug\nac_add_options --disable-optimize\nac_add_options --disable-tests\nac_add_options --disable-jemalloc\nmk_add_options AUTOCONF=/usr/bin/autoconf\n" > /home/tle/Work/firefox/mozconfig'
+ssh tle@192.168.1.247 'bash -c "printf \"ac_add_options --enable-application=js\nac_add_options --enable-debug\nac_add_options --disable-optimize\nac_add_options --disable-tests\nac_add_options --disable-jemalloc\nmk_add_options AUTOCONF=/usr/bin/autoconf\nmk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-sm-ppc64\n\" > /home/tle/Work/firefox/mozconfig"'
 ```
 
 ### Building the JS Engine (Standalone SpiderMonkey)
@@ -567,7 +594,7 @@ cd /home/tle/Work/firefox
 A full rebuild takes ~2.5 minutes on 32 cores. Incremental rebuilds after editing
 JIT `.h`/`.cpp` files are much faster. The built shell binary is at:
 ```
-obj-powerpc64le-unknown-linux-gnu/dist/bin/js
+obj-sm-ppc64/dist/bin/js
 ```
 
 For C++/Rust only changes (no front-end JS/HTML):
@@ -580,42 +607,42 @@ For C++/Rust only changes (no front-end JS/HTML):
 **jit-tests** (JIT-specific, ~13,400 tests):
 ```sh
 # Via jit_test.py directly (mach jit-test requires --disable-tests to be off)
-python3 js/src/jit-test/jit_test.py obj-powerpc64le-unknown-linux-gnu/dist/bin/js
+python3 js/src/jit-test/jit_test.py obj-sm-ppc64/dist/bin/js
 
 # With custom timeout (default 150s is too short for some debug-mode oomTests)
-python3 js/src/jit-test/jit_test.py --timeout 300 obj-powerpc64le-unknown-linux-gnu/dist/bin/js
+python3 js/src/jit-test/jit_test.py --timeout 300 obj-sm-ppc64/dist/bin/js
 
 # Run a specific test
-python3 js/src/jit-test/jit_test.py obj-powerpc64le-unknown-linux-gnu/dist/bin/js basic/testTypedArrayInit.js
+python3 js/src/jit-test/jit_test.py obj-sm-ppc64/dist/bin/js basic/testTypedArrayInit.js
 
 # Run a specific directory
-python3 js/src/jit-test/jit_test.py obj-powerpc64le-unknown-linux-gnu/dist/bin/js ion/
+python3 js/src/jit-test/jit_test.py obj-sm-ppc64/dist/bin/js ion/
 
 # With JIT flags (e.g., baseline-only, ion-eager)
-python3 js/src/jit-test/jit_test.py --jitflags=--no-ion obj-powerpc64le-unknown-linux-gnu/dist/bin/js
+python3 js/src/jit-test/jit_test.py --jitflags=--no-ion obj-sm-ppc64/dist/bin/js
 ```
 
 **jstests** (ECMAScript conformance, ~50,000 tests):
 ```sh
-python3 js/src/tests/jstests.py obj-powerpc64le-unknown-linux-gnu/dist/bin/js
+python3 js/src/tests/jstests.py obj-sm-ppc64/dist/bin/js
 
 # With timeout
-python3 js/src/tests/jstests.py --timeout 300 obj-powerpc64le-unknown-linux-gnu/dist/bin/js
+python3 js/src/tests/jstests.py --timeout 300 obj-sm-ppc64/dist/bin/js
 
 # Specific test
-python3 js/src/tests/jstests.py obj-powerpc64le-unknown-linux-gnu/dist/bin/js non262/TypedArray/filter-validation.js
+python3 js/src/tests/jstests.py obj-sm-ppc64/dist/bin/js non262/TypedArray/filter-validation.js
 ```
 
 **Running the JS shell interactively:**
 ```sh
-obj-powerpc64le-unknown-linux-gnu/dist/bin/js
+obj-sm-ppc64/dist/bin/js
 # or with specific flags:
-obj-powerpc64le-unknown-linux-gnu/dist/bin/js --baseline-eager --no-ion
+obj-sm-ppc64/dist/bin/js --baseline-eager --no-ion
 ```
 
 **Running a script:**
 ```sh
-obj-powerpc64le-unknown-linux-gnu/dist/bin/js path/to/script.js
+obj-sm-ppc64/dist/bin/js path/to/script.js
 ```
 
 ### Notes
