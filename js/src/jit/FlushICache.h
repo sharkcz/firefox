@@ -37,9 +37,24 @@ inline void FlushICache(void* code, size_t size) { MOZ_CRASH(); }
 #  error "Unknown architecture!"
 #endif
 
-#if (defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)) ||      \
+#if defined(JS_CODEGEN_PPC64)
+
+// PPC64 requires isync to flush the instruction pipeline after icache
+// invalidation. FlushICache does icbi+isync on the calling thread, but when
+// code is compiled off-thread and executed on the main thread, the main thread
+// needs its own isync. The icbi is broadcast to all cores (coherent), but
+// isync is local to the issuing core.
+inline void FlushExecutionContext() {
+  asm volatile("isync" ::: "memory");
+}
+inline bool CanFlushExecutionContextForAllThreads() { return true; }
+inline void FlushExecutionContextForAllThreads() {
+  asm volatile("isync" ::: "memory");
+}
+
+#elif (defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)) ||    \
     defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
-    defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_PPC64)
+    defined(JS_CODEGEN_RISCV64)
 
 inline void FlushExecutionContext() {
   // No-op. Execution context is coherent with instruction cache.
