@@ -275,7 +275,21 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 
 **Status:** Open, affects ~40 test variants in debug+opt build. All pass in release.
 
-**Root cause:** PPC64 Linux uses 65536-byte (64KB) OS pages. The assertion `committedSize % gc::SystemPageSize() == 0` at `ArrayBufferObject.cpp:1697` fails because wasm memory committed sizes aren't aligned to 64KB. All other platforms use 4KB pages where the alignment is trivially satisfied.
+**Detailed investigation (2026-04-09):**
+
+The assertion `committedSize % gc::SystemPageSize()` fires on CLEANUP (WasmArrayRawBuffer::Release), NOT during the bulk op itself. The `byteLength_` field shows poison pattern `0x5555555555555555`, confirming use-after-free. Root cause chain:
+
+1. **`memory.fill` with 1-byte OOB (offset=65280, len=257, memLen=65536)** — the C++ `MemoryFill` function correctly detects OOB via `MemoryBoundsCheck` and returns -1. `ReportTrapError` is called.
+
+2. **But the wasm code doesn't trap.** The spec test harness reports "expected trap: got no error". Despite the C++ function returning -1 (failure), the JIT-generated wasm code continues without trapping.
+
+3. **The `memory.fill` data writes past the buffer** because the JIT code calls `memset` BEFORE the trap check fires (or the trap check doesn't fire at all). The 1-byte OOB write corrupts the `WasmArrayRawBuffer` header in the guard page region.
+
+4. **On cleanup, Release() reads the poisoned header** → assertion failure.
+
+**Key finding:** The trap propagation from the builtin thunk return to the wasm trap handler is broken in debug+opt builds. The C++ function `MemoryFill` returns -1, the builtin thunk preserves r3=-1, and `wasmTrapOnFailedInstanceCall` should check `branchTest32(NotSigned, r3, r3, &noTrap)`. But the trap never fires. This needs further investigation into the thunk return path and the trap check codegen.
+
+**Note:** Standalone wasm test (direct `memory.fill` call) traps CORRECTLY. The issue is specific to how the spec test harness invokes the wasm module, possibly affecting register state or compilation mode.
 
 **Failing test categories:**
 - `spec/memory_copy.wast.js`, `spec/memory_copy64.wast.js` (12 variants)
@@ -283,8 +297,6 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 - `spec/table_copy.wast.js`, `spec/table_copy64.wast.js` (10 variants)
 - `passive-segs-boundary.js`, `passive-segs-nonboundary.js`, `passive-segs-partial-mem.js` (16 variants)
 - `memory-control/memory-discard.js` (4 variants)
-
-**Fix approach:** Need to ensure wasm memory committed sizes are rounded up to `gc::SystemPageSize()` on platforms with large pages. This affects `WasmArrayRawBuffer` allocation and growth in `ArrayBufferObject.cpp` and `WasmMemory.cpp`.
 
 #### Bug 5: --ion-regalloc=simple crash (check-string-fasta.js)
 
