@@ -1443,25 +1443,14 @@ void MacroAssembler::convertIntPtrToDouble(Register src, FloatRegister dest) {
 
 void MacroAssembler::copySignDouble(FloatRegister lhs, FloatRegister rhs,
                                     FloatRegister output) {
-  // output = abs(lhs) * sign(rhs)
-  // PPC has fnabs (negate absolute) but not fcpsgn on older ISA.
-  // Use fabs(lhs), then if rhs is negative, fneg the result.
-  UseScratchRegisterScope temps(asMasm());
-  Register scratch = temps.Acquire();
-  as_fabs(output, lhs);
-  // Check sign bit of rhs.
-  as_mfvsrd(scratch, rhs);
-  as_cmpdi(scratch, 0);
-  Label done;
-  ma_b(GreaterThanOrEqual, &done);
-  as_fneg(output, output);
-  bind(&done);
+  // fcpsgn frt, fra, frb: copies sign of fra to magnitude of frb.
+  // lhs = magnitude source, rhs = sign source.
+  as_fcpsgn(output, rhs, lhs);
 }
 
 void MacroAssembler::copySignFloat32(FloatRegister lhs, FloatRegister rhs,
                                      FloatRegister output) {
-  // Same approach as double — PPC FP instructions work on double-width regs.
-  copySignDouble(lhs, rhs, output);
+  as_fcpsgn(output, rhs, lhs);
 }
 
 // ===============================================================
