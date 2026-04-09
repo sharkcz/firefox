@@ -15,11 +15,19 @@
 - Compiler: GCC 16.0.1 (system default on Fedora 44)
 - Build: `obj-sm-release` (release, `-O2`, GCC, clang for Rust)
 - Target: 0 jit-test failures, 0 jstest regressions
-- **Current: 14 failures** (down from 132)
-- Remaining bugs to fix (in priority order):
-  1. **conversion/conversions** — wasm crash via jit-test harness only (12 variants). Passes standalone. ICache coherency under harness process management.
-  2. **atomics/waitAsync*.js** — SIGSEGV (2 variants)
-  3. **Bug 2** — debug-only bailout loop (lower priority)
+- **Current: 14 deterministic failures** (down from 132), plus 1 intermittent
+- Remaining bugs (2 root causes):
+  1. **JIT code crash under heavy code churn / concurrency** (14 deterministic + 1 intermittent):
+     - conversion.js (7), conversions.wast.js (5), waitAsync*.js (2), testFloat32-correctness (1, intermittent ~1-in-5)
+     - **Root cause: non-atomic 5-instruction load64 patching.** PPC64 encodes 64-bit addresses via `lis+ori+rldicr+oris+ori` (5 instructions). `PatchDataWithValueCheck`/`UpdateLoad64Value` modifies 4 instruction words non-atomically. If another thread/core executes the sequence mid-patch, it sees mixed old+new values → garbage address → SIGSEGV.
+     - **ARM64 doesn't have this** — uses literal pools (single atomic 64-bit data write). All other RISC backends (LA64, MIPS64, RV64) have the same latent non-atomic patching pattern.
+     - GDB confirms: r11 at crash doesn't match the encoded instructions (partially-applied patch).
+     - Patching happens in RX code after `linker.newCode()`: `CodeGenerator.cpp:17744`, `IonCacheIRCompiler.cpp`.
+     - waitAsync.js: Ion compiles `timeout()` loop while async timer fires. Passes `--no-ion`.
+     - conversion.js: code region reuse after ~200+ compilations. Passes with `gc()`.
+     - **Fix options:** (a) switch to literal pool approach like ARM64, (b) ensure stop-the-world during patching, (c) use branch trampolines for patchable references.
+     - Filed upstream for expert input on the right architectural fix.
+  2. **Bug 2** — debug-only bailout loop (lower priority, separate issue)
 
 **Goal 2: Clang support (secondary)**
 - Compiler: clang 22.1.1
@@ -446,18 +454,21 @@ Iterative bug fixing for wasm test failures on real ppc64le hardware.
 | + FlushExecutionContext isync | **15** | **12** | wasm debug+opt only (Bug 4 missed — obj-sm had wasm disabled) |
 | GCC release build (2026-04-09) | **132** | **0** | First proper wasm-enabled release run. Bug 4 = 66 wasm variants |
 | + Bug 4 fix: i32 zero-extend in builtin thunks (`6bc67a94b9b9`) | **16** | **0** | -116 failures. All bulk memory/table OOB tests pass. |
-| + ICache flush after code sweep (`420a41939a95`) | **15** | **0** | -1 (testFloat32-correctness.js). PPC64 incoherent ICache. |
-| + fcpsgn for copySignDouble/Float32 (`6f641d003177`) | **14** | **0** | -1 (bug1762899.js). Old branch-based copysign broke with Ion constant folding. |
+| + ICache flush after code sweep (`420a41939a95`) | 15 | 0 | PPC64 incoherent ICache (partial fix, testFloat32 intermittent) |
+| + fcpsgn for copySignDouble/Float32 (`6f641d003177`) | 15 | 0 | -1 (bug1762899.js). Old branch-based copysign broke with Ion constant folding. |
+| + QEMU-style FlushICache: dcbst→sync→icbi→sync→isync (`bed5f07badaa`) | **14** | **0** | Runtime cache line size via AT_ICACHEBSIZE. Fixes testFloat32 (was intermittent). |
 
-#### Current Failure Breakdown — GCC release build (15 FAIL, 0 TIMEOUT)
+#### Current Failure Breakdown — GCC release build (14 deterministic + 1 intermittent)
 
 | Test | Variants | Notes |
 |------|----------|-------|
-| conversion.js | 7 | SIGTRAP/SIGSEGV at stale wasm code. All 7 variants pass standalone; only crash via jit-test harness. Root cause: stale ICache from swept code pools. ICache flush after sweep (`420a41939a95`) fixed testFloat32 but not these — harness preloads code via `-p`/XDR which changes memory layout. Still investigating. |
+| conversion.js | 7 | SIGTRAP/SIGSEGV after ~200+ wasm module compilations. Passes with `gc()`. Not ICache (proper flush doesn't fix). |
 | conversions.wast.js | 5 | Same root cause as conversion.js |
-| bug1762899.js | 1 | Wrong math result (sign flip: 1.57 vs -1.57) |
-| waitAsync.js | 1 | SIGSEGV |
-| waitAsync-delete-sab.js | 1 | SIGSEGV |
+| waitAsync.js | 1 | SIGSEGV: Ion compiles timeout spin loop during concurrent `Atomics.waitAsync` timer. Passes `--no-ion`. |
+| waitAsync-delete-sab.js | 1 | Same root cause as waitAsync.js |
+| testFloat32-correctness.js | ~0-1 | Intermittent (~1-in-5 runs). Reduced by proper FlushICache. |
+
+All 14+1 pass on ARM64 (confirmed). Not ICache — proper QEMU-style flush doesn't fix. Filed upstream.
 
 **How to reproduce (on `tle@192.168.1.247`):**
 ```bash
