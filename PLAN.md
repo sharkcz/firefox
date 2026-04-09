@@ -25,7 +25,8 @@
      - Patching happens in RX code after `linker.newCode()`: `CodeGenerator.cpp:17744`, `IonCacheIRCompiler.cpp`.
      - waitAsync.js: Ion compiles `timeout()` loop while async timer fires. Passes `--no-ion`.
      - conversion.js: code region reuse after ~200+ compilations. Passes with `gc()`.
-     - **Fix options:** (a) switch to literal pool approach like ARM64, (b) ensure stop-the-world during patching, (c) use branch trampolines for patchable references.
+     - **Additional finding:** GDB shows r11 at crash always has bit 47 set (e.g., `0xFFFFF734xxxx` vs expected `0x7FFFF734xxxx`). The corruption is systematic, not random — suggests a codegen bug where the `lis r11, 0` that starts the load64 sequence is skipped via a branch, leaving r11 with a stale JSValue tag from a prior `srdi r11, r5, 47`.
+     - **Fix options:** (a) switch to literal pool approach like ARM64, (b) ensure stop-the-world during patching, (c) investigate the specific codegen path that skips the lis instruction, (d) use a different scratch register for the load64 that doesn't conflict with tag extraction.
      - Filed upstream for expert input on the right architectural fix.
   2. **Bug 2** — debug-only bailout loop (lower priority, separate issue)
 
