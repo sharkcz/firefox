@@ -1684,12 +1684,14 @@ void Assembler::PatchWrite_NearCall(CodeLocationLabel start,
                                      (uint64_t)dest);
   inst[5].makeOp_mtctr(SavedScratchRegister);
   inst[6].makeOp_bctr(LinkB);
+  FlushICache(inst, 7 * sizeof(Instruction));
 }
 
 /* static */
 void Assembler::PatchWrite_Imm32(CodeLocationLabel label, Imm32 imm) {
   uint32_t* l = (uint32_t*)label.raw();
   *(l - 1) = imm.value;
+  FlushICache(l - 1, sizeof(uint32_t));
 }
 
 void Assembler::PatchDataWithValueCheck(CodeLocationLabel label,
@@ -1707,6 +1709,7 @@ void Assembler::PatchDataWithValueCheck(CodeLocationLabel label,
   MOZ_ASSERT(value == uint64_t(expectedValue.value));
 
   Assembler::UpdateLoad64Value(inst, uint64_t(newValue.value));
+  FlushICache(inst, 5 * sizeof(Instruction));
 }
 
 // ToggleCall toggles the call portion of a toggledCall stanza.
@@ -1733,6 +1736,7 @@ void Assembler::ToggleCall(CodeLocationLabel inst_, bool enabled) {
     i5->setData(NopInst);
     i6->setData(NopInst);
   }
+  FlushICache(i5, 2 * sizeof(Instruction));
 }
 
 // toggledJump emits a trap stanza via jump(label). After binding, the first
@@ -1754,6 +1758,7 @@ void Assembler::ToggleToJmp(CodeLocationLabel inst_) {
   uint32_t encoding = inst->encode();
   encoding = (encoding & 0x03FFFFFF) | (uint32_t)PPC_b;
   inst->setData(encoding);
+  FlushICache(inst, sizeof(Instruction));
 }
 
 /* static */
@@ -1766,6 +1771,7 @@ void Assembler::ToggleToCmp(CodeLocationLabel inst_) {
   uint32_t encoding = inst->encode();
   encoding = (encoding & 0x03FFFFFF) | (uint32_t)PPC_ori;
   inst->setData(encoding);
+  FlushICache(inst, sizeof(Instruction));
 }
 
 // ========================================================================

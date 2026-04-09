@@ -8,6 +8,7 @@
 
 #include "jit/Bailouts.h"
 #include "jit/BaselineFrame.h"
+#include "jit/FlushICache.h"
 #include "jit/JitFrames.h"
 #include "jit/JitRuntime.h"
 #include "jit/MacroAssembler.h"
@@ -1035,6 +1036,7 @@ void MacroAssembler::patchFarJump(CodeOffset farJump, uint32_t targetOffset) {
 // static
 void MacroAssembler::patchFarJump(uint8_t* farJump, uint8_t* target) {
   UpdateLoad64Value((Instruction*)farJump, (uint64_t)(uintptr_t)target);
+  FlushICache(farJump, 5 * sizeof(Instruction));
 }
 
 // static
@@ -1044,6 +1046,7 @@ void MacroAssembler::patchNopToCall(uint8_t* callsite, uint8_t* target) {
   WriteLoad64Instructions(inst, SecondScratchReg, (uint64_t)(uintptr_t)target);
   inst[5].makeOp_mtctr(SecondScratchReg);
   inst[6].makeOp_bctr(LinkB);
+  FlushICache(inst, 7 * sizeof(Instruction));
 }
 
 // static
@@ -1053,6 +1056,7 @@ void MacroAssembler::patchCallToNop(uint8_t* callsite) {
   for (int i = 0; i < 7; i++) {
     inst[i].makeNop();
   }
+  FlushICache(inst, 7 * sizeof(Instruction));
 }
 
 void MacroAssembler::patchMove32(CodeOffset offset, Imm32 n) {
