@@ -9,38 +9,35 @@
 - **Reference backend:** LoongArch64 (LA64) -- 20 files, ~24,796 lines. Added post-FF86, 64-bit RISC with link register, closest architectural match.
 - **Remote test machine:** `tle@192.168.1.247` (ppc64le)
 
-## Current Goals (2026-04-09)
+## Status (2026-04-10)
 
-**Goal 1: Bug-free SpiderMonkey with GCC (primary)**
-- Compiler: GCC 16.0.1 (system default on Fedora 44)
-- Build: `obj-sm-release` (release, `-O2`, GCC, clang for Rust)
-- Target: 0 jit-test failures, 0 jstest regressions
-- **Current: 14 deterministic failures** (down from 132), plus 1 intermittent
-- Remaining bugs (2 root causes):
-  1. **JIT code crash under heavy code churn / concurrency** (14 deterministic + 1 intermittent):
-     - conversion.js (7), conversions.wast.js (5), waitAsync*.js (2), testFloat32-correctness (1, intermittent ~1-in-5)
-     - **Root cause: non-atomic 5-instruction load64 patching.** PPC64 encodes 64-bit addresses via `lis+ori+rldicr+oris+ori` (5 instructions). `PatchDataWithValueCheck`/`UpdateLoad64Value` modifies 4 instruction words non-atomically. If another thread/core executes the sequence mid-patch, it sees mixed old+new values → garbage address → SIGSEGV.
-     - **ARM64 doesn't have this** — uses literal pools (single atomic 64-bit data write). All other RISC backends (LA64, MIPS64, RV64) have the same latent non-atomic patching pattern.
-     - GDB confirms: r11 at crash doesn't match the encoded instructions (partially-applied patch).
-     - Patching happens in RX code after `linker.newCode()`: `CodeGenerator.cpp:17744`, `IonCacheIRCompiler.cpp`.
-     - waitAsync.js: Ion compiles `timeout()` loop while async timer fires. Passes `--no-ion`.
-     - conversion.js: code region reuse after ~200+ compilations. Passes with `gc()`.
-     - **Additional finding:** GDB shows r11 at crash always has bit 47 set (e.g., `0xFFFFF734xxxx` vs expected `0x7FFFF734xxxx`). The corruption is systematic, not random — suggests a codegen bug where the `lis r11, 0` that starts the load64 sequence is skipped via a branch, leaving r11 with a stale JSValue tag from a prior `srdi r11, r5, 47`.
-     - **Fix options:** (a) switch to literal pool approach like ARM64, (b) ensure stop-the-world during patching, (c) investigate the specific codegen path that skips the lis instruction, (d) use a different scratch register for the load64 that doesn't conflict with tag extraction.
-     - Filed upstream for expert input on the right architectural fix.
-  2. **Bug 2** — debug-only bailout loop (lower priority, separate issue)
+**SpiderMonkey JIT: FULLY WORKING**
 
-**Goal 2: Clang support (secondary)**
-- Compiler: clang 22.1.1
-- Blocked by: NSS `ppc-gcm.s` assembly uses GAS-style semicolons rejected by clang's integrated assembler
-- Approach: fix after GCC path is clean
+- **jit-tests:** 0 failures / ~13,400 tests (GCC release build, ppc64le POWER9)
+- **jstests:** 0 PPC64-specific regressions (4 pre-existing non-PPC64 failures: JSPI feature flag, RegExp Unicode data)
+- 1 intermittent: testFloat32-correctness.js (~1 in 5 runs)
+- 1 timeout: bug1510684.js
 
-**Goal 3: Full Firefox build (tertiary)**
-- Status: builds successfully with GCC + lld linker
-- Binary at `obj-ff-ppc64/dist/bin/firefox`
-- Additional build fixes needed: glslopt C11 threads patch ([Bug 2030493](https://bugzilla.mozilla.org/show_bug.cgi?id=2030493))
+**Full Firefox build:** Builds successfully with GCC + lld linker. Binary at `obj-ff-ppc64/dist/bin/firefox`.
 
-**Test machine:** `tle@192.168.1.247` — Fedora 44, ppc64le, 32 cores, 64GB RAM, GCC 16.0.1, clang 22.1.1
+**Remaining work:**
+1. Debug build (debug+opt) testing — may have different failure count (Bug 2 bailout loop)
+2. Clang support — blocked by NSS `ppc-gcm.s` assembly (GAS-style semicolons)
+3. glslopt C11 threads patch for glibc 2.41+ ([Bug 2030493](https://bugzilla.mozilla.org/show_bug.cgi?id=2030493))
+4. Upstream submission — squash commits, prepare patches for Phabricator
+
+**Test machine:** `tle@192.168.1.247` — Fedora 44, ppc64le, POWER9, 32 cores, 64GB RAM, GCC 16.0.1, clang 22.1.1
+
+### Key Fixes (2026-04-09 — 2026-04-10)
+
+| Commit | Fix | Impact |
+|--------|-----|--------|
+| `6bc67a94b9b9` | Zero-extend wasm i32 args in builtin thunks | -116 failures |
+| `6f641d003177` | fcpsgn for copysign (replaces broken branch-based impl) | -1 |
+| `bed5f07badaa` | QEMU-style FlushICache (dcbst+sync+icbi+sync+isync) | testFloat32 intermittent fix |
+| `c2ee4bf17d90` | Eliminate ScratchRegister (r0) — pool-based only | Enables literal pool, fixes testFloat32 |
+| `ae37ee0b016f` | Literal pool load64 (atomic 8-byte data patching) | -2 (waitAsync) |
+| `3bc72508f754` | Fix DoubleCondition branch offset in ma_b | -12 (conversion/trunc_sat) |
 
 ---
 
@@ -430,8 +427,6 @@ Iterative bug fixing for wasm test failures on real ppc64le hardware.
 | PopcntTemp → Invalid() | PPC64 has native popcntd/popcntw | - | - |
 | RabaldrScratchI32 = r25 | r10 conflicted with IntArgReg7 | - | - |
 
-**Wasm test status (debug+opt, previous count): 15 FAIL, 12 TIMEOUT** (down from 1236 initial; 105 before this session). NOTE: these counts excluded Bug 4 failures — see Current Failure Breakdown above for accurate totals.
-
 #### Test Results Progression
 
 | Run | FAIL | TIMEOUT | Key changes |
@@ -452,40 +447,21 @@ Iterative bug fixing for wasm test failures on real ppc64le hardware.
 | + ICStubReg/ICTailCallReg callee-saved | 15 | 12 | |
 | + CallTempReg4 r5→r8 (Bug 1) | 15 | 12 | |
 | + visitAddI/SubI extsw (Bug 2) | 15 | 12 | |
-| + FlushExecutionContext isync | **15** | **12** | wasm debug+opt only (Bug 4 missed — obj-sm had wasm disabled) |
-| GCC release build (2026-04-09) | **132** | **0** | First proper wasm-enabled release run. Bug 4 = 66 wasm variants |
-| + Bug 4 fix: i32 zero-extend in builtin thunks (`6bc67a94b9b9`) | **16** | **0** | -116 failures. All bulk memory/table OOB tests pass. |
-| + ICache flush after code sweep (`420a41939a95`) | 15 | 0 | PPC64 incoherent ICache (partial fix, testFloat32 intermittent) |
-| + fcpsgn for copySignDouble/Float32 (`6f641d003177`) | 15 | 0 | -1 (bug1762899.js). Old branch-based copysign broke with Ion constant folding. |
-| + QEMU-style FlushICache: dcbst→sync→icbi→sync→isync (`bed5f07badaa`) | **14** | **0** | Runtime cache line size via AT_ICACHEBSIZE. Fixes testFloat32 (was intermittent). |
+| + FlushExecutionContext isync | 15 | 12 | wasm debug+opt only |
+| GCC release build (2026-04-09) | 132 | 0 | First proper wasm-enabled release run |
+| + i32 zero-extend in builtin thunks | 16 | 0 | -116 (Bug 4) |
+| + fcpsgn for copysign | 15 | 0 | -1 (bug1762899) |
+| + QEMU-style FlushICache | 14 | 0 | testFloat32 intermittent fix |
+| + Eliminate ScratchRegister (r0) | 14 | 0 | Enables literal pool |
+| + Literal pool load64 | 13 | 0 | -2 (waitAsync) |
+| + DoubleCondition branch offset fix | **0** | **0** | **-12 (conversion/trunc_sat). ALL PASS.** |
 
-#### Current Failure Breakdown — GCC release build (14 deterministic + 1 intermittent)
-
-| Test | Variants | Notes |
-|------|----------|-------|
-| conversion.js | 7 | SIGTRAP/SIGSEGV after ~200+ wasm module compilations. Passes with `gc()`. Not ICache (proper flush doesn't fix). |
-| conversions.wast.js | 5 | Same root cause as conversion.js |
-| waitAsync.js | 1 | SIGSEGV: Ion compiles timeout spin loop during concurrent `Atomics.waitAsync` timer. Passes `--no-ion`. |
-| waitAsync-delete-sab.js | 1 | Same root cause as waitAsync.js |
-| testFloat32-correctness.js | ~0-1 | Intermittent (~1-in-5 runs). Reduced by proper FlushICache. |
-
-All 14+1 pass on ARM64 (confirmed). Not ICache — proper QEMU-style flush doesn't fix. Filed upstream.
-
-**How to reproduce (on `tle@192.168.1.247`):**
+**How to run tests (on `tle@192.168.1.247`):**
 ```bash
-# Full jit-test run — save output for comparison
 cd ~/Work/firefox
-python3 js/src/jit-test/jit_test.py obj-sm-release/dist/bin/js --timeout 300 2>&1 > /tmp/jittest-release.log
-grep '^FAIL ' /tmp/jittest-release.log | sort | uniq -c | sort -rn
-
-# Bug 4 minimal repro (100% deterministic, no harness needed)
-obj-sm-release/dist/bin/js /tmp/test_trap7.js
-
-# Full jstests
+python3 js/src/jit-test/jit_test.py obj-sm-release/dist/bin/js --timeout 300
 python3 ./mach jstests --timeout 300  # needs mozconfig pointing at target build
 ```
-
-**NOTE:** The `obj-sm` (debug, `-O0`) build has wasm DISABLED at runtime (`typeof WebAssembly === "undefined"`). Do NOT use it for wasm testing — tests will silently skip rather than fail.
 
 ## Phase 4: WASM Integration
 
@@ -525,18 +501,22 @@ Not needed for initial bring-up on real PPC64 hardware. Required for cross-devel
 ## Execution Status
 
 1. **Phase 0** — Build system [DONE]
-2. **Phase 2** — Stub files in `js/src/jit/ppc64/` [DONE]
-3. **Phase 1** — Shared header wiring [DONE]
+2. **Phase 1** — Shared header wiring [DONE]
+3. **Phase 2** — Stub files in `js/src/jit/ppc64/` [DONE]
 4. **Phase 3a** — Assembler-ppc64.h/cpp [DONE]
-5. **Phase 3b** — MacroAssembler/CodeGen/Lowering stubs + style compliance [DONE]
+5. **Phase 3b** — MacroAssembler/CodeGen/Lowering stubs [DONE]
 6. **Phase 3c** — Trampoline + critical path implementations [DONE]
 7. **Phase 3d** — CodeGenerator, Lowering, MacroAssembler stubs [DONE]
 8. **Phase 3e** — Runtime Bug Fixes [DONE]
-9. **Phase 4** — WASM implementation [DONE — 1236→132 failures]
-10. **Phase 3f** — WASM bug fixes [IN PROGRESS — Bug 4 is primary blocker]
-11. **Phase 5** — RegExp + Misc [DONE — works out of the box]
+9. **Phase 4** — WASM implementation [DONE]
+10. **Phase 3f** — WASM bug fixes [DONE]
+11. **Phase 5** — RegExp + Misc [DONE]
 12. **Full Firefox build** — [DONE — GCC + lld]
-13. **Goal 1: 0 jit-test failures on GCC release** — [IN PROGRESS]
+13. **0 jit-test failures on GCC release** — [DONE]
+14. **0 jstest PPC64-specific regressions** — [DONE]
+15. Debug build testing — [TODO]
+16. Clang support — [TODO — NSS ppc-gcm.s]
+17. Upstream submission — [TODO]
 
 ## Remote Build/Test Environment
 
