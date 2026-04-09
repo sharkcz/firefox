@@ -450,7 +450,14 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       }
     }
     if (label->bound()) {
-      int32_t offset = label->offset() - currentOffset();
+      // For DoubleCondition, as_bc emits cror/crandc before the bc
+      // instruction, advancing currentOffset() by 4. Account for this
+      // in the offset calculation.
+      int32_t crAdjust = 0;
+      if constexpr (std::is_same_v<CondT, DoubleCondition>) {
+        crAdjust = -(int32_t)sizeof(uint32_t);
+      }
+      int32_t offset = label->offset() - currentOffset() + crAdjust;
       if (BOffImm16::IsInRange(offset)) {
         as_bc((int16_t)offset, cond);
         writeInst(NopInst);
