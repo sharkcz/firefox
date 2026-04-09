@@ -15,12 +15,11 @@
 - Compiler: GCC 16.0.1 (system default on Fedora 44)
 - Build: `obj-sm-release` (release, `-O2`, GCC, clang for Rust)
 - Target: 0 jit-test failures, 0 jstest regressions
-- **Current: 15 failures** (down from 132)
+- **Current: 14 failures** (down from 132)
 - Remaining bugs to fix (in priority order):
-  1. **conversion/conversions** — wasm trunc_sat crash via jit-test harness only (12 variants). Passes standalone. Stale ICache from code sweep under memory pressure.
-  2. **bug1762899** — wrong math result, sign flip (1 variant)
-  3. **atomics/waitAsync*.js** — SIGSEGV (2 variants)
-  4. **Bug 2** — debug-only bailout loop (lower priority)
+  1. **conversion/conversions** — wasm crash via jit-test harness only (12 variants). Passes standalone. ICache coherency under harness process management.
+  2. **atomics/waitAsync*.js** — SIGSEGV (2 variants)
+  3. **Bug 2** — debug-only bailout loop (lower priority)
 
 **Goal 2: Clang support (secondary)**
 - Compiler: clang 22.1.1
@@ -448,6 +447,7 @@ Iterative bug fixing for wasm test failures on real ppc64le hardware.
 | GCC release build (2026-04-09) | **132** | **0** | First proper wasm-enabled release run. Bug 4 = 66 wasm variants |
 | + Bug 4 fix: i32 zero-extend in builtin thunks (`6bc67a94b9b9`) | **16** | **0** | -116 failures. All bulk memory/table OOB tests pass. |
 | + ICache flush after code sweep (`420a41939a95`) | **15** | **0** | -1 (testFloat32-correctness.js). PPC64 incoherent ICache. |
+| + fcpsgn for copySignDouble/Float32 (`6f641d003177`) | **14** | **0** | -1 (bug1762899.js). Old branch-based copysign broke with Ion constant folding. |
 
 #### Current Failure Breakdown — GCC release build (15 FAIL, 0 TIMEOUT)
 
