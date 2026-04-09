@@ -999,7 +999,7 @@ class Assembler : public AssemblerShared {
       // Under OOM, writeInst may return an unassigned BufferOffset.
       // Return a dummy writable area so callers (WriteLoad64Instructions)
       // can proceed harmlessly; the compilation will be discarded.
-      static uint32_t oomDummy_[5];
+      static uint32_t oomDummy_[8];
       return (Instruction*)oomDummy_;
     }
     return m_buffer.getInst(bo);

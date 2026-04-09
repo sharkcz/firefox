@@ -1416,8 +1416,8 @@ void Assembler::bind(InstImm* inst, uintptr_t branch, uintptr_t target) {
   intptr_t offset = target - branch;
   Instruction* i0 = (Instruction*)inst;
 
-  if (i0->isOpcode(PPC_addis)) {
-    // Pre-existing long stanza (load64 sequence). Just record the long jump.
+  if (i0->next()->encode() == 0x42800005) {
+    // Pre-existing long stanza (load64 literal pool, bcl marker at [1]).
     addLongJump(BufferOffset(branch), BufferOffset(target));
     return;
   }
@@ -1431,6 +1431,9 @@ void Assembler::bind(InstImm* inst, uintptr_t branch, uintptr_t target) {
     Instruction* i4 = i3->next();
     Instruction* i5 = i4->next();
     Instruction* i6 = i5->next();
+    Instruction* i7 = i6->next();
+    Instruction* i8 = i7->next();
+    Instruction* i9 = i8->next();
 
     switch (tag) {
       case BCTag: {
@@ -1447,6 +1450,9 @@ void Assembler::bind(InstImm* inst, uintptr_t branch, uintptr_t target) {
           i4->makeNop();
           i5->makeNop();
           i6->makeNop();
+          i7->makeNop();
+          i8->makeNop();
+          i9->makeNop();
           return;
         }
         // Try short b (unconditional).
@@ -1458,20 +1464,23 @@ void Assembler::bind(InstImm* inst, uintptr_t branch, uintptr_t target) {
           i4->makeNop();
           i5->makeNop();
           i6->makeNop();
+          i7->makeNop();
+          i8->makeNop();
+          i9->makeNop();
           return;
         }
         // Long: WriteLoad64 to SecondScratchReg + mtctr + bctr.
         addLongJump(BufferOffset(branch), BufferOffset(target));
         WriteLoad64Instructions(i0, SecondScratchReg,
                                 LabelBase::INVALID_OFFSET);
-        i5->makeOp_mtctr(SecondScratchReg);
-        i6->makeOp_bctr();
+        i8->makeOp_mtctr(SecondScratchReg);
+        i9->makeOp_bctr();
         break;
       }
       case CallTag: {
-        // For calls, the actual call instruction goes at inst[6] and
+        // For calls, the actual call instruction goes at inst[9] and
         // the return address must be after the stanza.
-        intptr_t callOffset = offset - 6 * (intptr_t)sizeof(uint32_t);
+        intptr_t callOffset = offset - 9 * (intptr_t)sizeof(uint32_t);
         if (JOffImm26::IsInRange(callOffset)) {
           i0->makeNop();
           i1->makeNop();
@@ -1479,15 +1488,18 @@ void Assembler::bind(InstImm* inst, uintptr_t branch, uintptr_t target) {
           i3->makeNop();
           i4->makeNop();
           i5->makeNop();
-          i6->setData(PPC_b | JOffImm26(callOffset).encode() | LinkB);
+          i6->makeNop();
+          i7->makeNop();
+          i8->makeNop();
+          i9->setData(PPC_b | JOffImm26(callOffset).encode() | LinkB);
           return;
         }
         // Long: WriteLoad64 to SecondScratchReg + mtctr + bctrl.
         addLongJump(BufferOffset(branch), BufferOffset(target));
         WriteLoad64Instructions(i0, SecondScratchReg,
                                 LabelBase::INVALID_OFFSET);
-        i5->makeOp_mtctr(SecondScratchReg);
-        i6->makeOp_bctr(LinkB);
+        i8->makeOp_mtctr(SecondScratchReg);
+        i9->makeOp_bctr(LinkB);
         break;
       }
       case BTag: {
@@ -1499,14 +1511,17 @@ void Assembler::bind(InstImm* inst, uintptr_t branch, uintptr_t target) {
           i4->makeNop();
           i5->makeNop();
           i6->makeNop();
+          i7->makeNop();
+          i8->makeNop();
+          i9->makeNop();
           return;
         }
         // Long: WriteLoad64 to SecondScratchReg + mtctr + bctr.
         addLongJump(BufferOffset(branch), BufferOffset(target));
         WriteLoad64Instructions(i0, SecondScratchReg,
                                 LabelBase::INVALID_OFFSET);
-        i5->makeOp_mtctr(SecondScratchReg);
-        i6->makeOp_bctr();
+        i8->makeOp_mtctr(SecondScratchReg);
+        i9->makeOp_bctr();
         break;
       }
       default:
@@ -1590,12 +1605,14 @@ void Assembler::processCodeLabels(uint8_t* rawCode) {
 }
 
 // ========================================================================
-// Load64 instruction sequence (5 instructions):
-//   addis  reg, r0, upper16(value >> 32)   // lis
-//   ori    reg, reg, lower16(value >> 32)
-//   rldicr reg, reg, 32, 31                // shift left 32
-//   oris   reg, reg, upper16(value)
-//   ori    reg, reg, lower16(value)
+// Load64 instruction sequence (8 slots, literal pool format):
+//   [0] mflr r0            — save LR
+//   [1] bcl 20,31,.+4      — LR = address of [2]
+//   [2] mflr rD            — rD = address of [2]
+//   [3] mtlr r0            — restore LR
+//   [4] ld rD, 16(rD)      — load from [6..7] (offset = 24 - 8 = 16)
+//   [5] b .+12             — skip data
+//   [6..7] .quad VALUE     — 8-byte data
 // ========================================================================
 
 /* static */
@@ -1605,63 +1622,47 @@ void Assembler::WriteLoad64Instructions(Instruction* inst0, Register reg,
   Instruction* i2 = i1->next();
   Instruction* i3 = i2->next();
   Instruction* i4 = i3->next();
+  Instruction* i5 = i4->next();
 
-  // addis reg, r0, upper16(value >> 32)
-  *inst0 =
-      InstImm(PPC_addis, reg, r0, Imm16::Upper(Imm32(value >> 32)).encode());
-  // ori reg, reg, lower16(value >> 32)
-  *i1 = InstImm(PPC_ori, reg, reg, Imm16::Lower(Imm32(value >> 32)).encode());
-  // rldicr reg, reg, 32, 31
-  // MD-form: sh=32 (split: low5=0, high1=1), mb=31 (split: low5=31, high1=0)
-  // Encoding: ((sh_lo & 0x1f) << 11) | ((mb_lo & 0x1f) << 6) | (mb_hi << 5) |
-  //           ((sh_hi & 0x1) << 1)
-  // = (0 << 11) | (31 << 6) | (0 << 5) | (1 << 1) = 0x7C2
-  *i2 = InstImm(PPC_rldicr, reg, reg, 0x7C2);
-  // oris reg, reg, upper16(value)
-  *i3 = InstImm(PPC_oris, reg, reg, Imm16::Upper(Imm32(value)).encode());
-  // ori reg, reg, lower16(value)
-  *i4 = InstImm(PPC_ori, reg, reg, Imm16::Lower(Imm32(value)).encode());
+  // [0] mflr r0
+  inst0->setData(PPC_mfspr | (r0.code() << 21) | PPC_SPR(spr_lr));
+  // [1] bcl 20,31,.+4
+  i1->setData(0x42800005);
+  // [2] mflr rD
+  i2->setData(PPC_mfspr | (reg.code() << 21) | PPC_SPR(spr_lr));
+  // [3] mtlr r0
+  i3->setData(PPC_mtspr | (r0.code() << 21) | PPC_SPR(spr_lr));
+  // [4] ld rD, 16(rD)
+  i4->setData(PPC_ld | (reg.code() << 21) | (reg.code() << 16) | 16);
+  // [5] b .+12
+  i5->setData(PPC_b | (12 & 0x03FFFFFC));
+
+  // [6..7] .quad VALUE (store as two 32-bit words, little-endian order)
+  Instruction* i6 = i5->next();
+  i6->setData((uint32_t)(value & 0xFFFFFFFF));       // low 32 at lower addr
+  Instruction* i7 = i6->next();
+  i7->setData((uint32_t)(value >> 32));               // high 32 at higher addr
 }
 
 /* static */
 uint64_t Assembler::ExtractLoad64Value(Instruction* inst0) {
-  InstImm* i0 = (InstImm*)inst0;
-  InstImm* i1 = (InstImm*)i0->next();
-  InstImm* i2 = (InstImm*)i1->next();
-  InstImm* i3 = (InstImm*)i2->next();
-  InstImm* i4 = (InstImm*)i3->next();
+  // The 8-byte value is at inst0[6..7].
+  Instruction* i6 = inst0 + 6;
+  Instruction* i7 = inst0 + 7;
 
-  MOZ_ASSERT(i0->isOpcode(PPC_addis));
-  MOZ_ASSERT(i1->isOpcode(PPC_ori));
-  MOZ_ASSERT(i2->isOpcode(PPC_rldicr));
-  MOZ_ASSERT(i3->isOpcode(PPC_oris));
-  MOZ_ASSERT(i4->isOpcode(PPC_ori));
-
-  uint64_t hi16 = i0->extractImm16Value();
-  uint64_t lo16 = i1->extractImm16Value();
-  uint64_t ohi16 = i3->extractImm16Value();
-  uint64_t olo16 = i4->extractImm16Value();
-
-  return (hi16 << 48) | (lo16 << 32) | (ohi16 << 16) | olo16;
+  uint64_t lo = (uint64_t)i6->encode();   // low 32 at lower addr
+  uint64_t hi = (uint64_t)i7->encode();   // high 32 at higher addr
+  return (hi << 32) | lo;
 }
 
 /* static */
 void Assembler::UpdateLoad64Value(Instruction* inst0, uint64_t value) {
-  InstImm* i0 = (InstImm*)inst0;
-  InstImm* i1 = (InstImm*)i0->next();
-  // i2 (rldicr) stays unchanged.
-  InstImm* i3 = (InstImm*)((Instruction*)i1->next())->next();
-  InstImm* i4 = (InstImm*)i3->next();
+  // Just write the 8-byte data at inst0[6..7].
+  Instruction* i6 = inst0 + 6;
+  Instruction* i7 = inst0 + 7;
 
-  MOZ_ASSERT(i0->isOpcode(PPC_addis));
-  MOZ_ASSERT(i1->isOpcode(PPC_ori));
-  MOZ_ASSERT(i3->isOpcode(PPC_oris));
-  MOZ_ASSERT(i4->isOpcode(PPC_ori));
-
-  i0->setImm16(Imm16::Upper(Imm32(value >> 32)).encode());
-  i1->setImm16(Imm16::Lower(Imm32(value >> 32)).encode());
-  i3->setImm16(Imm16::Upper(Imm32(value)).encode());
-  i4->setImm16(Imm16::Lower(Imm32(value)).encode());
+  i6->setData((uint32_t)(value & 0xFFFFFFFF));       // low 32 at lower addr
+  i7->setData((uint32_t)(value >> 32));               // high 32 at higher addr
 }
 
 // ========================================================================
@@ -1670,8 +1671,8 @@ void Assembler::UpdateLoad64Value(Instruction* inst0, uint64_t value) {
 
 /* static */
 uint32_t Assembler::PatchWrite_NearCallSize() {
-  // 5 instructions for Load64 + mtctr + bctrl = 7 instructions.
-  return 7 * sizeof(uint32_t);
+  // 8 instructions for Load64 + mtctr + bctrl = 10 instructions.
+  return 10 * sizeof(uint32_t);
 }
 
 /* static */
@@ -1682,9 +1683,9 @@ void Assembler::PatchWrite_NearCall(CodeLocationLabel start,
 
   Assembler::WriteLoad64Instructions(inst, SavedScratchRegister,
                                      (uint64_t)dest);
-  inst[5].makeOp_mtctr(SavedScratchRegister);
-  inst[6].makeOp_bctr(LinkB);
-  FlushICache(inst, 7 * sizeof(Instruction));
+  inst[8].makeOp_mtctr(SavedScratchRegister);
+  inst[9].makeOp_bctr(LinkB);
+  FlushICache(inst, 10 * sizeof(Instruction));
 }
 
 /* static */
@@ -1709,34 +1710,34 @@ void Assembler::PatchDataWithValueCheck(CodeLocationLabel label,
   MOZ_ASSERT(value == uint64_t(expectedValue.value));
 
   Assembler::UpdateLoad64Value(inst, uint64_t(newValue.value));
-  FlushICache(inst, 5 * sizeof(Instruction));
+  FlushICache(inst, 8 * sizeof(Instruction));
 }
 
 // ToggleCall toggles the call portion of a toggledCall stanza.
-// Layout: 5 load64 instructions + mtctr + bctrl (7 total).
+// Layout: 8 load64 instructions + mtctr + bctrl (10 total).
 // We toggle the last two instructions (mtctr/bctrl vs nop/nop).
-// ToggleToJmp/ToggleToCmp use ori/b opcode swap for toggling jumps.
+// The register is extracted from inst[2] (mflr rD) at bits 21-25.
 
 /* static */
 void Assembler::ToggleCall(CodeLocationLabel inst_, bool enabled) {
   Instruction* i0 = (Instruction*)inst_.raw();
-  Instruction* i4 = (Instruction*)(inst_.raw() + 4 * sizeof(uint32_t));
-  Instruction* i5 = (Instruction*)(inst_.raw() + 5 * sizeof(uint32_t));
-  Instruction* i6 = (Instruction*)(inst_.raw() + 6 * sizeof(uint32_t));
+  Instruction* i2 = (Instruction*)(inst_.raw() + 2 * sizeof(uint32_t));
+  Instruction* i8 = (Instruction*)(inst_.raw() + 8 * sizeof(uint32_t));
+  Instruction* i9 = (Instruction*)(inst_.raw() + 9 * sizeof(uint32_t));
 
-  MOZ_ASSERT(i0->isOpcode(PPC_addis));
+  MOZ_ASSERT(i0->encode() == (PPC_mfspr | (r0.code() << 21) | PPC_SPR(spr_lr)));
 
   if (enabled) {
-    MOZ_ASSERT(i5->encode() == NopInst);
-    MOZ_ASSERT(i6->encode() == NopInst);
-    Register scratch = Register::FromCode(i4->extractRA());
-    i5->setData(PPC_mtspr | (scratch.code() << 21) | PPC_SPR(spr_ctr));
-    i6->setData((uint32_t)PPC_bctr | (uint32_t)LinkB);
+    MOZ_ASSERT(i8->encode() == NopInst);
+    MOZ_ASSERT(i9->encode() == NopInst);
+    Register scratch = Register::FromCode((i2->encode() >> 21) & 0x1f);
+    i8->setData(PPC_mtspr | (scratch.code() << 21) | PPC_SPR(spr_ctr));
+    i9->setData((uint32_t)PPC_bctr | (uint32_t)LinkB);
   } else {
-    i5->setData(NopInst);
-    i6->setData(NopInst);
+    i8->setData(NopInst);
+    i9->setData(NopInst);
   }
-  FlushICache(i5, 2 * sizeof(Instruction));
+  FlushICache(i8, 2 * sizeof(Instruction));
 }
 
 // toggledJump emits a trap stanza via jump(label). After binding, the first

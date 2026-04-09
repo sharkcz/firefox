@@ -526,6 +526,9 @@ CodeOffset MacroAssembler::sub32FromStackPtrWithPatch(Register dest) {
   writeInst(NopInst);
   writeInst(NopInst);
   writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
+  writeInst(NopInst);
   WriteLoad64Instructions((Instruction*)editSrc(bo), dest, 0);
   as_subf(dest, dest, StackPointer);
   return offset;

@@ -268,6 +268,9 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     writeInst(NopInst);
     writeInst(NopInst);
     writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
     WriteLoad64Instructions((Instruction*)editSrc(bo), dest,
                             LabelBase::INVALID_OFFSET);
     label->patchAt()->bind(bo.getOffset());
@@ -310,6 +313,9 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       writeInst(NopInst);
       writeInst(NopInst);
       writeInst(NopInst);
+      writeInst(NopInst);
+      writeInst(NopInst);
+      writeInst(NopInst);
       WriteLoad64Instructions((Instruction*)editSrc(bo), dest,
                               (uint64_t)imm.value);
     }
@@ -324,11 +330,17 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     writeInst(NopInst);
     writeInst(NopInst);
     writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
     WriteLoad64Instructions((Instruction*)editSrc(bo), dest, (uint64_t)-1);
   }
   void movePtr(ImmGCPtr imm, Register dest) {
     Assembler::writeDataRelocation(imm);
     BufferOffset bo = writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
     writeInst(NopInst);
     writeInst(NopInst);
     writeInst(NopInst);
@@ -361,6 +373,9 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     writeInst(NopInst);
     writeInst(NopInst);
     writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
     WriteLoad64Instructions((Instruction*)editSrc(boLoad), scratch,
                             (uint64_t)uintptr_t(c->raw()));
     xs_mtctr(scratch);
@@ -382,6 +397,9 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     }
     BufferOffset bo = xs_trap_tagged(BTag);
     writeInst(label->used() ? label->offset() : LabelBase::INVALID_OFFSET);
+    writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
     writeInst(NopInst);
     writeInst(NopInst);
     writeInst(NopInst);
@@ -411,6 +429,9 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     writeInst(NopInst);
     writeInst(NopInst);
     writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
     WriteLoad64Instructions((Instruction*)editSrc(boLoad), SecondScratchReg,
                             (uint64_t)uintptr_t(ptr.value));
     xs_mtctr(SecondScratchReg);
@@ -436,8 +457,11 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
         return;
       }
       // Long conditional branch for bound label.
-      as_bc((int16_t)8, InvertCondition(cond));
+      as_bc((int16_t)44, InvertCondition(cond));
       BufferOffset boLoad = writeInst(NopInst);
+      writeInst(NopInst);
+      writeInst(NopInst);
+      writeInst(NopInst);
       writeInst(NopInst);
       writeInst(NopInst);
       writeInst(NopInst);
@@ -449,9 +473,12 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       return;
     }
     // Forward reference: emit BCTag stanza.
-    as_bc((int16_t)8, InvertCondition(cond));
+    as_bc((int16_t)44, InvertCondition(cond));
     BufferOffset bo = xs_trap_tagged(BCTag);
     writeInst(label->used() ? label->offset() : LabelBase::INVALID_OFFSET);
+    writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
     writeInst(NopInst);
     writeInst(NopInst);
     writeInst(NopInst);
@@ -711,6 +738,9 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   CodeOffset movWithPatch(ImmWord imm, Register dest) {
     CodeOffset offset = CodeOffset(currentOffset());
     BufferOffset bo = writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
     writeInst(NopInst);
     writeInst(NopInst);
     writeInst(NopInst);
@@ -1704,8 +1734,8 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     return ret;
   }
   CodeOffset toggledCall(JitCode* target, bool enabled);
-  // 5 instructions for load64 + mtctr + bctrl = 7 instructions total.
-  static size_t ToggledCallSize(uint8_t* code) { return 7 * sizeof(uint32_t); }
+  // 8 instructions for load64 + mtctr + bctrl = 10 instructions total.
+  static size_t ToggledCallSize(uint8_t* code) { return 10 * sizeof(uint32_t); }
 
   void checkStackAlignment() {}
 
