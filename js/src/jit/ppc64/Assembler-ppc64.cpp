@@ -1745,7 +1745,7 @@ void Assembler::ToggleCall(CodeLocationLabel inst_, bool enabled) {
 //   ori r0,r0,imm:  [011000][00000][00000][UI:16]
 // For short forward jumps (offset < 64KB), bits 25:16 of LI are 0, so
 // swapping the opcode preserves the offset in the lower 16 bits.
-// ori r0,r0,X is effectively a nop (writes to ScratchRegister).
+// ori r0,r0,X is effectively a nop (writes to r0).
 
 /* static */
 void Assembler::ToggleToJmp(CodeLocationLabel inst_) {

@@ -75,11 +75,11 @@ template <typename AddrType>
 inline void EmitPreBarrier(MacroAssembler& masm, const AddrType& addr,
                            MIRType type) {
   // On PPC64, LR is clobbered by guardedCallPreBarrier. Save it first.
-  masm.xs_mflr(ScratchRegister);
-  masm.push(ScratchRegister);
+  masm.xs_mflr(r0);
+  masm.push(r0);
   masm.guardedCallPreBarrier(addr, type);
-  masm.pop(ScratchRegister);
-  masm.xs_mtlr(ScratchRegister);
+  masm.pop(r0);
+  masm.xs_mtlr(r0);
 }
 
 inline void EmitStubGuardFailure(MacroAssembler& masm) {

@@ -768,7 +768,7 @@ static void GenerateCallablePrologue(MacroAssembler& masm, uint32_t* entry) {
                    js::jit::r11);
       masm.as_cmpdi(js::jit::r11, 0);
       masm.ma_b(Assembler::Equal, &ok);
-      masm.as_andi_rc(ScratchRegister, js::jit::r11, wasm::ExitFPTag);
+      masm.as_andi_rc(js::jit::r0, js::jit::r11, wasm::ExitFPTag);
       masm.ma_b(Assembler::NotEqual, &ok);
       masm.as_cmpld(js::jit::r11, StackPointer);
       masm.ma_b(Assembler::GreaterThanOrEqual, &ok);
@@ -885,7 +885,7 @@ static void GenerateCallableEpilogue(MacroAssembler& masm, unsigned framePushed,
     masm.ma_b(Assembler::Equal, &ok);
     // Skip if callerFP has ExitFPTag (bit 0 set) — it's an exit frame ptr.
     // andi. sets CR0 based on the result; write to r0 to avoid clobbering r11.
-    masm.as_andi_rc(ScratchRegister, js::jit::r11, wasm::ExitFPTag);
+    masm.as_andi_rc(js::jit::r0, js::jit::r11, wasm::ExitFPTag);
     masm.ma_b(Assembler::NotEqual, &ok);
     // Skip if callerFP >= SP (unsigned) — looks like a valid stack address.
     masm.as_cmpld(js::jit::r11, StackPointer);
@@ -896,16 +896,16 @@ static void GenerateCallableEpilogue(MacroAssembler& masm, unsigned framePushed,
   }
 #  endif
   // Load RA and FP from the Frame while it's still on the stack.
-  // Using r0 (ScratchRegister) for RA is safe: it's volatile, used as
+  // Using r0 (js::jit::r0) for RA is safe: it's volatile, used as
   // RT (not base), and we're in an epilogue where it's not live.
   masm.loadPtr(Address(StackPointer, Frame::returnAddressOffset()),
-               ScratchRegister);
+               js::jit::r0);
   masm.loadPtr(Address(StackPointer, Frame::callerFPOffset()), FramePointer);
   poppedFP = masm.currentOffset();
 
   masm.addToStackPtr(Imm32(sizeof(Frame)));
   *ret = masm.currentOffset();
-  masm.xs_mtlr(ScratchRegister);
+  masm.xs_mtlr(js::jit::r0);
   masm.as_blr();
 
 #elif defined(JS_CODEGEN_ARM64)
@@ -1648,13 +1648,13 @@ void wasm::GenerateJitEntryEpilogue(MacroAssembler& masm,
   // Load RA and FP from the frame while it's still on the stack, then
   // pop the frame, restore LR, and return.
   masm.loadPtr(Address(StackPointer, Frame::returnAddressOffset()),
-               ScratchRegister);
+               js::jit::r0);
   masm.loadPtr(Address(StackPointer, Frame::callerFPOffset()), FramePointer);
   poppedFP = masm.currentOffset();
 
   masm.addToStackPtr(Imm32(sizeof(Frame)));
   offsets->ret = masm.currentOffset();
-  masm.xs_mtlr(ScratchRegister);
+  masm.xs_mtlr(js::jit::r0);
   masm.as_blr();
 #else
   // Forbid pools for the same reason as described in GenerateCallablePrologue.

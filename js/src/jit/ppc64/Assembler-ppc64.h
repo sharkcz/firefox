@@ -102,10 +102,7 @@ static constexpr FloatRegister ReturnSimd128Reg = InvalidFloatReg;
 // r16 is non-volatile and non-allocatable, used as a saved scratch.
 static constexpr Register SavedScratchRegister = r16;
 
-// r0 cannot be used as a base register in load/store.
-static constexpr Register ScratchRegister = r0;
 static constexpr Register SecondScratchReg = r12;
-static constexpr Register ThirdScratchReg = r11;
 
 static constexpr FloatRegister ScratchFloat32Reg{FloatRegisters::f0,
                                                  FloatRegisters::Single};

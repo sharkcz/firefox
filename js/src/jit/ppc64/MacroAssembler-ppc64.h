@@ -46,10 +46,40 @@ struct ImmTag : public Imm32 {
   explicit ImmTag(JSValueTag tag) : Imm32(tag) {}
 };
 
-class ScratchTagScope : public AutoRegisterScope {
+class ScratchTagScope {
+  UseScratchRegisterScope temps_;
+  Register scratch_;
+  bool owned_;
+  mozilla::DebugOnly<bool> released_;
+
  public:
-  ScratchTagScope(MacroAssembler& masm, const ValueOperand&)
-      : AutoRegisterScope(masm, ScratchRegister) {}
+  ScratchTagScope(Assembler& masm, const ValueOperand&)
+      : temps_(masm), owned_(true), released_(false) {
+    scratch_ = temps_.Acquire();
+  }
+
+  operator Register() {
+    MOZ_ASSERT(!released_);
+    return scratch_;
+  }
+
+  void release() {
+    MOZ_ASSERT(!released_);
+    released_ = true;
+    if (owned_) {
+      temps_.Release(scratch_);
+      owned_ = false;
+    }
+  }
+
+  void reacquire() {
+    MOZ_ASSERT(released_);
+    released_ = false;
+    if (!owned_) {
+      scratch_ = temps_.Acquire();
+      owned_ = true;
+    }
+  }
 };
 
 class ScratchTagScopeRelease {
@@ -597,28 +627,17 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
 
   Condition ma_cmp(Register lhs, ImmTag rhs, Condition cond) {
     // Tag values on PUNBOX64 are 17-bit (0x1FFF0+), too large for 16-bit
-    // signed or unsigned immediates.  Prefer ScratchRegister (r0) for the
-    // immediate to avoid acquiring from the scratch pool, but fall back to
-    // the pool when lhs is r0 to avoid clobbering it.
+    // signed or unsigned immediates.
     Condition base =
         static_cast<Condition>(cond & ~(ConditionUnsigned | ConditionZero));
     bool isUnsigned = (cond & ConditionUnsigned) != 0;
-    if (lhs == ScratchRegister) {
-      UseScratchRegisterScope temps(*this);
-      Register scratch = temps.Acquire();
-      move32(Imm32(rhs.value), scratch);
-      if (isUnsigned) {
-        as_cmpld(lhs, scratch);
-      } else {
-        as_cmpd(lhs, scratch);
-      }
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    move32(Imm32(rhs.value), scratch);
+    if (isUnsigned) {
+      as_cmpld(lhs, scratch);
     } else {
-      move32(Imm32(rhs.value), ScratchRegister);
-      if (isUnsigned) {
-        as_cmpld(lhs, ScratchRegister);
-      } else {
-        as_cmpd(lhs, ScratchRegister);
-      }
+      as_cmpd(lhs, scratch);
     }
     return base;
   }
@@ -867,15 +886,17 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   void boxValue(JSValueType type, Register src, Register dest) {
     MOZ_ASSERT(src != dest);
     MOZ_ASSERT(type != JSVAL_TYPE_UNDEFINED && type != JSVAL_TYPE_NULL);
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
     if (type == JSVAL_TYPE_INT32 || type == JSVAL_TYPE_BOOLEAN ||
         type == JSVAL_TYPE_MAGIC) {
       as_rldicl(dest, src, 0, 32);  // zero-extend payload to 32 bits
-      movePtr(ImmShiftedTag(type), ScratchRegister);
-      as_or_(dest, dest, ScratchRegister);
+      movePtr(ImmShiftedTag(type), scratch);
+      as_or_(dest, dest, scratch);
     } else {
-      movePtr(ImmShiftedTag(type), ScratchRegister);
+      movePtr(ImmShiftedTag(type), scratch);
       xs_mr(dest, src);
-      as_or_(dest, dest, ScratchRegister);
+      as_or_(dest, dest, scratch);
     }
   }
   void boxValue(Register type, Register src, Register dest) {
@@ -1327,7 +1348,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   }
   [[nodiscard]] Register extractTag(const BaseIndex& address,
                                     Register scratch) {
-    if (scratch == ScratchRegister) {
+    if (scratch == r0) {
       // r0 cannot be used as a base register in D-form/X-form loads,
       // so we need a separate temp for the intermediate address.
       UseScratchRegisterScope temps(*this);

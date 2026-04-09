@@ -108,8 +108,12 @@ bool CodeGeneratorPPC64::generateOutOfLineCode() {
 
     // Frame size is stored in LR and pushed by GenerateBailoutThunk
     // (via PushBailoutFrame -> pushReturnAddress -> mflr).
-    masm.movePtr(ImmWord(frameSize()), ScratchRegister);
-    masm.xs_mtlr(ScratchRegister);
+    {
+      UseScratchRegisterScope temps(masm);
+      Register scratch = temps.Acquire();
+      masm.movePtr(ImmWord(frameSize()), scratch);
+      masm.xs_mtlr(scratch);
+    }
 
     TrampolinePtr handler = gen->jitRuntime()->getGenericBailoutHandler();
     masm.jump(handler);
@@ -576,9 +580,12 @@ void CodeGenerator::visitMulI(LMulI* ins) {
     Label done;
     masm.branchPtr(Assembler::NotEqual, dest, ImmWord(0), &done);
     // Result is 0. Check if lhs|rhs was negative.
-    masm.as_or_(ScratchRegister, lhs, rhsReg);
-    bailoutCmp32(Assembler::Signed, ScratchRegister, ScratchRegister,
-                 ins->snapshot());
+    {
+      UseScratchRegisterScope temps(masm);
+      Register scratch = temps.Acquire();
+      masm.as_or_(scratch, lhs, rhsReg);
+      bailoutCmp32(Assembler::Signed, scratch, scratch, ins->snapshot());
+    }
     masm.bind(&done);
   }
 }
@@ -685,7 +692,8 @@ void CodeGenerator::visitDivI(LDivI* ins) {
 void CodeGenerator::visitDivPowTwoI(LDivPowTwoI* ins) {
   Register lhs = ToRegister(ins->numerator());
   Register dest = ToRegister(ins->output());
-  Register tmp = ScratchRegister;
+  UseScratchRegisterScope temps(masm);
+  Register tmp = temps.Acquire();
   int32_t shift = ins->shift();
 
   if (shift != 0) {
@@ -722,7 +730,8 @@ void CodeGenerator::visitModI(LModI* ins) {
   Register lhs = ToRegister(ins->lhs());
   Register rhs = ToRegister(ins->rhs());
   Register dest = ToRegister(ins->output());
-  Register temp = ScratchRegister;
+  UseScratchRegisterScope temps(masm);
+  Register temp = temps.Acquire();
   MMod* mir = ins->mir();
   Label done;
 
@@ -853,7 +862,8 @@ void CodeGenerator::visitUDivOrMod(LUDivOrMod* ins) {
   Register lhs = ToRegister(ins->lhs());
   Register rhs = ToRegister(ins->rhs());
   Register output = ToRegister(ins->output());
-  Register temp = ScratchRegister;
+  UseScratchRegisterScope temps(masm);
+  Register temp = temps.Acquire();
   Label done;
 
   // Division by zero check.

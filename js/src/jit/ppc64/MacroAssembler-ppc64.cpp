@@ -2109,12 +2109,12 @@ static void CompareExchange(MacroAssembler& masm,
                   FaultingCodeOffset(masm.currentOffset()));
     }
 
-    masm.as_lwarx(output, ScratchRegister, scratch);
+    masm.as_lwarx(output, r0, scratch);
     masm.as_extsw(scratch2, oldval);
     masm.ma_cmp(output, scratch2, Assembler::NotEqual, /* is32bit */ true);
     masm.ma_b(Assembler::NotEqual, &end);
     masm.xs_mr(scratch2, newval);
-    masm.as_stwcx(scratch2, ScratchRegister, scratch);
+    masm.as_stwcx(scratch2, r0, scratch);
     masm.ma_b(Assembler::NotEqual, &again);
 
     masm.memoryBarrierAfter(sync);
@@ -2142,7 +2142,7 @@ static void CompareExchange(MacroAssembler& masm,
                 FaultingCodeOffset(masm.currentOffset()));
   }
 
-  masm.as_lwarx(scratch2, ScratchRegister, scratch);
+  masm.as_lwarx(scratch2, r0, scratch);
 
   masm.as_srw(output, scratch2, offsetTemp);
 
@@ -2175,7 +2175,7 @@ static void CompareExchange(MacroAssembler& masm,
   masm.as_and_(scratch2, scratch2, maskTemp);
   masm.as_or_(scratch2, scratch2, valueTemp);
 
-  masm.as_stwcx(scratch2, ScratchRegister, scratch);
+  masm.as_stwcx(scratch2, r0, scratch);
 
   masm.ma_b(Assembler::NotEqual, &again);
 
@@ -2209,12 +2209,12 @@ static void CompareExchange64(MacroAssembler& masm,
                 FaultingCodeOffset(masm.currentOffset()));
   }
 
-  masm.as_ldarx(output.reg, ScratchRegister, scratch);
+  masm.as_ldarx(output.reg, r0, scratch);
 
   masm.ma_cmp(output.reg, expect.reg, Assembler::NotEqual);
   masm.ma_b(Assembler::NotEqual, &exit);
   masm.movePtr(replace.reg, scratch2);
-  masm.as_stdcx(scratch2, ScratchRegister, scratch);
+  masm.as_stdcx(scratch2, r0, scratch);
   masm.ma_b(Assembler::NotEqual, &tryAgain);
 
   masm.memoryBarrierAfter(sync);
@@ -2262,9 +2262,9 @@ static void AtomicExchange(MacroAssembler& masm,
                   FaultingCodeOffset(masm.currentOffset()));
     }
 
-    masm.as_lwarx(output, ScratchRegister, memTemp);
+    masm.as_lwarx(output, r0, memTemp);
     masm.xs_mr(scratch, value);
-    masm.as_stwcx(scratch, ScratchRegister, memTemp);
+    masm.as_stwcx(scratch, r0, memTemp);
     masm.ma_b(Assembler::NotEqual, &again);
 
     masm.memoryBarrierAfter(sync);
@@ -2300,11 +2300,11 @@ static void AtomicExchange(MacroAssembler& masm,
                 FaultingCodeOffset(masm.currentOffset()));
   }
 
-  masm.as_lwarx(output, ScratchRegister, memTemp);
+  masm.as_lwarx(output, r0, memTemp);
   masm.as_and_(scratch, output, maskTemp);
   masm.as_or_(scratch, scratch, valueTemp);
 
-  masm.as_stwcx(scratch, ScratchRegister, memTemp);
+  masm.as_stwcx(scratch, r0, memTemp);
 
   masm.ma_b(Assembler::NotEqual, &again);
 
@@ -2354,10 +2354,10 @@ static void AtomicExchange64(MacroAssembler& masm,
                 FaultingCodeOffset(masm.currentOffset()));
   }
 
-  masm.as_ldarx(output.reg, ScratchRegister, scratch);
+  masm.as_ldarx(output.reg, r0, scratch);
 
   masm.movePtr(value.reg, scratch2);
-  masm.as_stdcx(scratch2, ScratchRegister, scratch);
+  masm.as_stdcx(scratch2, r0, scratch);
   masm.ma_b(Assembler::NotEqual, &tryAgain);
 
   masm.memoryBarrierAfter(sync);
@@ -2403,7 +2403,7 @@ static void AtomicFetchOp(MacroAssembler& masm,
                   FaultingCodeOffset(masm.currentOffset()));
     }
 
-    masm.as_lwarx(output, ScratchRegister, memTemp);
+    masm.as_lwarx(output, r0, memTemp);
 
     switch (op) {
       case AtomicOp::Add:
@@ -2425,7 +2425,7 @@ static void AtomicFetchOp(MacroAssembler& masm,
         MOZ_CRASH();
     }
 
-    masm.as_stwcx(scratch, ScratchRegister, memTemp);
+    masm.as_stwcx(scratch, r0, memTemp);
     masm.ma_b(Assembler::NotEqual, &again);
 
     masm.memoryBarrierAfter(sync);
@@ -2452,7 +2452,7 @@ static void AtomicFetchOp(MacroAssembler& masm,
                 FaultingCodeOffset(masm.currentOffset()));
   }
 
-  masm.as_lwarx(scratch, ScratchRegister, memTemp);
+  masm.as_lwarx(scratch, r0, memTemp);
   masm.as_srw(output, scratch, offsetTemp);
 
   switch (op) {
@@ -2489,7 +2489,7 @@ static void AtomicFetchOp(MacroAssembler& masm,
   masm.as_and_(scratch, scratch, maskTemp);
   masm.as_or_(scratch, scratch, valueTemp);
 
-  masm.as_stwcx(scratch, ScratchRegister, memTemp);
+  masm.as_stwcx(scratch, r0, memTemp);
 
   masm.ma_b(Assembler::NotEqual, &again);
 
@@ -2535,7 +2535,7 @@ static void AtomicFetchOp64(MacroAssembler& masm,
                 FaultingCodeOffset(masm.currentOffset()));
   }
 
-  masm.as_ldarx(output.reg, ScratchRegister, scratch);
+  masm.as_ldarx(output.reg, r0, scratch);
 
   switch (op) {
     case AtomicOp::Add:
@@ -2557,7 +2557,7 @@ static void AtomicFetchOp64(MacroAssembler& masm,
       MOZ_CRASH();
   }
 
-  masm.as_stdcx(temp.reg, ScratchRegister, scratch);
+  masm.as_stdcx(temp.reg, r0, scratch);
   masm.ma_b(Assembler::NotEqual, &tryAgain);
 
   masm.memoryBarrierAfter(sync);
@@ -2601,7 +2601,7 @@ static void AtomicEffectOp(MacroAssembler& masm,
                   FaultingCodeOffset(masm.currentOffset()));
     }
 
-    masm.as_lwarx(scratch2, ScratchRegister, scratch);
+    masm.as_lwarx(scratch2, r0, scratch);
 
     switch (op) {
       case AtomicOp::Add:
@@ -2623,7 +2623,7 @@ static void AtomicEffectOp(MacroAssembler& masm,
         MOZ_CRASH();
     }
 
-    masm.as_stwcx(scratch2, ScratchRegister, scratch);
+    masm.as_stwcx(scratch2, r0, scratch);
     masm.ma_b(Assembler::NotEqual, &again);
 
     masm.memoryBarrierAfter(sync);
@@ -2648,7 +2648,7 @@ static void AtomicEffectOp(MacroAssembler& masm,
                 FaultingCodeOffset(masm.currentOffset()));
   }
 
-  masm.as_lwarx(scratch2, ScratchRegister, scratch);
+  masm.as_lwarx(scratch2, r0, scratch);
   masm.as_srw(valueTemp, scratch2, offsetTemp);
 
   switch (op) {
@@ -2685,7 +2685,7 @@ static void AtomicEffectOp(MacroAssembler& masm,
   masm.as_and_(scratch2, scratch2, maskTemp);
   masm.as_or_(scratch2, scratch2, valueTemp);
 
-  masm.as_stwcx(scratch2, ScratchRegister, scratch);
+  masm.as_stwcx(scratch2, r0, scratch);
 
   masm.ma_b(Assembler::NotEqual, &again);
 

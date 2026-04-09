@@ -2776,7 +2776,7 @@ void MacroAssembler::spectreBoundsCheckPtr(Register index,
 
 FaultingCodeOffset MacroAssembler::storeFloat32(FloatRegister src,
                                                 const Address& addr) {
-  MOZ_ASSERT(addr.base != ScratchRegister);
+  MOZ_ASSERT(addr.base != r0);
   if (is_intN(addr.offset, 16)) {
     return FaultingCodeOffset(as_stfs(src, addr.base, addr.offset).getOffset());
   }
@@ -2796,7 +2796,7 @@ FaultingCodeOffset MacroAssembler::storeFloat32(FloatRegister src,
 
 FaultingCodeOffset MacroAssembler::storeDouble(FloatRegister src,
                                                const Address& addr) {
-  MOZ_ASSERT(addr.base != ScratchRegister);
+  MOZ_ASSERT(addr.base != r0);
   if (is_intN(addr.offset, 16)) {
     return FaultingCodeOffset(as_stfd(src, addr.base, addr.offset).getOffset());
   }

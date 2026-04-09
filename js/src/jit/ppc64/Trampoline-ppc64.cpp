@@ -97,8 +97,8 @@ static void GenerateReturn(MacroAssembler& masm) {
   masm.as_ld(r2, StackPointer, offsetof(EnterJITRegs, r2));
 
   // Restore LR.
-  masm.as_ld(ScratchRegister, StackPointer, offsetof(EnterJITRegs, lr));
-  masm.xs_mtlr(ScratchRegister);
+  masm.as_ld(r0, StackPointer, offsetof(EnterJITRegs, lr));
+  masm.xs_mtlr(r0);
 
   // Restore non-volatile FPRs.
   masm.as_lfd(f14, StackPointer, offsetof(EnterJITRegs, f14));
@@ -127,12 +127,12 @@ static void GenerateReturn(MacroAssembler& masm) {
 
 static void GeneratePrologue(MacroAssembler& masm) {
   // Save LR first (PPC64 LR is SPR, not GPR).
-  masm.xs_mflr(ScratchRegister);
+  masm.xs_mflr(r0);
 
   masm.reserveStack(sizeof(EnterJITRegs));
 
   // Save LR.
-  masm.as_std(ScratchRegister, StackPointer, offsetof(EnterJITRegs, lr));
+  masm.as_std(r0, StackPointer, offsetof(EnterJITRegs, lr));
 
   // Save non-volatile GPRs.
   masm.as_std(r2, StackPointer, offsetof(EnterJITRegs, r2));

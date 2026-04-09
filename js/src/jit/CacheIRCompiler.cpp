@@ -10307,8 +10307,8 @@ bool CacheIRCompiler::emitConcatStringsResult(StringOperandId lhsId,
     // On PPC64, LR is an SPR, not a GPR. ICTailCallReg (r8) is a separate
     // register that does NOT shadow LR. The inner bctrl call to the concat
     // stub will clobber LR, so we must save/restore it explicitly.
-    masm.xs_mflr(ScratchRegister);
-    masm.push(ScratchRegister);
+    masm.xs_mflr(r0);
+    masm.push(r0);
 #endif
     masm.PushRegsInMask(liveRegs);
 
@@ -10332,8 +10332,8 @@ bool CacheIRCompiler::emitConcatStringsResult(StringOperandId lhsId,
     masm.tagValue(JSVAL_TYPE_STRING, CallTempReg5, output.valueReg());
     masm.PopRegsInMask(liveRegs);
 #ifdef JS_CODEGEN_PPC64
-    masm.pop(ScratchRegister);
-    masm.xs_mtlr(ScratchRegister);
+    masm.pop(r0);
+    masm.xs_mtlr(r0);
 #endif
     masm.jump(&done);
 
@@ -10341,8 +10341,8 @@ bool CacheIRCompiler::emitConcatStringsResult(StringOperandId lhsId,
     masm.setFramePushed(framePushed);
     masm.PopRegsInMask(liveRegs);
 #ifdef JS_CODEGEN_PPC64
-    masm.pop(ScratchRegister);
-    masm.xs_mtlr(ScratchRegister);
+    masm.pop(r0);
+    masm.xs_mtlr(r0);
 #endif
   }
 
