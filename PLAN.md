@@ -9,6 +9,32 @@
 - **Reference backend:** LoongArch64 (LA64) -- 20 files, ~24,796 lines. Added post-FF86, 64-bit RISC with link register, closest architectural match.
 - **Remote test machine:** `tle@192.168.1.247` (ppc64le)
 
+## Current Goals (2026-04-09)
+
+**Goal 1: Bug-free SpiderMonkey with GCC (primary)**
+- Compiler: GCC 16.0.1 (system default on Fedora 44)
+- Build: `obj-sm-release` (release, `-O2`, GCC, clang for Rust)
+- Target: 0 jit-test failures, 0 jstest regressions
+- Blocker bugs to fix (in priority order):
+  1. **Bug 4** — wasm OOB trap state corruption (132 variants). First OOB trap poisons subsequent traps.
+  2. **testFloat32-correctness.js** — wrong Float32 result (1 variant)
+  3. **atomics/waitAsync*.js** — SIGSEGV (2 variants)
+  4. **Bug 2** — debug-only bailout loop (4 variants, lower priority)
+
+**Goal 2: Clang support (secondary)**
+- Compiler: clang 22.1.1
+- Blocked by: NSS `ppc-gcm.s` assembly uses GAS-style semicolons rejected by clang's integrated assembler
+- Approach: fix after GCC path is clean
+
+**Goal 3: Full Firefox build (tertiary)**
+- Status: builds successfully with GCC + lld linker
+- Binary at `obj-ff-ppc64/dist/bin/firefox`
+- Additional build fixes needed: glslopt C11 threads patch ([Bug 2030493](https://bugzilla.mozilla.org/show_bug.cgi?id=2030493))
+
+**Test machine:** `tle@192.168.1.247` — Fedora 44, ppc64le, 32 cores, 64GB RAM, GCC 16.0.1, clang 22.1.1
+
+---
+
 ## Existing PPC64 Support in Firefox (non-JIT)
 
 Firefox already builds for ppc64 in interpreter-only mode:
@@ -215,22 +241,36 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 
 **PASS ALL directories:** atomics, auto-regress, cacheir, warp, baseline, wasm, sharedbuf, profiler, inlining, generators, asm.js, arguments, closures, class, collections, environments, parser, errors, dataview, bigint, arrays, fields, for-of, arrow-functions, async, decorators, saved-stacks, self-hosting, xdr, watchtower, fuses, heap-analysis, jaeger, latin1, pic, resist-fingerprinting, self-test, v8-v5, constant-compare, coverage, truthiness, explicit-resource-management, optional-chain, strings, structured-clone, symbol, function, proxy, realms, promise, modules, Date, JSON, Set, ctypes, js_microtask, ion (all 1055), basic (1458 pass, 1 intermittent), gc (all pass at 600s except 2 OOM crashes), debug (all pass at 600s except pre-existing timeout), and all 152 top-level .js files.
 
-**Remaining real failures (updated 2026-04-09):**
+**jit-test results — GCC release build (`obj-sm-release`, 2026-04-09):**
 
-| Category | Count | Tests | Notes |
-|----------|-------|-------|-------|
-| Bug 1 (wrong-this) | ~~2~~ **0** | ~~testTypedArrayInit.js~~ | **FIXED** (`fe328a59bd2c` CallTempReg4 r5→r8) |
-| Bug 3 (atomics sub-word) | ~~1~~ **0** | ~~optimization-tests.js~~ | **FIXED** (ICStubReg/ICTailCallReg callee-saved register changes) |
-| Bug 9 (heap corruption) | ~~1~~ **0** | ~~bug1411294.js~~ | **FIXED** (was secondary to Bug 1) |
-| Bug 14 (OOM crashes) | 4 | bug-1224710.js, oomInParseAsmJS.js, bug1263868.js, bug1636306.js | All pass --no-ion |
-| Bug 15 (WarpOracle) | ~~4~~ **2** | ~~check-access-binary-trees.js~~, check-string-fasta.js, ~~check-date-format-xparb.js~~ | binary-trees **FIXED** (extsw fix). fasta: intermittent, passes standalone, crashes under harness parallelism only |
-| Bug 16 (regexp stack) | 1 | over-recursion-with-leaf-nodes.js | Platform issue |
-| Bug 3b (wrong result) | 1 | address-offset-overflow.js | "got NaN, expected 22" even --no-ion |
-| Bug 2 (bailout loop) | 4 wasm | compare-select, conversion, conversions.wast, bug1762899 | Debug-only. All pass in release, standalone, or --ion-offthread-compile=off |
-| Bug 4 (pending exception) | ~60 wasm | memory_copy/fill, table_copy, passive-segs, memory-discard | Debug+opt only. Cross-platform bug, not PPC64-specific. See Bug 4 |
-| Intermittent (other) | ~2 jit | check-string-fasta.js + others | All pass standalone; crash only under harness parallelism |
+| Category | Variants | Tests | Notes |
+|----------|----------|-------|-------|
+| Bug 4 (OOB trap) | 66 | passive-segs-*(21), memory_fill/copy/copy64(15), table_copy/copy64(10), memory-discard(4), conversion(7), conversions.wast(5), bug1762899(1) | **PRIMARY BLOCKER.** First OOB trap corrupts state; subsequent traps don't fire. All optimized builds. |
+| testFloat32 | 1 | ion/testFloat32-correctness.js | Wrong result |
+| atomics/waitAsync | 2 | waitAsync.js, waitAsync-delete-sab.js | SIGSEGV (exit code -11) |
+| **Total** | **132** | **15 unique tests** | |
 
-**Timeouts (all pass with longer timeout):** ~17 tests in gc/ (9), debug/ (6), basic/ (2) — all oomTest-heavy, pass at 600s.
+**jit-test results — GCC debug+opt build (`obj-sm-dbgopt`, 2026-04-09):**
+
+| Category | Variants | Tests | Notes |
+|----------|----------|-------|-------|
+| Bug 4 (OOB trap) | 58 | Same as release | Same root cause |
+| Bug 2 (bailout loop) | 1 | compare-select-i32-i64.js | Debug-only, intermittent |
+| check-string-fasta | 2 | sunspider/check-string-fasta.js | Debug-only, intermittent |
+| modules/bug1670236 | 1 | modules/bug1670236.js | Debug-only |
+| testFloat32 | 1 | ion/testFloat32-correctness.js | Same as release |
+| atomics/waitAsync | 1 | waitAsync.js | Same as release |
+| **Total** | **64** | **17 unique tests** | |
+
+**jstest results (debug+opt):** PASS except pre-existing non-PPC64 regressions (JSPI feature flag, Intl locale data, RegExp unicode data).
+
+**Previously fixed:**
+
+| Bug | Fix |
+|-----|-----|
+| Bug 1 (wrong-this) | **FIXED** (`fe328a59bd2c` CallTempReg4 r5→r8) |
+| Bug 3 (atomics sub-word) | **FIXED** (ICStubReg/ICTailCallReg callee-saved) |
+| Bug 9 (heap corruption) | **FIXED** (secondary to Bug 1) |
 
 ---
 
@@ -262,123 +302,88 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 - Only fails under harness parallel execution (5-8 of ~10 variants, varies between runs)
 - `--no-threads` fixes compare-select but conversion.js with `-P wasm_lazy_tiering` still intermittent
 
-**Critical finding: ALL remaining wasm failures are DEBUG-BUILD-ONLY.**
-- Release build (`obj-sm/dist/bin/js`): **0 wasm failures**, **0 bailouts** from `MBail`
-- Debug build (`obj-sm-ppc64/dist/bin/js`): ~15 intermittent failures, **10 bailouts** from `MBail`
-- The `MBail` nodes are ONLY inserted in the debug build. In release, Ion compiles without `MBail` and runs correctly. The debug build's extra assertions or instrumentation causes Ion to insert `MBail`, triggering the bailout loop that eventually crashes.
-- JIT code poisoning (`JS_SWEPT_CODE_PATTERN = 0x00`) happens in BOTH builds (not debug-only). The poisoning itself is correct. The issue is that debug builds trigger the bailout loop which doesn't occur in release.
-- ICache flush was verified correct: `FlushICache` does `dcbst+sync+icbi+isync`; `FlushExecutionContext` does `isync` (local) or `membarrier` (all threads). The `std::atomic_thread_fence(seq_cst)` in `ReprotectRegion` provides the necessary memory ordering (Bug 1529933 pattern).
-- The bailout crash is a **debug-only issue** for the original 4 tests.
-- HOWEVER: debug+opt build (`--enable-debug --enable-optimize`) reveals **60 additional wasm failures** from a DIFFERENT bug: **pending exception leak in spec test harness** causing OOB writes and assertion failures in wasm bulk memory operations (`memory_copy`, `memory_fill`, `table_copy`, `passive-segs-*`, `memory-discard`). See **Bug 4** for root cause analysis.
+**CORRECTION (2026-04-09 evening):** The earlier claim "ALL remaining wasm failures are DEBUG-BUILD-ONLY" was WRONG.
+- The `obj-sm` build (debug, `-O0`) had **wasm disabled at runtime** (WebAssembly = undefined). Tests were silently skipped, not passing.
+- The ~60 wasm bulk memory failures (Bug 4) reproduce in ALL optimized builds: release, debug+opt, and `-O1`. They are PPC64-specific.
+- The 4 bailout-loop tests (compare-select, conversion, conversions.wast, bug1762899) remain debug-only intermittent failures.
 
-**Tests affected (debug only, bailout loop):** compare-select-i32-i64.js, conversion.js, conversions.wast.js, bug1762899.js — all pass in release build
+**Still valid findings:**
+- ICache flush verified correct: `FlushICache` does `dcbst+sync+icbi+isync`; `FlushExecutionContext` does `isync` (local) or `membarrier` (all threads).
+- The bailout crash IS debug-only for the original 4 tests (they pass in release).
 
-#### Bug 4: Pending exception leak in wasm spec test harness [FOUND 2026-04-09] — [Bug 2030490](https://bugzilla.mozilla.org/show_bug.cgi?id=2030490)
+**Tests affected (debug only, bailout loop):** compare-select-i32-i64.js, conversion.js, conversions.wast.js, bug1762899.js
 
-**Status:** ROOT CAUSE FOUND, filed as Bug 2030490. ~60 test variants in debug+opt build. All pass in release AND standalone.
+#### Bug 4: Wasm bulk memory OOB trap corrupts state on PPC64 [FOUND 2026-04-09] — [Bug 2030490](https://bugzilla.mozilla.org/show_bug.cgi?id=2030490)
 
-**NOT PPC64-specific.** This is a cross-platform debug-build bug. The `MOZ_ASSERT(!JS_IsExceptionPending(cx_))` in `AutoUnsafeCallWithABI` fires on any architecture when a prior test case leaks a pending exception. On PPC64 it surfaced because our CI runs debug+opt builds. x86-64/ARM64 would exhibit the same failures in equivalent debug configurations.
+**Status:** ROOT CAUSE PARTIALLY FOUND. PPC64-specific. ~60+ test variants fail across ALL optimized builds (release, debug+opt, -O1). Standalone single-test invocations pass; sequential OOB traps within the same process break.
 
-**Detailed investigation (2026-04-09):**
+**IMPORTANT CORRECTION (2026-04-09 evening):** The earlier analysis attributing this to `MOZ_ASSERT`/pending exception leak was WRONG. The bug reproduces in release builds (no `MOZ_ASSERT`), and was previously missed because the `obj-sm` (debug, `-O0`) build had **wasm disabled at runtime** — tests were silently skipped, not passing.
 
-The assertion `committedSize % gc::SystemPageSize()` fires on CLEANUP (WasmArrayRawBuffer::Release), NOT during the bulk op itself. The `byteLength_` field shows poison pattern `0x5555555555555555`, confirming use-after-free. Root cause chain:
+**Reproduction (pure JS, no harness, release build):**
+```js
+// First OOB trap — works correctly
+let mod1 = new WebAssembly.Instance(new WebAssembly.Module(wasmTextToBinary(`
+  (module (memory 1 1)
+    (func (export "test") (memory.fill (i32.const 65280) (i32.const 85) (i32.const 257))))
+`)));
+try { mod1.exports.test(); } catch(e) { print("trap1: " + e); }
+// OK: "trap1: RuntimeError: index out of bounds"
 
-1. **`memory.fill` with 1-byte OOB (offset=65280, len=257, memLen=65536)** — the C++ `MemoryFill` function correctly detects OOB via `MemoryBoundsCheck` and returns -1. `ReportTrapError` is called.
+// Second OOB trap — FAILS, no exception thrown
+let mod2 = new WebAssembly.Instance(new WebAssembly.Module(wasmTextToBinary(`
+  (module (memory 1 1)
+    (func (export "test") (memory.fill (i32.const 4294967040) (i32.const 85) (i32.const 257))))
+`)));
+try { mod2.exports.test(); print("BUG"); } catch(e) { print("trap2: " + e); }
+// PRINTS "BUG" — no trap fires
+```
 
-2. **But the wasm code doesn't trap.** The spec test harness reports "expected trap: got no error". Despite the C++ function returning -1 (failure), the JIT-generated wasm code continues without trapping.
+**Key findings:**
+1. The first `memory.fill` OOB trap fires correctly and is caught as `RuntimeError`.
+2. Any subsequent `memory.fill` OOB call (even in a completely new module instance) silently succeeds — no trap, no exception.
+3. This reproduces at `-O1`, `-O2`, debug+opt, and release. Only `-O0` (no wasm) was untested.
+4. Both `--wasm-compiler=baseline` and `--wasm-compiler=optimizing` are affected.
+5. Standalone single-trap tests ALWAYS pass — the bug requires a prior OOB trap in the same process.
 
-3. **The `memory.fill` data writes past the buffer** because the JIT code calls `memset` BEFORE the trap check fires (or the trap check doesn't fire at all). The 1-byte OOB write corrupts the `WasmArrayRawBuffer` header in the guard page region.
+**Code path analysis:**
+- `memory.fill` calls `Instance::memFill_m32` → `WasmMemoryFill` (C++)
+- `MemoryBoundsCheck` detects OOB, `ReportTrapError` is called, function returns -1
+- JIT-generated wasm code checks r3 via `branchTest32(NotSigned, ReturnReg, ReturnReg, &noTrap)` — if negative (bit 31 set), falls through to trap exit
+- C++ disassembly of `memFill_m32` at -O2 is correct: bounds check before memset, returns -1 on failure, 0 on success
+- The bug is in how the first OOB trap + exception propagation leaves stale state that causes the second `FailOnNegI32` check or `ReportTrapError` to malfunction
 
-4. **On cleanup, Release() reads the poisoned header** → assertion failure.
+**Likely root cause:** The first `ReportTrapError` sets a pending exception on the JSContext. After JS catches it (`try/catch`), the exception is cleared. But something in the PPC64 wasm trap exit path (`WasmHandleTrap` or the signal handler) leaves stale state that causes subsequent `ReportTrapError` calls to either not set the exception properly or return a different value to the JIT code.
 
-**ROOT CAUSE FOUND (GDB trace 2026-04-09):**
+**Debug-only secondary issue:** In debug builds, `AutoUnsafeCallWithABI` additionally asserts `!JS_IsExceptionPending(cx_)`, which compounds the problem with a different failure mode (assertion crash vs silent success).
 
-The `AutoUnsafeCallWithABI` constructor asserts `!JS_IsExceptionPending(cx_)` at `JSContext.cpp:1668`. A PRIOR test case in the spec test file leaves a pending exception on the JSContext. When the next test calls `memory.fill` OOB, the `ReportTrapError` can't report the new trap because the assertion fires first. This prevents r3 from being set to -1; instead the assertion failure path sets r3=0 (success), so the wasm code thinks the fill succeeded.
+**Harness note:** `partialOobWriteMayWritePartialData()` in the spec test harness lists arm/arm64/riscv64 but NOT ppc64. PPC64 may need to be added if bulk memory ops do partial writes before trapping.
 
-**In release builds:** `MOZ_ASSERT` is a no-op, so the pending exception is overwritten and the trap proceeds normally → test passes.
+**Failing test categories (~132 variant failures across 15 unique tests):**
+- `spec/memory_copy.wast.js`, `spec/memory_copy64.wast.js` (~10 variants)
+- `spec/memory_fill.wast.js` (~5 variants)
+- `spec/table_copy.wast.js`, `spec/table_copy64.wast.js` (~10 variants)
+- `spec/conversions.wast.js`, `wasm/conversion.js` (~12 variants)
+- `passive-segs-boundary.js`, `passive-segs-nonboundary.js`, `passive-segs-partial-mem.js` (~21 variants)
+- `memory-control/memory-discard.js` (~4 variants)
+- `wasm/regress/bug1762899.js` (1 — wrong math result, sign flip)
+- `ion/testFloat32-correctness.js` (1 — new)
+- `atomics/waitAsync*.js` (2 — SIGSEGV)
 
-**Standalone test:** Traps correctly because there's no prior test case to leave a pending exception.
+#### Bug 5: --ion-regalloc=simple crash (check-string-fasta.js) [LOW PRIORITY]
 
-**Fix approach:** The spec test harness (`harness.js`) needs to clear pending exceptions between test cases. Alternatively, `AutoUnsafeCallWithABI` could be made more tolerant of pre-existing exceptions for wasm builtins that already handle errors via return codes.
+**Status:** Open, 2 test variants. Only with `--ion-regalloc=simple` (non-default test mode). Not a Goal 1 blocker.
 
-**Failing test categories:**
-- `spec/memory_copy.wast.js`, `spec/memory_copy64.wast.js` (12 variants)
-- `spec/memory_fill.wast.js` (5 variants)
-- `spec/table_copy.wast.js`, `spec/table_copy64.wast.js` (10 variants)
-- `passive-segs-boundary.js`, `passive-segs-nonboundary.js`, `passive-segs-partial-mem.js` (16 variants)
-- `memory-control/memory-discard.js` (4 variants)
-
-#### Bug 5: --ion-regalloc=simple crash (check-string-fasta.js)
-
-**Status:** Open, 2 test variants. Only with `--ion-regalloc=simple` (non-default test mode).
-
-**Root cause:** The simple register allocator makes different register assignments that expose a codegen bug. The crash is in `AssertValidValue` (debug check) called from Ion-compiled code with a corrupt value. Default backtracking allocator works fine.
-
-**Tests:** sunspider/check-string-fasta.js (default), sunspider/check-string-fasta.js (--ion-regalloc=simple)
+**Tests:** sunspider/check-string-fasta.js (default + --ion-regalloc=simple)
 
 #### Bug 3: Atomics — sub-word Ion JIT failure [FIXED]
 
-**Status:** FIXED. Implementation committed (`0d6a00a5e5ba`), all 28 tests pass after ICStubReg/ICTailCallReg callee-saved register changes (`147b074d1572`).
-**Tests:** All atomics tests pass including `atomics/optimization-tests.js`.
+**Status:** FIXED. Commits: `0d6a00a5e5ba` (atomics impl), `147b074d1572` (ICStubReg/ICTailCallReg callee-saved). All 28 atomics tests pass.
 
-**What was implemented:**
-- Added `ppc64` to 22+ DEFINED_ON groups in MacroAssembler.h for atomic and wasm atomic methods
-- ~980 lines of atomic primitives in MacroAssembler-ppc64.cpp: CompareExchange, AtomicExchange, AtomicFetchOp, AtomicEffectOp (both sub-word and word/doubleword variants), plus JS/wasm wrappers
-- Replaced NYI lowering stubs in Lowering-ppc64.cpp with full visitors
-- Replaced NYI codegen stubs in CodeGenerator-ppc64.cpp with full visitors
+#### Bug 15: WarpOracle / check-string-fasta.js [INTERMITTENT, LOW PRIORITY]
 
-**Remaining failure — sub-word atomic add/sub/xor drops updates in tight Ion loops:**
-- 32-bit (Int32Array) atomic operations ALWAYS pass, any iteration count
-- Sub-word (8-bit) atomic add FAILS non-deterministically for large iteration counts (n>=50 with --ion-eager)
-- Interpreter and Baseline JIT paths work perfectly (--no-ion passes all tests)
-- Individual Ion-compiled atomic calls work perfectly — only fails in tight loops
-- Once the value "stalls", all subsequent operations become no-ops
-- Both Int8Array and Uint8Array exhibit the same bug (not signed/unsigned issue)
-- XOR also fails (1000 XOR 1s gives 1 instead of 0), confirming it's not add-specific
-- Disabling GC (--no-ggc --no-cgc --no-incremental-gc) does NOT fix it
+**Status:** `check-access-binary-trees.js` **FIXED** (extsw fix). `check-string-fasta.js` intermittent — passes standalone, crashes under harness parallelism. Debug-only.
 
-**Ion codegen dump of the sub-word AtomicEffectOp (8-bit add):**
-```
-or      r11, r3, r3        # r11 = element data pointer
-andi.   r7, r11, 3         # byte offset within word
-subf    r11, r7, r11       # aligned word address
-rlwinm  r7, r7, 3, 0, 28  # bit offset = byte_offset * 8
-subfic  r7, r7, 24         # big-endian adjust: bit_offset = 24 - bit_offset
-li      r5, 255
-slw     r5, r5, r7         # byte mask shifted to position
-nor     r5, r5, r5         # inverted mask
-sync                        # barrier before
-lwarx   r12, r0, r11       # LL: load word with reservation
-srw     r6, r12, r7        # extract byte from word
-add     r6, r6, r4         # add value (r4=1)
-andi.   r6, r6, 255        # truncate to byte
-slw     r6, r6, r7         # shift back to byte position in word
-and     r12, r12, r5       # clear old byte in loaded word
-or      r12, r12, r6       # insert new byte
-stwcx   r12, r0, r11       # SC: store conditional
-bc      0x0024, -32        # retry if NotEqual (branch back to lwarx)
-sync                        # barrier after
-```
-
-**What has been exhaustively verified/ruled out:**
-- bc instruction encoding: BO=4 (branch if CR[BI]=0), BI=2 (CR0[EQ]) — correct retry on stwcx failure
-- Branch offset: -32 correctly targets the lwarx (8 instructions × 4 bytes)
-- Condition code: NotEqual (0x24) is correct for "stwcx failed, retry"
-- Register allocation: no overlaps, no clobber of CR0 between stwcx and bc (as_and_/as_or_ are non-record form)
-- No store instructions between lwarx and stwcx that could break reservation
-- Reservation address matches between lwarx and stwcx (both use r0, r11)
-- GC interference: ruled out by disabling all GC modes
-- makeOpMask(0x0024) = 0x00820000, producing bc word 0x4082FFE0 — verified correct
-
-**Update (2026-04-08):** Passes all 3 runs after ICStubReg/ICTailCallReg and CallTempReg changes. Likely fixed by the register reassignment eliminating a clobbering issue in the Ion-compiled atomic loop.
-
-#### Bug 15: WarpOracle resource exhaustion (check-string-fasta.js) [INTERMITTENT]
-
-**Status:** Same intermittent concurrency issue as remaining wasm failures.
-- `sunspider/check-access-binary-trees.js` — **FIXED** (by visitAddI extsw fix)
-- `sunspider/check-string-fasta.js` — passes standalone (5/5), crashes under harness parallelism (SIGSEGV). Same root cause as Bug 2 remaining failures.
-
-### Phase 3f: WASM Bug Fixes [IN PROGRESS]
+### Phase 3f: WASM Bug Fixes [IN PROGRESS — Bug 4 is primary blocker]
 
 Iterative bug fixing for wasm test failures on real ppc64le hardware.
 
@@ -406,7 +411,7 @@ Iterative bug fixing for wasm test failures on real ppc64le hardware.
 | PopcntTemp → Invalid() | PPC64 has native popcntd/popcntw | - | - |
 | RabaldrScratchI32 = r25 | r10 conflicted with IntArgReg7 | - | - |
 
-**Current test status: 15 FAIL, 12 TIMEOUT** (wasm jit-tests, down from 1236 initial; 105 before this session)
+**Wasm test status (debug+opt, previous count): 15 FAIL, 12 TIMEOUT** (down from 1236 initial; 105 before this session). NOTE: these counts excluded Bug 4 failures — see Current Failure Breakdown above for accurate totals.
 
 #### Test Results Progression
 
@@ -428,19 +433,44 @@ Iterative bug fixing for wasm test failures on real ppc64le hardware.
 | + ICStubReg/ICTailCallReg callee-saved | 15 | 12 | |
 | + CallTempReg4 r5→r8 (Bug 1) | 15 | 12 | |
 | + visitAddI/SubI extsw (Bug 2) | 15 | 12 | |
-| + FlushExecutionContext isync | **15** | **12** | Current |
+| + FlushExecutionContext isync | **15** | **12** | wasm debug+opt only (Bug 4 missed — obj-sm had wasm disabled) |
+| GCC release build (2026-04-09) | **132** | **0** | First proper wasm-enabled release run. Bug 4 = 66 wasm variants |
 
-#### Current Failure Breakdown (15 FAIL, 12 TIMEOUT)
+#### Current Failure Breakdown — GCC release build (132 FAIL, 0 TIMEOUT)
 
-| Category | Count | Notes |
-|----------|-------|-------|
-| compare-select-i32-i64.js | 7 | Ion bailout loop (off-thread compilation timing) |
-| conversion.js | 4 | Ion bailout loop |
-| spec/conversions.wast.js | 3 | Ion bailout loop |
-| regress/bug1762899.js | 1 | Ion bailout loop |
-| TIMEOUTS | 12 | bigint/stubs(4), gc/arrays(2), gc/cast-abstract(4), gc/ref-struct(1), gc/limits/struct-fields(1) |
+| Test | Variants | Notes |
+|------|----------|-------|
+| passive-segs-boundary.js | 7 | Bug 4: OOB trap state corruption |
+| passive-segs-nonboundary.js | 7 | Bug 4 |
+| passive-segs-partial-mem.js | 7 | Bug 4 |
+| conversion.js | 7 | Bug 4 |
+| memory_fill.wast.js | 5 | Bug 4 |
+| memory_copy.wast.js | 5 | Bug 4 |
+| memory_copy64.wast.js | 5 | Bug 4 |
+| table_copy.wast.js | 5 | Bug 4 |
+| table_copy64.wast.js | 5 | Bug 4 |
+| conversions.wast.js | 5 | Bug 4 |
+| memory-discard.js | 4 | Bug 4 |
+| bug1762899.js | 1 | Wrong math result (sign flip: 1.57 vs -1.57) |
+| testFloat32-correctness.js | 1 | Wrong Float32 result |
+| waitAsync.js | 1 | SIGSEGV |
+| waitAsync-delete-sab.js | 1 | SIGSEGV |
 
-**Summary:** All 15 remaining failures are from an **Ion bailout loop** — Ion compiles with `MBail` nodes (empty IC data), bails out repeatedly, recompiles, and eventually crashes at a garbage PC. All pass with `--ion-offthread-compile=off`, `--no-ion`, `--ion-eager`, or `--baseline-eager`. The crash is specific to default-warmup off-thread Ion compilation timing. Not a wasm-specific bug. 12 timeouts are GC stress tests in debug build.
+**How to reproduce (on `tle@192.168.1.247`):**
+```bash
+# Full jit-test run — save output for comparison
+cd ~/Work/firefox
+python3 js/src/jit-test/jit_test.py obj-sm-release/dist/bin/js --timeout 300 2>&1 > /tmp/jittest-release.log
+grep '^FAIL ' /tmp/jittest-release.log | sort | uniq -c | sort -rn
+
+# Bug 4 minimal repro (100% deterministic, no harness needed)
+obj-sm-release/dist/bin/js /tmp/test_trap7.js
+
+# Full jstests
+python3 ./mach jstests --timeout 300  # needs mozconfig pointing at target build
+```
+
+**NOTE:** The `obj-sm` (debug, `-O0`) build has wasm DISABLED at runtime (`typeof WebAssembly === "undefined"`). Do NOT use it for wasm testing — tests will silently skip rather than fail.
 
 ## Phase 4: WASM Integration
 
@@ -477,18 +507,21 @@ Not needed for initial bring-up on real PPC64 hardware. Required for cross-devel
 
 ---
 
-## Recommended Execution Order
+## Execution Status
 
-1. **Phase 0** -- Build system [DONE]
-2. **Phase 2** -- Stub files in `js/src/jit/ppc64/` [DONE]
-3. **Phase 1** -- Shared header wiring [DONE]
-4. **Phase 3a** -- Assembler-ppc64.h/cpp [DONE]
-5. **Phase 3b** -- MacroAssembler/CodeGen/Lowering stubs + style compliance [DONE]
-6. **Phase 3c** -- Trampoline + critical path implementations (get shell to boot) [DONE]
-7. **Phase 3d** -- CodeGenerator, Lowering, MacroAssembler stubs (77 non-wasm) [DONE]
-8. **Phase 3e** -- Runtime Bug Fixes [DONE]
-8. **Phase 4** -- WASM (fresh implementation modeled on LA64)
-9. Build, test on ppc64le hardware, iterate
+1. **Phase 0** — Build system [DONE]
+2. **Phase 2** — Stub files in `js/src/jit/ppc64/` [DONE]
+3. **Phase 1** — Shared header wiring [DONE]
+4. **Phase 3a** — Assembler-ppc64.h/cpp [DONE]
+5. **Phase 3b** — MacroAssembler/CodeGen/Lowering stubs + style compliance [DONE]
+6. **Phase 3c** — Trampoline + critical path implementations [DONE]
+7. **Phase 3d** — CodeGenerator, Lowering, MacroAssembler stubs [DONE]
+8. **Phase 3e** — Runtime Bug Fixes [DONE]
+9. **Phase 4** — WASM implementation [DONE — 1236→132 failures]
+10. **Phase 3f** — WASM bug fixes [IN PROGRESS — Bug 4 is primary blocker]
+11. **Phase 5** — RegExp + Misc [DONE — works out of the box]
+12. **Full Firefox build** — [DONE — GCC + lld]
+13. **Goal 1: 0 jit-test failures on GCC release** — [IN PROGRESS]
 
 ## Remote Build/Test Environment
 
@@ -496,110 +529,112 @@ Not needed for initial bring-up on real PPC64 hardware. Required for cross-devel
 
 - **Host:** `tle@192.168.1.247`
 - **Architecture:** ppc64le (POWER9+, ISA v3.0B, ELFv2 ABI)
-- **OS:** Linux (64-bit, 65536-byte pages)
-- **RAM:** ~63.4 GiB
-- **CPU:** 32 cores
-- **Shell:** fish
-- **Compilers:** clang/clang++ 22.1.1, rustc 1.96.0-nightly, cargo 1.96.0-nightly
+- **OS:** Fedora 44, Linux (64-bit, 65536-byte pages)
+- **RAM:** 64 GiB
+- **CPU:** 32 cores (8 physical)
+- **Shell:** fish (no heredoc — use `printf` or `bash -c`)
+- **Compilers:** GCC 16.0.1, clang 22.1.1, rustc 1.96.0-nightly
+- **Linkers:** ld.bfd 2.46, lld (LLVM 22), mold (incomplete PPC64 support)
 - **Source path:** `/home/tle/Work/firefox`
-- **Object directory:** `/home/tle/Work/firefox/obj-sm-ppc64`
+- **No VCS on remote** — source is rsynced from local Mac. No git/hg/jj.
+
+**Build directories:**
+
+| Directory | Config | Compiler | Wasm? | Use for |
+|-----------|--------|----------|-------|---------|
+| `obj-sm-release` | release, `-O2` | clang (C++), GCC (Rust/asm) | Yes | **Primary test target (Goal 1)** |
+| `obj-sm-dbgopt` | debug+opt | clang | Yes | Debug investigation |
+| `obj-sm-O1` | release, `-O1` | clang | Yes | Optimization level bisect |
+| `obj-sm` | debug, `-O0` | clang | **NO** (disabled at runtime) | Non-wasm debugging only |
+| `obj-ff-ppc64` | release, GCC+lld | GCC | Yes | Full Firefox browser |
 
 ### Syncing Source to Remote
 
-From the local Mac (darwin), rsync changes to the remote. The `--delete` flag removes
-files on the remote that don't exist locally, including `mozconfig`, so it must be
-recreated after each rsync.
-
 ```sh
-# Rsync (from local Mac)
+# From local Mac — rsync changes (excludes build dirs and git)
 rsync -az --delete --exclude='.git' --exclude='obj-*' \
   /Users/tle/Work/firefox/ tle@192.168.1.247:/home/tle/Work/firefox/
-
-# Recreate mozconfig on remote (fish shell doesn't support heredoc)
-ssh tle@192.168.1.247 'bash -c "printf \"ac_add_options --enable-application=js\nac_add_options --enable-debug\nac_add_options --disable-optimize\nac_add_options --disable-tests\nac_add_options --disable-jemalloc\nmk_add_options AUTOCONF=/usr/bin/autoconf\nmk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-sm-ppc64\n\" > /home/tle/Work/firefox/mozconfig"'
 ```
 
-### Building the JS Engine (Standalone SpiderMonkey)
+**WARNING:** `--delete` removes `mozconfig` on remote. Recreate after each rsync.
 
-The mozconfig selects `--enable-application=js` for a standalone SpiderMonkey build
-(no browser chrome, no DOM, no Gecko). Key flags:
+### Mozconfigs
 
-| Flag | Purpose |
-|------|---------|
-| `--enable-application=js` | Build only the JS engine, not the full browser |
-| `--enable-debug` | Debug assertions enabled (MOZ_DEBUG) |
-| `--disable-optimize` | No optimization (easier debugging) |
-| `--disable-tests` | Skip building test harnesses (faster build) |
-| `--disable-jemalloc` | Use system malloc (avoids jemalloc ppc64 issues) |
+**Release SM (Goal 1 target):**
+```
+ac_add_options --enable-application=js
+ac_add_options --enable-optimize
+ac_add_options --disable-debug
+ac_add_options --disable-tests
+ac_add_options --enable-jit
+mk_add_options AUTOCONF=/usr/bin/autoconf
+mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-sm-release
+```
+
+**Debug+opt SM (for debugging):**
+```
+ac_add_options --enable-application=js
+ac_add_options --enable-debug
+ac_add_options --enable-optimize
+ac_add_options --disable-tests
+ac_add_options --disable-jemalloc
+mk_add_options AUTOCONF=/usr/bin/autoconf
+mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-sm-dbgopt
+```
+
+**Full Firefox (Goal 3):**
+```
+mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-ff-ppc64
+mk_add_options AUTOCONF=/usr/bin/autoconf
+export CC=gcc
+export CXX=g++
+ac_add_options --enable-application=browser
+ac_add_options --enable-optimize
+ac_add_options --disable-debug
+ac_add_options --enable-release
+ac_add_options --disable-tests
+ac_add_options --enable-jit
+ac_add_options --with-ccache
+ac_add_options --with-libclang-path=/usr/lib64
+ac_add_options --without-wasm-sandboxed-libraries
+ac_add_options --enable-linker=lld
+```
+
+### Building
 
 ```sh
-# On the remote box:
-cd /home/tle/Work/firefox
-./mach build
-```
-
-A full rebuild takes ~2.5 minutes on 32 cores. Incremental rebuilds after editing
-JIT `.h`/`.cpp` files are much faster. The built shell binary is at:
-```
-obj-sm-ppc64/dist/bin/js
-```
-
-For C++/Rust only changes (no front-end JS/HTML):
-```sh
-./mach build binaries
+cd ~/Work/firefox
+python3 ./mach build           # full build (~2.5 min SM, ~20 min Firefox)
+python3 ./mach build binaries  # C++/Rust only (skip front-end)
 ```
 
 ### Running Tests
 
-**jit-tests** (JIT-specific, ~13,400 tests):
 ```sh
-# Via jit_test.py directly (mach jit-test requires --disable-tests to be off)
-python3 js/src/jit-test/jit_test.py obj-sm-ppc64/dist/bin/js
+JS=obj-sm-release/dist/bin/js  # or obj-sm-dbgopt/dist/bin/js
 
-# With custom timeout (default 150s is too short for some debug-mode oomTests)
-python3 js/src/jit-test/jit_test.py --timeout 300 obj-sm-ppc64/dist/bin/js
+# jit-tests — save output for comparison
+python3 js/src/jit-test/jit_test.py $JS --timeout 300 2>&1 > /tmp/jittest.log
+grep '^FAIL ' /tmp/jittest.log | sort | uniq -c | sort -rn
 
-# Run a specific test
-python3 js/src/jit-test/jit_test.py obj-sm-ppc64/dist/bin/js basic/testTypedArrayInit.js
+# jit-tests — specific test or directory
+python3 js/src/jit-test/jit_test.py $JS wasm/spec/spec/memory_fill.wast.js
+python3 js/src/jit-test/jit_test.py $JS ion/
 
-# Run a specific directory
-python3 js/src/jit-test/jit_test.py obj-sm-ppc64/dist/bin/js ion/
+# jstests — requires mozconfig pointing at the build
+python3 ./mach jstests --timeout 300
 
-# With JIT flags (e.g., baseline-only, ion-eager)
-python3 js/src/jit-test/jit_test.py --jitflags=--no-ion obj-sm-ppc64/dist/bin/js
-```
-
-**jstests** (ECMAScript conformance, ~50,000 tests):
-```sh
-python3 js/src/tests/jstests.py obj-sm-ppc64/dist/bin/js
-
-# With timeout
-python3 js/src/tests/jstests.py --timeout 300 obj-sm-ppc64/dist/bin/js
-
-# Specific test
-python3 js/src/tests/jstests.py obj-sm-ppc64/dist/bin/js non262/TypedArray/filter-validation.js
-```
-
-**Running the JS shell interactively:**
-```sh
-obj-sm-ppc64/dist/bin/js
-# or with specific flags:
-obj-sm-ppc64/dist/bin/js --baseline-eager --no-ion
-```
-
-**Running a script:**
-```sh
-obj-sm-ppc64/dist/bin/js path/to/script.js
+# Interactive shell
+$JS
+$JS --baseline-eager --no-ion
 ```
 
 ### Notes
 
-- `./mach jit-test` and `./mach jstests` require `--disable-tests` to NOT be set in
-  mozconfig. Since we build with `--disable-tests`, use the Python scripts directly.
-- `./mach build` output is saved automatically; use `./mach show-log` to review it.
-  Never pipe `./mach` output through `tail`/`grep`/`head`.
-- The remote uses fish shell, so bash-specific syntax (heredocs, `&&` chaining) may
-  not work over ssh. Use `printf` or `bash -c '...'` for complex commands.
+- Use `python3 js/src/jit-test/jit_test.py` directly (not `./mach jit-test`) since we build with `--disable-tests`.
+- `./mach build` output is saved automatically; use `./mach show-log` to review.
+- Remote uses fish shell — no heredocs. Use `printf` for multi-line file creation.
+- **Do NOT use `obj-sm` for wasm testing** — wasm is disabled at runtime in `-O0` builds.
 - Known GCC 16 issues with DOM bindings don't affect standalone SM builds (clang is used).
 
 ---
