@@ -2598,6 +2598,15 @@ bool wasm::GenerateBuiltinThunk(MacroAssembler& masm, ABIFunctionType abiType,
         }
       }
 #endif
+#ifdef JS_CODEGEN_PPC64
+      // PPC64 32-bit operations do not zero-extend to 64 bits (unlike
+      // x86-64/ARM64/LA64). The ELFv2 ABI requires callers to zero/sign-extend
+      // narrow args. Wasm i32 values may have garbage upper bits in 64-bit
+      // registers, so zero-extend them before calling C++ builtins.
+      if (selfArgs.mirType() == MIRType::Int32) {
+        masm.move32ZeroExtendToPtr(selfArgs->gpr(), selfArgs->gpr());
+      }
+#endif
       continue;
     }
 
