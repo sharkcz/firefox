@@ -1,0 +1,12 @@
+# GDB commands to trace SP corruption in string concat stub
+# Usage: gdb -x gdb_watch_sp.txt obj-sm-ppc64/dist/bin/js
+
+# First run to get crash location
+set confirm off
+set pagination off
+
+# Break at start of JIT code to find the IC stub
+# We need to manually figure out where the bctrl is
+
+# Run the program first
+run -e 'var s = ""; for (var i = 0; i < 1000; i++) s += "x"; print(s.length);'
