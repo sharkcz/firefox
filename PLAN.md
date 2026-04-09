@@ -20,8 +20,18 @@
 
 **Full Firefox build:** Builds successfully with GCC + lld linker. Binary at `obj-ff-ppc64/dist/bin/firefox`.
 
+**Debug+opt build (--enable-debug --enable-optimize):** 14 failures / ~13,400 tests.
+- 5 known: compare-select-i32-i64.js (Bug 2 bailout loop, debug-only)
+- 4 new: wasm/gc/cast-abstract.js (SIGSEGV, debug GC)
+- 2 new: sunspider/check-date-format-xparb.js (SIGSEGV)
+- 1 new: strings/bug1994989.js (SIGABRT, assertion failure)
+- 1 new: basic/shell-watchdog.js (SIGSEGV)
+- 1 new: basic/bug1532265.js (SIGSEGV)
+
+All are debug-only (pass in release). Need investigation.
+
 **Remaining work:**
-1. Debug build (debug+opt) testing — may have different failure count (Bug 2 bailout loop)
+1. Fix 14 debug+opt failures (9 new + 5 known Bug 2)
 2. Clang support — blocked by NSS `ppc-gcm.s` assembly (GAS-style semicolons)
 3. glslopt C11 threads patch for glibc 2.41+ ([Bug 2030493](https://bugzilla.mozilla.org/show_bug.cgi?id=2030493))
 4. Upstream submission — squash commits, prepare patches for Phabricator
