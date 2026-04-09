@@ -6,6 +6,8 @@
 
 #include "jit/ppc64/Architecture-ppc64.h"
 
+#include <sys/auxv.h>
+
 #include "jit/FlushICache.h"  // js::jit::FlushICache
 #include "jit/RegisterSets.h"
 
@@ -64,18 +66,55 @@ bool CPUFlagsHaveBeenComputed() { return true; }
 
 uint32_t GetPPC64Flags() { return 0; }
 
+// Cache line sizes, detected once at startup from ELF auxiliary vector.
+// Fallback to 32 bytes (safe minimum per LuaJIT/LLVM compiler-rt).
+static size_t sDCacheLineSize = 0;
+static size_t sICacheLineSize = 0;
+
+static void EnsureCacheLineSizes() {
+  if (MOZ_LIKELY(sICacheLineSize != 0)) {
+    return;
+  }
+  sICacheLineSize = getauxval(AT_ICACHEBSIZE);
+  sDCacheLineSize = getauxval(AT_DCACHEBSIZE);
+  if (!sICacheLineSize) {
+    sICacheLineSize = 32;
+  }
+  if (!sDCacheLineSize) {
+    sDCacheLineSize = 32;
+  }
+}
+
 void FlushICache(void* code, size_t size) {
-  // PPC64 requires explicit cache synchronization.
-  // dcbst (data cache block store) writes back modified cache lines,
-  // sync ensures ordering, icbi (instruction cache block invalidate)
-  // invalidates the icache, and isync ensures the pipeline sees new code.
-#if defined(__GNUC__)
-  intptr_t end = reinterpret_cast<intptr_t>(code) + size;
-  __builtin___clear_cache(reinterpret_cast<char*>(code),
-                          reinterpret_cast<char*>(end));
-#else
-#  error "Unsupported compiler for PPC64 ICache flush"
-#endif
+  // PPC64 has incoherent I/D caches. GCC's __builtin___clear_cache is a
+  // no-op on PPC64 Linux, so we implement the flush explicitly.
+  // This follows the same approach as QEMU (util/cacheflush.c) and the
+  // Linux kernel (arch/powerpc/mm/cacheflush.c):
+  //   dcbst loop -> sync -> icbi loop -> sync -> isync
+  if (!size) {
+    return;
+  }
+  EnsureCacheLineSizes();
+
+  uintptr_t start = reinterpret_cast<uintptr_t>(code);
+  uintptr_t end = start + size;
+
+  // Step 1: Write back data cache to memory.
+  for (uintptr_t addr = start & ~(sDCacheLineSize - 1); addr < end;
+       addr += sDCacheLineSize) {
+    asm volatile("dcbst 0, %0" : : "r"(addr) : "memory");
+  }
+  asm volatile("sync" ::: "memory");
+
+  // Step 2: Invalidate instruction cache.
+  for (uintptr_t addr = start & ~(sICacheLineSize - 1); addr < end;
+       addr += sICacheLineSize) {
+    asm volatile("icbi 0, %0" : : "r"(addr) : "memory");
+  }
+  // The extra sync before isync matches the Linux kernel and QEMU.
+  // It ensures all icbi operations complete before the pipeline flush.
+  asm volatile("sync" ::: "memory");
+  asm volatile("isync" ::: "memory");
 }
 
 void FlushExecutionContext() {
