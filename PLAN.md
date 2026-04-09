@@ -15,11 +15,13 @@
 - Compiler: GCC 16.0.1 (system default on Fedora 44)
 - Build: `obj-sm-release` (release, `-O2`, GCC, clang for Rust)
 - Target: 0 jit-test failures, 0 jstest regressions
-- Blocker bugs to fix (in priority order):
-  1. **Bug 4** — wasm OOB trap state corruption (132 variants). First OOB trap poisons subsequent traps.
-  2. **testFloat32-correctness.js** — wrong Float32 result (1 variant)
-  3. **atomics/waitAsync*.js** — SIGSEGV (2 variants)
-  4. **Bug 2** — debug-only bailout loop (4 variants, lower priority)
+- **Current: 16 failures** (down from 132 after Bug 4 fix)
+- Remaining bugs to fix (in priority order):
+  1. **conversion/conversions** — wasm float-to-int conversion (12 variants)
+  2. **bug1762899** — wrong math result, sign flip (1 variant)
+  3. **testFloat32-correctness.js** — wrong Float32 result (1 variant)
+  4. **atomics/waitAsync*.js** — SIGSEGV (2 variants)
+  5. **Bug 2** — debug-only bailout loop (lower priority)
 
 **Goal 2: Clang support (secondary)**
 - Compiler: clang 22.1.1
@@ -315,7 +317,17 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 
 #### Bug 4: Wasm bulk memory OOB trap corrupts state on PPC64 [FOUND 2026-04-09] — [Bug 2030490](https://bugzilla.mozilla.org/show_bug.cgi?id=2030490)
 
-**Status:** ROOT CAUSE PARTIALLY FOUND. PPC64-specific. ~60+ test variants fail across ALL optimized builds (release, debug+opt, -O1). Standalone single-test invocations pass; sequential OOB traps within the same process break.
+**Status:** FIXED (`6bc67a94b9b9`). 116 of 132 failures resolved. Remaining 16 are separate bugs.
+
+**ROOT CAUSE (confirmed 2026-04-09):** Wasm i32 values passed to C++ builtins via 64-bit registers have **garbage in the upper 32 bits** on PPC64. Unlike x86-64/ARM64/LA64 where 32-bit ops automatically zero-extend to 64 bits, PPC64 does NOT zero-extend. When the C++ code does `uint64_t(dstOffset)` on a `uint32_t` parameter, it's a no-op because the value is already in a 64-bit register — the garbage upper bits are preserved.
+
+Example: `table.copy` with `dst=0xFFFFFFFE` (wasm i32). The register holds `0xFFFFFFFFFFFFFFFE` (sign-extended). C++ bounds check: `uint64_t(0xFFFFFFFFFFFFFFFE) + 2 = 0` (overflow). `0 > 30` = false → bounds check passes → SIGSEGV or silent OOB write.
+
+**Applies to ALL wasm builtin calls** that pass i32 args: `table.copy`, `memory.fill`, `memory.copy`, `table.init`, `memory.init`, `memory.discard`, etc.
+
+**Fix location:** Either:
+1. Wasm builtin thunk (`GenerateBuiltinThunk` in `WasmStubs.cpp`) — zero-extend all `MIRType::Int32` register args on PPC64 before calling C++
+2. Wasm baseline/ion arg setup — zero-extend i32 values when placing them in arg registers
 
 **IMPORTANT CORRECTION (2026-04-09 evening):** The earlier analysis attributing this to `MOZ_ASSERT`/pending exception leak was WRONG. The bug reproduces in release builds (no `MOZ_ASSERT`), and was previously missed because the `obj-sm` (debug, `-O0`) build had **wasm disabled at runtime** — tests were silently skipped, not passing.
 
@@ -435,22 +447,14 @@ Iterative bug fixing for wasm test failures on real ppc64le hardware.
 | + visitAddI/SubI extsw (Bug 2) | 15 | 12 | |
 | + FlushExecutionContext isync | **15** | **12** | wasm debug+opt only (Bug 4 missed — obj-sm had wasm disabled) |
 | GCC release build (2026-04-09) | **132** | **0** | First proper wasm-enabled release run. Bug 4 = 66 wasm variants |
+| + Bug 4 fix: i32 zero-extend in builtin thunks (`6bc67a94b9b9`) | **16** | **0** | -116 failures. All bulk memory/table OOB tests pass. |
 
-#### Current Failure Breakdown — GCC release build (132 FAIL, 0 TIMEOUT)
+#### Current Failure Breakdown — GCC release build (16 FAIL, 0 TIMEOUT)
 
 | Test | Variants | Notes |
 |------|----------|-------|
-| passive-segs-boundary.js | 7 | Bug 4: OOB trap state corruption |
-| passive-segs-nonboundary.js | 7 | Bug 4 |
-| passive-segs-partial-mem.js | 7 | Bug 4 |
-| conversion.js | 7 | Bug 4 |
-| memory_fill.wast.js | 5 | Bug 4 |
-| memory_copy.wast.js | 5 | Bug 4 |
-| memory_copy64.wast.js | 5 | Bug 4 |
-| table_copy.wast.js | 5 | Bug 4 |
-| table_copy64.wast.js | 5 | Bug 4 |
-| conversions.wast.js | 5 | Bug 4 |
-| memory-discard.js | 4 | Bug 4 |
+| conversion.js | 7 | `i32.trunc_sat_f32_s` crashes (SIGTRAP) on saturation edge case: `-2^31 - 256` → should saturate to INT32_MIN but hits unpatched trap word. Baseline+Ion both affected. |
+| conversions.wast.js | 5 | Same trunc_sat issue |
 | bug1762899.js | 1 | Wrong math result (sign flip: 1.57 vs -1.57) |
 | testFloat32-correctness.js | 1 | Wrong Float32 result |
 | waitAsync.js | 1 | SIGSEGV |
