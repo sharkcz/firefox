@@ -48,17 +48,22 @@ void MacroAssemblerPPC64Compat::loadInt32OrDouble(const Address& src,
                                                   FloatRegister dest) {
   UseScratchRegisterScope temps(*this);
   Register scratch = temps.Acquire();
-  Label notInt, end;
+  Label end;
+
+  // Load the boxed value and stash in the FPR immediately, then reuse the
+  // GPR for the tag test.  Only one scratch GPR is held here so that
+  // branchTestInt32 can acquire the second one for the ImmTag constant.
   loadPtr(Address(src.base, src.offset), scratch);
-  Register tag = temps.Acquire();
-  x_srdi(tag, scratch, JSVAL_TAG_SHIFT);
-  asMasm().branchTestInt32(Assembler::NotEqual, tag, &notInt);
+  as_mtvsrd(dest, scratch);
+  x_srdi(scratch, scratch, JSVAL_TAG_SHIFT);
+  asMasm().branchTestInt32(Assembler::NotEqual, scratch, &end);
+  // It was an int32.  Recover the boxed value from the FPR, sign-extend
+  // the low 32 bits, and convert to double.
+  as_mfvsrd(scratch, dest);
   as_extsw(scratch, scratch);
   as_mtvsrd(dest, scratch);
   as_fcfid(dest, dest);
-  jump(&end);
-  bind(&notInt);
-  as_mtvsrd(dest, scratch);
+
   bind(&end);
 }
 
@@ -66,8 +71,19 @@ void MacroAssemblerPPC64Compat::loadInt32OrDouble(const BaseIndex& addr,
                                                   FloatRegister dest) {
   UseScratchRegisterScope temps(*this);
   Register scratch = temps.Acquire();
+  Label end;
+
   computeScaledAddress(addr, scratch);
-  loadInt32OrDouble(Address(scratch, addr.offset), dest);
+  loadPtr(Address(scratch, addr.offset), scratch);
+  as_mtvsrd(dest, scratch);
+  x_srdi(scratch, scratch, JSVAL_TAG_SHIFT);
+  asMasm().branchTestInt32(Assembler::NotEqual, scratch, &end);
+  as_mfvsrd(scratch, dest);
+  as_extsw(scratch, scratch);
+  as_mtvsrd(dest, scratch);
+  as_fcfid(dest, dest);
+
+  bind(&end);
 }
 
 // ===============================================================

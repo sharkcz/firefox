@@ -24,18 +24,15 @@
 
 | Build | Failures | Notes |
 |-------|----------|-------|
-| Debug+opt (clang) | 14 | 5 clang-only (Bug 2) + 9 common |
-| Debug+opt (GCC) | 11 | 2 GCC-only intermittents + 9 common |
+| Debug+opt (clang) | 9 | 2 clang-only (Bug 2) + 7 common |
 
-Common debug-only failures (both compilers, 6 tests / 9 variants):
+Common debug-only failures (5 tests / 7 variants):
 - wasm/gc/cast-abstract.js (4 variants) — SIGSEGV, debug GC
-- sunspider/check-date-format-xparb.js (2 variants) — SIGSEGV
 - strings/bug1994989.js (1) — SIGABRT, assertion failure
-- basic/shell-watchdog.js (1) — SIGSEGV
 - basic/bug1532265.js (1) — SIGSEGV
+- ion/testFloat32-correctness.js (1) — intermittent
 
-Clang-only: compare-select-i32-i64.js (5 variants) — Bug 2 bailout loop, does NOT reproduce with GCC.
-GCC-only intermittents: typedarray/sort.js (1), testFloat32-correctness.js (1).
+Clang-only: compare-select-i32-i64.js (2 variants) — Bug 2 bailout loop.
 
 All debug-only failures pass in release builds on both compilers.
 
@@ -276,17 +273,16 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 | atomics/waitAsync | 2 | waitAsync.js, waitAsync-delete-sab.js | SIGSEGV (exit code -11) |
 | **Total** | **132** | **15 unique tests** | |
 
-**jit-test results — GCC debug+opt build (`obj-sm-dbgopt`, 2026-04-09):**
+**jit-test results — clang debug+opt build (`obj-sm-dbgopt`, 2026-04-11):**
 
 | Category | Variants | Tests | Notes |
 |----------|----------|-------|-------|
-| Bug 4 (OOB trap) | 58 | Same as release | Same root cause |
-| Bug 2 (bailout loop) | 1 | compare-select-i32-i64.js | Debug-only, intermittent |
-| check-string-fasta | 2 | sunspider/check-string-fasta.js | Debug-only, intermittent |
-| modules/bug1670236 | 1 | modules/bug1670236.js | Debug-only |
-| testFloat32 | 1 | ion/testFloat32-correctness.js | Same as release |
-| atomics/waitAsync | 1 | waitAsync.js | Same as release |
-| **Total** | **64** | **17 unique tests** | |
+| Bug 2 (bailout loop) | 2 | compare-select-i32-i64.js | Debug-only |
+| wasm/gc/cast-abstract | 4 | wasm/gc/cast-abstract.js | Debug-only, SIGSEGV |
+| strings/bug1994989 | 1 | strings/bug1994989.js | Debug-only |
+| basic/bug1532265 | 1 | basic/bug1532265.js | Debug-only |
+| testFloat32 | 1 | ion/testFloat32-correctness.js | Intermittent |
+| **Total** | **9** | **5 unique tests** | |
 
 **jstest results (debug+opt):** PASS except pre-existing non-PPC64 regressions (JSPI feature flag, Intl locale data, RegExp unicode data).
 
@@ -331,19 +327,15 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 
 **Tests affected (debug only, bailout loop):** compare-select-i32-i64.js, conversion.js, conversions.wast.js, bug1762899.js
 
-#### Bug 5: --ion-regalloc=simple crash (check-string-fasta.js) [LOW PRIORITY]
+#### Bug 5: --ion-regalloc=simple crash (check-string-fasta.js) [FIXED]
 
-**Status:** Open, 2 test variants. Only with `--ion-regalloc=simple` (non-default test mode). Not a Goal 1 blocker.
+**Status:** Fixed. Passes consistently on both release and debug+opt builds (5/5 runs each). Likely resolved by one of the recent fixes (ScratchRegister elimination, literal pool, or DoubleCondition branch offset fix).
 
 **Tests:** sunspider/check-string-fasta.js (default + --ion-regalloc=simple)
 
-#### Bug 3: Atomics — sub-word Ion JIT failure [FIXED]
+#### Bug 15: WarpOracle / check-string-fasta.js [FIXED]
 
-**Status:** FIXED. Commits: `0d6a00a5e5ba` (atomics impl), `147b074d1572` (ICStubReg/ICTailCallReg callee-saved). All 28 atomics tests pass.
-
-#### Bug 15: WarpOracle / check-string-fasta.js [INTERMITTENT, LOW PRIORITY]
-
-**Status:** `check-access-binary-trees.js` **FIXED** (extsw fix). `check-string-fasta.js` intermittent — passes standalone, crashes under harness parallelism. Debug-only.
+**Status:** Fixed. Root cause: `loadInt32OrDouble` acquired both scratch registers (r11, r12) then called `branchTestInt32` which needed a third for the ImmTag constant, exhausting the scratch pool. The actual failing test was `check-date-format-xparb.js` (not `check-string-fasta.js`). Fix: restructured `loadInt32OrDouble` to stash the boxed value in the FPR via `mtvsrd` immediately, then reuse the single GPR scratch for tag extraction, matching the LA64 pattern. Both `Address` and `BaseIndex` overloads fixed.
 
 ### Phase 3f: WASM Bug Fixes [IN PROGRESS — Bug 4 is primary blocker]
 
