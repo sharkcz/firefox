@@ -527,14 +527,15 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     } else {
       as_isel(dest, dest, scratch, setbase, cr0);
     }
-    // For ordered comparisons that negate a CR bit (BranchOnClear), NaN
-    // produces all-zero LT/GT/EQ bits which makes the negation return true.
-    // Fix by forcing dest=0 when the comparison was unordered (SO bit set),
-    // UNLESS the condition explicitly includes DoubleConditionUnordered or
-    // is DoubleOrdered (which tests SO directly).
-    if ((base & BranchOptionMask) != BranchOnSet && !hasUnorderedFlag &&
-        cond != DoubleOrdered) {
-      // isel dest, r0(=0), dest, SO — if SO set: dest=0, else: unchanged
+    if (hasUnorderedFlag) {
+      // Condition includes unordered (NaN): force dest=1 when SO is set.
+      // isel dest, scratch(=1), dest, SO
+      as_isel(dest, scratch, dest, uint16_t(SOBit), cr0);
+    } else if ((base & BranchOptionMask) != BranchOnSet &&
+               cond != DoubleOrdered) {
+      // Ordered comparison that negates a CR bit (BranchOnClear): NaN
+      // produces all-zero LT/GT/EQ bits which makes the negation return
+      // true.  Fix by forcing dest=0 when SO is set.
       as_isel0(dest, r0, dest, uint16_t(SOBit), cr0);
     }
   }
