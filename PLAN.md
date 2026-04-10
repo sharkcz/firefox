@@ -290,14 +290,6 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 
 **jstest results (debug+opt):** PASS except pre-existing non-PPC64 regressions (JSPI feature flag, Intl locale data, RegExp unicode data).
 
-**Previously fixed:**
-
-| Bug | Fix |
-|-----|-----|
-| Bug 1 (wrong-this) | **FIXED** (`fe328a59bd2c` CallTempReg4 r5→r8) |
-| Bug 3 (atomics sub-word) | **FIXED** (ICStubReg/ICTailCallReg callee-saved) |
-| Bug 9 (heap corruption) | **FIXED** (secondary to Bug 1) |
-
 ---
 
 ### Known Bugs (Open)
@@ -338,72 +330,6 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 - The bailout crash IS debug-only for the original 4 tests (they pass in release).
 
 **Tests affected (debug only, bailout loop):** compare-select-i32-i64.js, conversion.js, conversions.wast.js, bug1762899.js
-
-#### Bug 4: Wasm bulk memory OOB trap corrupts state on PPC64 [FOUND 2026-04-09] — [Bug 2030490](https://bugzilla.mozilla.org/show_bug.cgi?id=2030490)
-
-**Status:** FIXED (`6bc67a94b9b9`). 116 of 132 failures resolved. Remaining 16 are separate bugs.
-
-**ROOT CAUSE (confirmed 2026-04-09):** Wasm i32 values passed to C++ builtins via 64-bit registers have **garbage in the upper 32 bits** on PPC64. Unlike x86-64/ARM64/LA64 where 32-bit ops automatically zero-extend to 64 bits, PPC64 does NOT zero-extend. When the C++ code does `uint64_t(dstOffset)` on a `uint32_t` parameter, it's a no-op because the value is already in a 64-bit register — the garbage upper bits are preserved.
-
-Example: `table.copy` with `dst=0xFFFFFFFE` (wasm i32). The register holds `0xFFFFFFFFFFFFFFFE` (sign-extended). C++ bounds check: `uint64_t(0xFFFFFFFFFFFFFFFE) + 2 = 0` (overflow). `0 > 30` = false → bounds check passes → SIGSEGV or silent OOB write.
-
-**Applies to ALL wasm builtin calls** that pass i32 args: `table.copy`, `memory.fill`, `memory.copy`, `table.init`, `memory.init`, `memory.discard`, etc.
-
-**Fix location:** Either:
-1. Wasm builtin thunk (`GenerateBuiltinThunk` in `WasmStubs.cpp`) — zero-extend all `MIRType::Int32` register args on PPC64 before calling C++
-2. Wasm baseline/ion arg setup — zero-extend i32 values when placing them in arg registers
-
-**IMPORTANT CORRECTION (2026-04-09 evening):** The earlier analysis attributing this to `MOZ_ASSERT`/pending exception leak was WRONG. The bug reproduces in release builds (no `MOZ_ASSERT`), and was previously missed because the `obj-sm` (debug, `-O0`) build had **wasm disabled at runtime** — tests were silently skipped, not passing.
-
-**Reproduction (pure JS, no harness, release build):**
-```js
-// First OOB trap — works correctly
-let mod1 = new WebAssembly.Instance(new WebAssembly.Module(wasmTextToBinary(`
-  (module (memory 1 1)
-    (func (export "test") (memory.fill (i32.const 65280) (i32.const 85) (i32.const 257))))
-`)));
-try { mod1.exports.test(); } catch(e) { print("trap1: " + e); }
-// OK: "trap1: RuntimeError: index out of bounds"
-
-// Second OOB trap — FAILS, no exception thrown
-let mod2 = new WebAssembly.Instance(new WebAssembly.Module(wasmTextToBinary(`
-  (module (memory 1 1)
-    (func (export "test") (memory.fill (i32.const 4294967040) (i32.const 85) (i32.const 257))))
-`)));
-try { mod2.exports.test(); print("BUG"); } catch(e) { print("trap2: " + e); }
-// PRINTS "BUG" — no trap fires
-```
-
-**Key findings:**
-1. The first `memory.fill` OOB trap fires correctly and is caught as `RuntimeError`.
-2. Any subsequent `memory.fill` OOB call (even in a completely new module instance) silently succeeds — no trap, no exception.
-3. This reproduces at `-O1`, `-O2`, debug+opt, and release. Only `-O0` (no wasm) was untested.
-4. Both `--wasm-compiler=baseline` and `--wasm-compiler=optimizing` are affected.
-5. Standalone single-trap tests ALWAYS pass — the bug requires a prior OOB trap in the same process.
-
-**Code path analysis:**
-- `memory.fill` calls `Instance::memFill_m32` → `WasmMemoryFill` (C++)
-- `MemoryBoundsCheck` detects OOB, `ReportTrapError` is called, function returns -1
-- JIT-generated wasm code checks r3 via `branchTest32(NotSigned, ReturnReg, ReturnReg, &noTrap)` — if negative (bit 31 set), falls through to trap exit
-- C++ disassembly of `memFill_m32` at -O2 is correct: bounds check before memset, returns -1 on failure, 0 on success
-- The bug is in how the first OOB trap + exception propagation leaves stale state that causes the second `FailOnNegI32` check or `ReportTrapError` to malfunction
-
-**Likely root cause:** The first `ReportTrapError` sets a pending exception on the JSContext. After JS catches it (`try/catch`), the exception is cleared. But something in the PPC64 wasm trap exit path (`WasmHandleTrap` or the signal handler) leaves stale state that causes subsequent `ReportTrapError` calls to either not set the exception properly or return a different value to the JIT code.
-
-**Debug-only secondary issue:** In debug builds, `AutoUnsafeCallWithABI` additionally asserts `!JS_IsExceptionPending(cx_)`, which compounds the problem with a different failure mode (assertion crash vs silent success).
-
-**Harness note:** `partialOobWriteMayWritePartialData()` in the spec test harness lists arm/arm64/riscv64 but NOT ppc64. PPC64 may need to be added if bulk memory ops do partial writes before trapping.
-
-**Failing test categories (~132 variant failures across 15 unique tests):**
-- `spec/memory_copy.wast.js`, `spec/memory_copy64.wast.js` (~10 variants)
-- `spec/memory_fill.wast.js` (~5 variants)
-- `spec/table_copy.wast.js`, `spec/table_copy64.wast.js` (~10 variants)
-- `spec/conversions.wast.js`, `wasm/conversion.js` (~12 variants)
-- `passive-segs-boundary.js`, `passive-segs-nonboundary.js`, `passive-segs-partial-mem.js` (~21 variants)
-- `memory-control/memory-discard.js` (~4 variants)
-- `wasm/regress/bug1762899.js` (1 — wrong math result, sign flip)
-- `ion/testFloat32-correctness.js` (1 — new)
-- `atomics/waitAsync*.js` (2 — SIGSEGV)
 
 #### Bug 5: --ion-regalloc=simple crash (check-string-fasta.js) [LOW PRIORITY]
 
