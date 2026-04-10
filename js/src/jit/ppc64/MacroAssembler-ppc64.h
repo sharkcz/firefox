@@ -793,11 +793,12 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       as_extsw(dest, src);
       return;
     }
-    UseScratchRegisterScope temps(*this);
-    Register scratch = temps.Acquire();
-    MOZ_ASSERT(scratch != src);
-    movePtr(ImmShiftedTag(type), scratch);
-    as_xor_(dest, src, scratch);
+    // Extract the payload (lower 47 bits) by clearing the tag.
+    // This avoids acquiring a scratch register, preventing pool exhaustion
+    // when called from nested scratch scopes (e.g., ScratchTagScope →
+    // branchTestStringTruthy → unboxString → here).
+    // rldicl dest, src, 0, 17 — clear upper 17 bits (tag), keep lower 47.
+    as_rldicl(dest, src, 0, 17);
   }
   void unboxGCThingForGCBarrier(const Address& src, Register dest) {
     loadPtr(src, dest);
@@ -903,17 +904,19 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     UseScratchRegisterScope temps(*this);
     Register scratch = temps.Acquire();
     MOZ_ASSERT(scratch != payload && scratch != dest.valueReg());
+    tagValueWithScratch(type, payload, dest, scratch);
+  }
+  void tagValueWithScratch(JSValueType type, Register payload,
+                           ValueOperand dest, Register scratch) {
     movePtr(ImmShiftedTag(type), scratch);
     if (type == JSVAL_TYPE_INT32 || type == JSVAL_TYPE_BOOLEAN ||
         type == JSVAL_TYPE_MAGIC) {
-      // 32-bit payload: clear upper 32 bits before ORing in the tag.
       if (payload != dest.valueReg()) {
         movePtr(payload, dest.valueReg());
       }
       as_rldicl(dest.valueReg(), dest.valueReg(), 0, 32);
       as_or_(dest.valueReg(), dest.valueReg(), scratch);
     } else {
-      // Pointer payload: upper bits are already clean.
       if (payload != dest.valueReg()) {
         movePtr(payload, dest.valueReg());
       }
@@ -925,9 +928,13 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     MOZ_ASSERT(type != JSVAL_TYPE_UNDEFINED && type != JSVAL_TYPE_NULL);
     UseScratchRegisterScope temps(*this);
     Register scratch = temps.Acquire();
+    boxValueWithScratch(type, src, dest, scratch);
+  }
+  void boxValueWithScratch(JSValueType type, Register src, Register dest,
+                           Register scratch) {
     if (type == JSVAL_TYPE_INT32 || type == JSVAL_TYPE_BOOLEAN ||
         type == JSVAL_TYPE_MAGIC) {
-      as_rldicl(dest, src, 0, 32);  // zero-extend payload to 32 bits
+      as_rldicl(dest, src, 0, 32);
       movePtr(ImmShiftedTag(type), scratch);
       as_or_(dest, dest, scratch);
     } else {
@@ -995,8 +1002,8 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     move32(Imm32(JSVAL_TAG_MAX_DOUBLE), scratch);
     as_or_(scratch, scratch, type);
     x_sldi(scratch, scratch, JSVAL_TAG_SHIFT);
-    // Insert 32-bit payload (for int32/bool/magic/null/undefined types).
-    as_rldicl(dest, src, 0, 32);  // zero-extend to 32 bits
+    // Insert 32-bit payload.
+    as_rldicl(dest, src, 0, 32);
     as_or_(dest, dest, scratch);
   }
 
