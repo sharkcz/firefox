@@ -960,7 +960,7 @@ void MacroAssembler::storeRegsInMask(LiveRegisterSet set, Address dest,
                                      Register scratch) {
   FloatRegisterSet fpuSet(set.fpus().reduceSetForPush());
   mozilla::DebugOnly<unsigned> numFpu = fpuSet.size();
-  int32_t diffF = fpuSet.getPushSizeInBytes();
+  mozilla::DebugOnly<int32_t> diffF = fpuSet.getPushSizeInBytes();
   mozilla::DebugOnly<int32_t> diffG = set.gprs().size() * sizeof(intptr_t);
 
   MOZ_ASSERT(dest.offset >= diffG + diffF);

@@ -1324,7 +1324,7 @@ void CodeGenerator::visitMinMaxD(LMinMaxD* ins) {
 void CodeGenerator::visitMinMaxF(LMinMaxF* ins) {
   FloatRegister first = ToFloatRegister(ins->first());
   FloatRegister second = ToFloatRegister(ins->second());
-  FloatRegister output = ToFloatRegister(ins->output());
+  mozilla::DebugOnly<FloatRegister> output = ToFloatRegister(ins->output());
 
   MOZ_ASSERT(first == output);
   if (ins->mir()->isMax()) {
