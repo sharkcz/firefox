@@ -24,23 +24,24 @@
 
 | Build | Failures | Notes |
 |-------|----------|-------|
-| Debug+opt (clang) | 12 | 5 clang-only (Bug 2) + 7 common |
+| Debug+opt (clang) | 8-9 | 2-3 intermittent Bug 2 + 6 common |
 
-Common debug-only failures (4 tests / 7 variants):
+Common debug-only failures (4 tests / 6 variants):
 - wasm/gc/cast-abstract.js (4 variants) — SIGSEGV in wasm GC downcast
 - basic/bug1532265.js (1) — ReentrancyGuard assert in oomTest
 - strings/bug1994989.js (1) — double free in oomTest
-- typedarray/sort.js (1) — intermittent, passes standalone
 
-Clang-only: compare-select-i32-i64.js (5 variants) — Bug 2 bailout loop.
+Intermittent: compare-select-i32-i64.js (2-3 variants) — Bug 2 bailout loop.
 
 All debug-only failures pass in release builds on both compilers.
+
+**Scratch pool refactoring (2026-04-11):** Eliminated 3 debug-only crashes by replacing `ma_cmp(ImmTag)` scratch acquisition with `branchTestTag()` helper using xoris+cmplwi. Applied to all 18 Address/BaseIndex overloads, 9 ValueOperand overloads, and testObjectSet/testUndefinedSet/testNullSet. Audit confirmed no remaining scratch pool exhaustion patterns that cause crashes.
 
 **Remaining work:**
 1. Fix remaining debug+opt failures (oomTest issues, wasm GC cast, Bug 2)
 2. Clang support for full Firefox — blocked by NSS `ppc-gcm.s` assembly (GAS-style semicolons)
 3. glslopt C11 threads patch for glibc 2.41+ ([Bug 2030493](https://bugzilla.mozilla.org/show_bug.cgi?id=2030493))
-5. Upstream submission — squash commits, prepare patches for Phabricator
+4. Upstream submission — squash commits, prepare patches for Phabricator
 
 **Test machine:** `tle@192.168.1.247` — Fedora 44, ppc64le, POWER9, 32 cores, 64GB RAM, GCC 16.0.1, clang 22.1.1
 
