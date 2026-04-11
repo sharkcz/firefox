@@ -6,7 +6,9 @@
 
 #include "jit/ppc64/Architecture-ppc64.h"
 
-#include <sys/auxv.h>
+#ifndef JS_SIMULATOR
+#  include <sys/auxv.h>
+#endif
 
 #include "jit/FlushICache.h"  // js::jit::FlushICache
 #include "jit/RegisterSets.h"
@@ -66,6 +68,7 @@ bool CPUFlagsHaveBeenComputed() { return true; }
 
 uint32_t GetPPC64Flags() { return 0; }
 
+#ifndef JS_SIMULATOR
 // Cache line sizes, detected once at startup from ELF auxiliary vector.
 // Fallback to 32 bytes (safe minimum per LuaJIT/LLVM compiler-rt).
 static size_t sDCacheLineSize = 0;
@@ -84,8 +87,12 @@ static void EnsureCacheLineSizes() {
     sDCacheLineSize = 32;
   }
 }
+#endif
 
 void FlushICache(void* code, size_t size) {
+#if defined(JS_SIMULATOR)
+  js::jit::SimulatorProcess::FlushICache(code, size);
+#else
   // PPC64 has incoherent I/D caches. GCC's __builtin___clear_cache is a
   // no-op on PPC64 Linux, so we implement the flush explicitly.
   // This follows the same approach as QEMU (util/cacheflush.c) and the
@@ -115,13 +122,16 @@ void FlushICache(void* code, size_t size) {
   // It ensures all icbi operations complete before the pipeline flush.
   asm volatile("sync" ::: "memory");
   asm volatile("isync" ::: "memory");
+#endif
 }
 
 void FlushExecutionContext() {
+#if !defined(JS_SIMULATOR)
   // PPC64's isync flushes the instruction pipeline on the current core,
   // ensuring any previously invalidated icache entries are discarded and
   // instructions are re-fetched from coherent memory.
   asm volatile("isync" ::: "memory");
+#endif
 }
 
 }  // namespace jit

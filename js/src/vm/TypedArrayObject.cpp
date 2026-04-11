@@ -1829,9 +1829,9 @@ static bool TypedArray_byteOffsetGetter(JSContext* cx, unsigned argc,
     fprintf(stderr,
             "[PPC64-DBG] byteOffsetGetter: this is NOT a TypedArray!\n");
     fprintf(stderr, "[PPC64-DBG]   argc=%u vp=%p\n", argc, vp);
-    fprintf(stderr, "[PPC64-DBG]   vp[0] (callee) = 0x%016lx\n",
+    fprintf(stderr, "[PPC64-DBG]   vp[0] (callee) = 0x%016" PRIx64 "\n",
             vp[0].asRawBits());
-    fprintf(stderr, "[PPC64-DBG]   vp[1] (this)   = 0x%016lx\n",
+    fprintf(stderr, "[PPC64-DBG]   vp[1] (this)   = 0x%016" PRIx64 "\n",
             vp[1].asRawBits());
     if (args.thisv().isObject()) {
       JSObject* obj = &args.thisv().toObject();

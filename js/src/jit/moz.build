@@ -238,6 +238,8 @@ elif CONFIG["JS_CODEGEN_PPC64"]:
         "ppc64/MoveEmitter-ppc64.cpp",
         "ppc64/Trampoline-ppc64.cpp",
     ]
+    if CONFIG["JS_SIMULATOR_PPC64"]:
+        UNIFIED_SOURCES += ["ppc64/Simulator-ppc64.cpp"]
 elif CONFIG["JS_CODEGEN_RISCV64"]:
     UNIFIED_SOURCES += [
         "riscv64/Architecture-riscv64.cpp",

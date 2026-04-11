@@ -1,0 +1,4408 @@
+/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*-
+ * vim: set ts=8 sts=2 et sw=2 tw=80:
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+#include "jit/ppc64/Simulator-ppc64.h"
+
+#include <cinttypes>
+#include <cmath>
+#include <cstring>
+#include <float.h>
+#include <limits>
+
+#include "jit/AtomicOperations.h"
+#include "jit/ppc64/Assembler-ppc64.h"
+#include "js/Conversions.h"
+#include "threading/LockGuard.h"
+#include "vm/JSContext.h"
+#include "vm/Runtime.h"
+#include "wasm/WasmInstance.h"
+#include "wasm/WasmSignalHandlers.h"
+
+#define I8(v) static_cast<int8_t>(v)
+#define I16(v) static_cast<int16_t>(v)
+#define U16(v) static_cast<uint16_t>(v)
+#define I32(v) static_cast<int32_t>(v)
+#define U32(v) static_cast<uint32_t>(v)
+#define I64(v) static_cast<int64_t>(v)
+#define U64(v) static_cast<uint64_t>(v)
+#define I128(v) static_cast<__int128_t>(v)
+#define U128(v) static_cast<__uint128_t>(v)
+
+namespace js {
+namespace jit {
+
+static int64_t MultiplyHighSigned(int64_t u, int64_t v) {
+  uint64_t u0, v0, w0;
+  int64_t u1, v1, w1, w2, t;
+
+  u0 = u & 0xFFFFFFFFL;
+  u1 = u >> 32;
+  v0 = v & 0xFFFFFFFFL;
+  v1 = v >> 32;
+
+  w0 = u0 * v0;
+  t = u1 * v0 + (w0 >> 32);
+  w1 = t & 0xFFFFFFFFL;
+  w2 = t >> 32;
+  w1 = u0 * v1 + w1;
+
+  return u1 * v1 + w2 + (w1 >> 32);
+}
+
+static uint64_t MultiplyHighUnsigned(uint64_t u, uint64_t v) {
+  uint64_t u0, v0, w0;
+  uint64_t u1, v1, w1, w2, t;
+
+  u0 = u & 0xFFFFFFFFL;
+  u1 = u >> 32;
+  v0 = v & 0xFFFFFFFFL;
+  v1 = v >> 32;
+
+  w0 = u0 * v0;
+  t = u1 * v0 + (w0 >> 32);
+  w1 = t & 0xFFFFFFFFL;
+  w2 = t >> 32;
+  w1 = u0 * v1 + w1;
+
+  return u1 * v1 + w2 + (w1 >> 32);
+}
+
+inline constexpr uint32_t RotateLeft32(uint32_t value, uint32_t shift) {
+  return (value << shift) | (value >> ((32 - shift) & 31));
+}
+
+inline constexpr uint64_t RotateLeft64(uint64_t value, uint64_t shift) {
+  return (value << shift) | (value >> ((64 - shift) & 63));
+}
+
+// Generate a 64-bit mask with bits mb..me set (PPC numbering: 0 = MSB = bit
+// 63 in C).  When mb <= me, a contiguous range is set; when mb > me, the
+// mask wraps around (bits 0..me and mb..63 are set).
+static inline uint64_t MASK64(unsigned mb, unsigned me) {
+  MOZ_ASSERT(mb < 64 && me < 64);
+  uint64_t mask_begin = ~0ULL >> mb;
+  uint64_t mask_end = ~0ULL << (63 - me);
+  if (mb <= me) {
+    return mask_begin & mask_end;
+  }
+  return mask_begin | mask_end;
+}
+
+static inline uint32_t MASK32(unsigned mb, unsigned me) {
+  MOZ_ASSERT(mb < 32 && me < 32);
+  uint32_t mask_begin = ~0U >> mb;
+  uint32_t mask_end = ~0U << (31 - me);
+  if (mb <= me) {
+    return mask_begin & mask_end;
+  }
+  return mask_begin | mask_end;
+}
+
+// Count leading zeros.
+static inline int CountLeadingZeros64(uint64_t value) {
+  if (value == 0) return 64;
+  return __builtin_clzll(value);
+}
+
+static inline int CountLeadingZeros32(uint32_t value) {
+  if (value == 0) return 32;
+  return __builtin_clz(value);
+}
+
+static inline int CountTrailingZeros64(uint64_t value) {
+  if (value == 0) return 64;
+  return __builtin_ctzll(value);
+}
+
+static inline int CountTrailingZeros32(uint32_t value) {
+  if (value == 0) return 32;
+  return __builtin_ctz(value);
+}
+
+static inline int PopCount64(uint64_t value) {
+  return __builtin_popcountll(value);
+}
+
+static inline int PopCount32(uint32_t value) {
+  return __builtin_popcount(value);
+}
+
+static inline uint64_t PopCountPerByte(uint64_t value) {
+  uint64_t result = 0;
+  for (int i = 0; i < 8; i++) {
+    uint8_t byte = (value >> (i * 8)) & 0xFF;
+    result |= (uint64_t)__builtin_popcount(byte) << (i * 8);
+  }
+  return result;
+}
+
+// PPC64 C argument slots: PPC64 ELFv2 ABI does not require C argument
+// slots on the stack for register-passed arguments, but we reserve the
+// link area (32 bytes).
+const int kCArgSlotCount = 0;
+const int kCArgsSlotsSize = kCArgSlotCount * sizeof(uintptr_t);
+
+// -----------------------------------------------------------------------------
+// PPC64 SimInstruction.
+
+class SimInstruction {
+ public:
+  enum {
+    kInstrSize = 4,
+    kPCReadOffset = 0
+  };
+
+  inline Instr instructionBits() const {
+    return *reinterpret_cast<const Instr*>(this);
+  }
+
+  inline void setInstructionBits(Instr value) {
+    *reinterpret_cast<Instr*>(this) = value;
+  }
+
+  inline int bit(int nr) const { return (instructionBits() >> nr) & 1; }
+
+  inline uint32_t bits(int hi, int lo) const {
+    return (instructionBits() >> lo) & ((2U << (hi - lo)) - 1);
+  }
+
+  inline uint32_t opcode() const { return bits(31, 26); }
+
+  inline uint32_t rtValue() const { return bits(25, 21); }
+  inline uint32_t rsValue() const { return bits(25, 21); }
+  inline uint32_t raValue() const { return bits(20, 16); }
+  inline uint32_t rbValue() const { return bits(15, 11); }
+  inline uint32_t rcValue() const { return bits(10, 6); }
+
+  inline uint32_t boValue() const { return bits(25, 21); }
+  inline uint32_t biValue() const { return bits(20, 16); }
+
+  // D-form 16-bit immediate (sign-extend to get signed value).
+  inline int16_t imm16Value() const { return I16(bits(15, 0)); }
+  inline uint16_t uimm16Value() const { return U16(bits(15, 0)); }
+
+  // DS-form 14-bit displacement (bits 2..15, 4-byte aligned).
+  inline int16_t ds14Value() const {
+    return I16(bits(15, 2) << 2);
+  }
+
+  // B-form 14-bit branch displacement (bits 2..15, 4-byte aligned).
+  inline int32_t bd16Value() const {
+    int16_t raw = I16(bits(15, 2) << 2);
+    return (int32_t)raw;
+  }
+
+  // I-form 24-bit branch offset (bits 2..25, sign-extended, 4-byte aligned).
+  inline int32_t li26Value() const {
+    int32_t raw = I32(bits(25, 2) << 2);
+    // Sign-extend from 26 bits.
+    return (raw << 6) >> 6;
+  }
+
+  // Extended opcode for X-form / XO-form (bits 1..10).
+  inline uint32_t xoValue() const { return bits(10, 1); }
+
+  // Extended opcode for XL-form (bits 1..10).
+  inline uint32_t xlValue() const { return bits(10, 1); }
+
+  // MD-form SH field: sh[0:4] in instruction bits 15:11, sh[5] in bit 1.
+  // Assembler encodes: ((sh & 0x1f) << 11) | ((sh & 0x20) >> 4).
+  inline uint32_t mdSHValue() const {
+    return bits(15, 11) | (bit(1) << 5);
+  }
+  // mb/me for MD-form (rldicl/rldicr/rldic/rldimi): 6-bit field split as
+  // mb[0:4] in instruction bits 10:6 and mb[5] in bit 5.
+  inline uint32_t mdMBValue() const {
+    return bits(10, 6) | (bit(5) << 5);
+  }
+  inline uint32_t mdMEValue() const { return mdMBValue(); }
+
+  // MD-form XO (bits 2..4).
+  inline uint32_t mdXOValue() const { return bits(4, 2); }
+
+  // MDS-form (rldcl, rldcr): mb[0:4] in bits 10:6, mb[5] in bit 5.
+  inline uint32_t mdsMBValue() const {
+    return bits(10, 6) | (bit(5) << 5);
+  }
+
+  // M-form fields (32-bit rotate/mask).
+  inline uint32_t mSHValue() const { return bits(15, 11); }
+  inline uint32_t mMBValue() const { return bits(10, 6); }
+  inline uint32_t mMEValue() const { return bits(5, 1); }
+
+  // Rc bit.
+  inline bool rcBit() const { return bit(0); }
+
+  // AA bit for branch instructions.
+  inline bool aaBit() const { return bit(1); }
+
+  // LK bit for branch instructions.
+  inline bool lkBit() const { return bit(0); }
+
+  // OE bit for XO-form arithmetic.
+  inline bool oeBit() const { return bit(10); }
+
+  // L bit for compare instructions (bit 21).
+  inline bool lBit() const { return bit(21); }
+
+  // BF field (bits 23..25) for compares.
+  inline uint32_t bfValue() const { return bits(25, 23); }
+
+  bool isTrap() const {
+    uint32_t instr = instructionBits();
+    // PPC_trap = 0x7FE00008 (tw 31,0,0).
+    // Don't treat the call-redirection instruction or wasm trap as a
+    // debugger trap.
+    if (instr == kCallRedirInstr) return false;
+    if (instr == 0x7FE00008) return false;
+    // Any other tw instruction with TO=31 is a trap.
+    if (opcode() == 31 && (xoValue() == 4)) return true;
+    return false;
+  }
+
+ private:
+  SimInstruction() = delete;
+  SimInstruction(const SimInstruction& other) = delete;
+  void operator=(const SimInstruction& other) = delete;
+};
+
+// -----------------------------------------------------------------------------
+// ICache.
+
+class CachePage {
+ public:
+  static const int LINE_VALID = 0;
+  static const int LINE_INVALID = 1;
+
+  static const int kPageShift = 12;
+  static const int kPageSize = 1 << kPageShift;
+  static const int kPageMask = kPageSize - 1;
+  static const int kLineShift = 2;
+  static const int kLineLength = 1 << kLineShift;
+  static const int kLineMask = kLineLength - 1;
+
+  CachePage() { memset(&validity_map_, LINE_INVALID, sizeof(validity_map_)); }
+
+  char* validityByte(int offset) {
+    return &validity_map_[offset >> kLineShift];
+  }
+
+  char* cachedData(int offset) { return &data_[offset]; }
+
+ private:
+  char data_[kPageSize];
+  static const int kValidityMapSize = kPageSize >> kLineShift;
+  char validity_map_[kValidityMapSize];
+};
+
+class AutoLockSimulatorCache : public LockGuard<Mutex> {
+  using Base = LockGuard<Mutex>;
+
+ public:
+  explicit AutoLockSimulatorCache()
+      : Base(SimulatorProcess::singleton_->cacheLock_) {}
+};
+
+mozilla::Atomic<size_t, mozilla::ReleaseAcquire>
+    SimulatorProcess::ICacheCheckingDisableCount(1);
+SimulatorProcess* SimulatorProcess::singleton_ = nullptr;
+
+int64_t Simulator::StopSimAt = -1;
+
+// -----------------------------------------------------------------------------
+// Simulator Create / Destroy.
+
+Simulator* Simulator::Create() {
+  auto sim = MakeUnique<Simulator>();
+  if (!sim) {
+    return nullptr;
+  }
+
+  if (!sim->init()) {
+    return nullptr;
+  }
+
+  int64_t stopAt;
+  char* stopAtStr = getenv("PPC64_SIM_STOP_AT");
+  if (stopAtStr && sscanf(stopAtStr, "%" PRIi64, &stopAt) == 1) {
+    fprintf(stderr, "\nStopping simulation at icount %" PRIi64 "\n", stopAt);
+    Simulator::StopSimAt = stopAt;
+  }
+
+  return sim.release();
+}
+
+void Simulator::Destroy(Simulator* sim) { js_delete(sim); }
+
+// -----------------------------------------------------------------------------
+// Debugger.
+
+class ppc64Debugger {
+ public:
+  explicit ppc64Debugger(Simulator* sim) : sim_(sim) {}
+
+  void stop(SimInstruction* instr);
+  void debug();
+  void printAllRegs();
+  void printAllRegsIncludingFPU();
+
+ private:
+  static const Instr kBreakpointInstr = 0x7FE00008;  // PPC_trap
+  static const Instr kNopInstr = 0x60000000;          // PPC_nop
+
+  Simulator* sim_;
+
+  int64_t getRegisterValue(int regnum);
+  int64_t getFPURegisterValueLong(int regnum);
+  float getFPURegisterValueFloat(int regnum);
+  double getFPURegisterValueDouble(int regnum);
+  bool getValue(const char* desc, int64_t* value);
+
+  bool setBreakpoint(SimInstruction* breakpc);
+  bool deleteBreakpoint(SimInstruction* breakpc);
+
+  void undoBreakpoints();
+  void redoBreakpoints();
+};
+
+[[maybe_unused]] static void UNIMPLEMENTED() {
+  printf("UNIMPLEMENTED instruction.\n");
+  MOZ_CRASH();
+}
+[[maybe_unused]] static void UNREACHABLE() {
+  printf("UNREACHABLE instruction.\n");
+  MOZ_CRASH();
+}
+[[maybe_unused]] static void UNSUPPORTED() {
+  printf("Unsupported instruction.\n");
+  MOZ_CRASH();
+}
+
+void ppc64Debugger::stop(SimInstruction* instr) {
+  uint32_t code = 0;
+  char* msg = *reinterpret_cast<char**>(sim_->get_pc() +
+                                        SimInstruction::kInstrSize);
+  if (!sim_->watchedStops_[code].desc_) {
+    sim_->watchedStops_[code].desc_ = msg;
+  }
+  if (code != kMaxStopCode) {
+    printf("Simulator hit stop %u: %s\n", code, msg);
+  } else {
+    printf("Simulator hit %s\n", msg);
+  }
+  sim_->set_pc(sim_->get_pc() + 2 * SimInstruction::kInstrSize);
+  debug();
+}
+
+int64_t ppc64Debugger::getRegisterValue(int regnum) {
+  if (regnum == kPCRegister) {
+    return sim_->get_pc();
+  }
+  return sim_->getRegister(regnum);
+}
+
+int64_t ppc64Debugger::getFPURegisterValueLong(int regnum) {
+  return sim_->getFpuRegister(regnum);
+}
+
+float ppc64Debugger::getFPURegisterValueFloat(int regnum) {
+  return sim_->getFpuRegisterFloat(regnum);
+}
+
+double ppc64Debugger::getFPURegisterValueDouble(int regnum) {
+  return sim_->getFpuRegisterDouble(regnum);
+}
+
+bool ppc64Debugger::getValue(const char* desc, int64_t* value) {
+  Register reg = Register::FromName(desc);
+  if (reg != InvalidReg) {
+    *value = getRegisterValue(reg.code());
+    return true;
+  }
+
+  if (strncmp(desc, "0x", 2) == 0) {
+    return sscanf(desc + 2, "%" PRIx64, reinterpret_cast<uint64_t*>(value)) ==
+           1;
+  }
+  return sscanf(desc, "%" PRIu64, reinterpret_cast<uint64_t*>(value)) == 1;
+}
+
+bool ppc64Debugger::setBreakpoint(SimInstruction* breakpc) {
+  if (sim_->break_pc_ != nullptr) {
+    return false;
+  }
+
+  sim_->break_pc_ = breakpc;
+  sim_->break_instr_ = breakpc->instructionBits();
+  return true;
+}
+
+bool ppc64Debugger::deleteBreakpoint(SimInstruction* breakpc) {
+  if (sim_->break_pc_ != nullptr) {
+    sim_->break_pc_->setInstructionBits(sim_->break_instr_);
+  }
+
+  sim_->break_pc_ = nullptr;
+  sim_->break_instr_ = 0;
+  return true;
+}
+
+void ppc64Debugger::undoBreakpoints() {
+  if (sim_->break_pc_) {
+    sim_->break_pc_->setInstructionBits(sim_->break_instr_);
+  }
+}
+
+void ppc64Debugger::redoBreakpoints() {
+  if (sim_->break_pc_) {
+    sim_->break_pc_->setInstructionBits(kBreakpointInstr);
+  }
+}
+
+void ppc64Debugger::printAllRegs() {
+  int64_t value;
+  for (uint32_t i = 0; i < Registers::Total; i++) {
+    value = getRegisterValue(i);
+    printf("%3s: 0x%016" PRIx64 " %20" PRIi64 "   ", Registers::GetName(i),
+           value, value);
+
+    if (i % 2) {
+      printf("\n");
+    }
+  }
+  printf("\n");
+
+  value = getRegisterValue(Simulator::pc);
+  printf("  pc: 0x%016" PRIx64 "\n", value);
+  printf("  lr: 0x%016" PRIx64 "\n", sim_->getLR());
+  printf(" ctr: 0x%016" PRIx64 "\n", sim_->getCTR());
+  printf("  cr: 0x%08x\n", sim_->getCR());
+  printf(" xer: 0x%016" PRIx64 "\n", sim_->getXER());
+}
+
+void ppc64Debugger::printAllRegsIncludingFPU() {
+  printAllRegs();
+
+  printf("\n\n");
+  for (uint32_t i = 0; i < FloatRegisters::TotalPhys; i++) {
+    printf("%3s: 0x%016" PRIx64 "\tflt: %-8.4g\tdbl: %-16.4g\n",
+           FloatRegisters::GetName(i), getFPURegisterValueLong(i),
+           getFPURegisterValueFloat(i), getFPURegisterValueDouble(i));
+  }
+}
+
+static char* ReadLine(const char* prompt) {
+  UniqueChars result;
+  char lineBuf[256];
+  int offset = 0;
+  bool keepGoing = true;
+  fprintf(stdout, "%s", prompt);
+  fflush(stdout);
+  while (keepGoing) {
+    if (fgets(lineBuf, sizeof(lineBuf), stdin) == nullptr) {
+      return nullptr;
+    }
+    int len = strlen(lineBuf);
+    if (len > 0 && lineBuf[len - 1] == '\n') {
+      keepGoing = false;
+    }
+    if (!result) {
+      result.reset(js_pod_malloc<char>(len + 1));
+      if (!result) {
+        return nullptr;
+      }
+    } else {
+      int new_len = offset + len + 1;
+      char* new_result = js_pod_malloc<char>(new_len);
+      if (!new_result) {
+        return nullptr;
+      }
+      memcpy(new_result, result.get(), offset * sizeof(char));
+      result.reset(new_result);
+    }
+    memcpy(result.get() + offset, lineBuf, len * sizeof(char));
+    offset += len;
+  }
+
+  MOZ_ASSERT(result);
+  result[offset] = '\0';
+  return result.release();
+}
+
+static void DisassembleInstruction(uint64_t pc) {
+  printf("  0x%016" PRIx64 ":  %08x\n", pc,
+         *reinterpret_cast<uint32_t*>(pc));
+}
+
+void ppc64Debugger::debug() {
+  intptr_t lastPC = -1;
+  bool done = false;
+
+#define COMMAND_SIZE 63
+#define ARG_SIZE 255
+
+#define STR(a) #a
+#define XSTR(a) STR(a)
+
+  char cmd[COMMAND_SIZE + 1];
+  char arg1[ARG_SIZE + 1];
+  char arg2[ARG_SIZE + 1];
+  char* argv[3] = {cmd, arg1, arg2};
+
+  cmd[COMMAND_SIZE] = 0;
+  arg1[ARG_SIZE] = 0;
+  arg2[ARG_SIZE] = 0;
+
+  undoBreakpoints();
+
+  while (!done && (sim_->get_pc() != Simulator::end_sim_pc)) {
+    if (lastPC != sim_->get_pc()) {
+      DisassembleInstruction(sim_->get_pc());
+      lastPC = sim_->get_pc();
+    }
+    char* line = ReadLine("sim> ");
+    if (line == nullptr) {
+      break;
+    } else {
+      char* last_input = sim_->lastDebuggerInput();
+      if (strcmp(line, "\n") == 0 && last_input != nullptr) {
+        line = last_input;
+      } else {
+        sim_->setLastDebuggerInput(line);
+      }
+      int argc = sscanf(line,
+                              "%" XSTR(COMMAND_SIZE) "s "
+                              "%" XSTR(ARG_SIZE) "s "
+                              "%" XSTR(ARG_SIZE) "s",
+                              cmd, arg1, arg2);
+      if ((strcmp(cmd, "si") == 0) || (strcmp(cmd, "stepi") == 0)) {
+        SimInstruction* instr =
+            reinterpret_cast<SimInstruction*>(sim_->get_pc());
+        if (!instr->isTrap()) {
+          sim_->instructionDecode(instr);
+        } else {
+          printf("/!\\ Jumping over generated breakpoint.\n");
+          sim_->set_pc(sim_->get_pc() + SimInstruction::kInstrSize);
+        }
+        sim_->icount_++;
+      } else if ((strcmp(cmd, "c") == 0) || (strcmp(cmd, "cont") == 0)) {
+        sim_->instructionDecode(
+            reinterpret_cast<SimInstruction*>(sim_->get_pc()));
+        sim_->icount_++;
+        done = true;
+      } else if ((strcmp(cmd, "p") == 0) || (strcmp(cmd, "print") == 0)) {
+        if (argc == 2) {
+          int64_t value;
+          if (strcmp(arg1, "all") == 0) {
+            printAllRegs();
+          } else if (strcmp(arg1, "allf") == 0) {
+            printAllRegsIncludingFPU();
+          } else {
+            Register reg = Register::FromName(arg1);
+            FloatRegisters::Code fReg = FloatRegisters::FromName(arg1);
+            if (reg != InvalidReg) {
+              value = getRegisterValue(reg.code());
+              printf("%s: 0x%016" PRIx64 " %20" PRIi64 " \n", arg1, value,
+                     value);
+            } else if (fReg != FloatRegisters::Invalid) {
+              printf("%3s: 0x%016" PRIx64 "\tflt: %-8.4g\tdbl: %-16.4g\n",
+                     FloatRegisters::GetName(fReg),
+                     getFPURegisterValueLong(fReg),
+                     getFPURegisterValueFloat(fReg),
+                     getFPURegisterValueDouble(fReg));
+            } else {
+              printf("%s unrecognized\n", arg1);
+            }
+          }
+        } else {
+          printf("print <register> or print <fpu register> single\n");
+        }
+      } else if (strcmp(cmd, "stack") == 0 || strcmp(cmd, "mem") == 0) {
+        int64_t* cur = nullptr;
+        int64_t* end = nullptr;
+        int next_arg = 1;
+
+        if (strcmp(cmd, "stack") == 0) {
+          cur = reinterpret_cast<int64_t*>(sim_->getRegister(Simulator::sp));
+        } else {
+          int64_t value;
+          if (!getValue(arg1, &value)) {
+            printf("%s unrecognized\n", arg1);
+            continue;
+          }
+          cur = reinterpret_cast<int64_t*>(value);
+          next_arg++;
+        }
+
+        int64_t words;
+        if (argc == next_arg) {
+          words = 10;
+        } else {
+          if (!getValue(argv[next_arg], &words)) {
+            words = 10;
+          }
+        }
+        end = cur + words;
+
+        while (cur < end) {
+          printf("  %p:  0x%016" PRIx64 " %20" PRIi64, cur, *cur, *cur);
+          printf("\n");
+          cur++;
+        }
+
+      } else if ((strcmp(cmd, "disasm") == 0) || (strcmp(cmd, "dpc") == 0) ||
+                 (strcmp(cmd, "di") == 0)) {
+        uint8_t* cur = nullptr;
+        uint8_t* end = nullptr;
+
+        if (argc == 1) {
+          cur = reinterpret_cast<uint8_t*>(sim_->get_pc());
+          end = cur + (10 * SimInstruction::kInstrSize);
+        } else if (argc == 2) {
+          Register reg = Register::FromName(arg1);
+          if (reg != InvalidReg || strncmp(arg1, "0x", 2) == 0) {
+            int64_t value;
+            if (getValue(arg1, &value)) {
+              cur = reinterpret_cast<uint8_t*>(value);
+              end = cur + (10 * SimInstruction::kInstrSize);
+            }
+          } else {
+            int64_t value;
+            if (getValue(arg1, &value)) {
+              cur = reinterpret_cast<uint8_t*>(sim_->get_pc());
+              end = cur + (value * SimInstruction::kInstrSize);
+            }
+          }
+        } else {
+          int64_t value1;
+          int64_t value2;
+          if (getValue(arg1, &value1) && getValue(arg2, &value2)) {
+            cur = reinterpret_cast<uint8_t*>(value1);
+            end = cur + (value2 * SimInstruction::kInstrSize);
+          }
+        }
+
+        while (cur < end) {
+          DisassembleInstruction(uint64_t(cur));
+          cur += SimInstruction::kInstrSize;
+        }
+      } else if (strcmp(cmd, "gdb") == 0) {
+        printf("relinquishing control to gdb\n");
+#if defined(__x86_64__)
+        asm("int $3");
+#elif defined(__aarch64__)
+        asm("brk #0xf000");
+#endif
+        printf("regaining control from gdb\n");
+      } else if (strcmp(cmd, "break") == 0) {
+        if (argc == 2) {
+          int64_t value;
+          if (getValue(arg1, &value)) {
+            if (!setBreakpoint(reinterpret_cast<SimInstruction*>(value))) {
+              printf("setting breakpoint failed\n");
+            }
+          } else {
+            printf("%s unrecognized\n", arg1);
+          }
+        } else {
+          printf("break <address>\n");
+        }
+      } else if (strcmp(cmd, "del") == 0) {
+        if (!deleteBreakpoint(nullptr)) {
+          printf("deleting breakpoint failed\n");
+        }
+      } else if (strcmp(cmd, "flags") == 0) {
+        printf("CR: 0x%08x   XER: 0x%016" PRIx64 "\n", sim_->getCR(),
+               sim_->getXER());
+      } else if (strcmp(cmd, "stop") == 0) {
+        int64_t value;
+        intptr_t stop_pc = sim_->get_pc() - 2 * SimInstruction::kInstrSize;
+        SimInstruction* stop_instr =
+            reinterpret_cast<SimInstruction*>(stop_pc);
+        SimInstruction* msg_address = reinterpret_cast<SimInstruction*>(
+            stop_pc + SimInstruction::kInstrSize);
+        if ((argc == 2) && (strcmp(arg1, "unstop") == 0)) {
+          if (sim_->isStopInstruction(stop_instr)) {
+            stop_instr->setInstructionBits(kNopInstr);
+            msg_address->setInstructionBits(kNopInstr);
+          } else {
+            printf("Not at debugger stop.\n");
+          }
+        } else if (argc == 3) {
+          if (strcmp(arg1, "info") == 0) {
+            if (strcmp(arg2, "all") == 0) {
+              printf("Stop information:\n");
+              for (uint32_t i = kMaxWatchpointCode + 1; i <= kMaxStopCode;
+                   i++) {
+                sim_->printStopInfo(i);
+              }
+            } else if (getValue(arg2, &value)) {
+              sim_->printStopInfo(value);
+            } else {
+              printf("Unrecognized argument.\n");
+            }
+          } else if (strcmp(arg1, "enable") == 0) {
+            if (strcmp(arg2, "all") == 0) {
+              for (uint32_t i = kMaxWatchpointCode + 1; i <= kMaxStopCode;
+                   i++) {
+                sim_->enableStop(i);
+              }
+            } else if (getValue(arg2, &value)) {
+              sim_->enableStop(value);
+            } else {
+              printf("Unrecognized argument.\n");
+            }
+          } else if (strcmp(arg1, "disable") == 0) {
+            if (strcmp(arg2, "all") == 0) {
+              for (uint32_t i = kMaxWatchpointCode + 1; i <= kMaxStopCode;
+                   i++) {
+                sim_->disableStop(i);
+              }
+            } else if (getValue(arg2, &value)) {
+              sim_->disableStop(value);
+            } else {
+              printf("Unrecognized argument.\n");
+            }
+          }
+        } else {
+          printf("Wrong usage. Use help command for more information.\n");
+        }
+      } else if ((strcmp(cmd, "h") == 0) || (strcmp(cmd, "help") == 0)) {
+        printf("cont\n");
+        printf("  continue execution (alias 'c')\n");
+        printf("stepi\n");
+        printf("  step one instruction (alias 'si')\n");
+        printf("print <register>\n");
+        printf("  print register content (alias 'p')\n");
+        printf("  use register name 'all' to print all registers\n");
+        printf("stack [<words>]\n");
+        printf("  dump stack content, default dump 10 words)\n");
+        printf("mem <address> [<words>]\n");
+        printf("  dump memory content, default dump 10 words)\n");
+        printf("flags\n");
+        printf("  print CR and XER\n");
+        printf("disasm [<instructions>]\n");
+        printf("disasm [<address/register>]\n");
+        printf("disasm [[<address/register>] <instructions>]\n");
+        printf("  disassemble code, default is 10 instructions\n");
+        printf("  from pc (alias 'di')\n");
+        printf("gdb\n");
+        printf("  enter gdb\n");
+        printf("break <address>\n");
+        printf("  set a break point on the address\n");
+        printf("del\n");
+        printf("  delete the breakpoint\n");
+      } else {
+        printf("Unknown command: %s\n", cmd);
+      }
+    }
+  }
+
+  redoBreakpoints();
+
+#undef COMMAND_SIZE
+#undef ARG_SIZE
+
+#undef STR
+#undef XSTR
+}
+
+// -----------------------------------------------------------------------------
+// ICache helpers.
+
+static bool AllOnOnePage(uintptr_t start, int size) {
+  intptr_t start_page = (start & ~CachePage::kPageMask);
+  intptr_t end_page = ((start + size) & ~CachePage::kPageMask);
+  return start_page == end_page;
+}
+
+void Simulator::setLastDebuggerInput(char* input) {
+  js_free(lastDebuggerInput_);
+  lastDebuggerInput_ = input;
+}
+
+static CachePage* GetCachePageLocked(SimulatorProcess::ICacheMap& i_cache,
+                                     void* page) {
+  SimulatorProcess::ICacheMap::AddPtr p = i_cache.lookupForAdd(page);
+  if (p) {
+    return p->value();
+  }
+  AutoEnterOOMUnsafeRegion oomUnsafe;
+  CachePage* new_page = js_new<CachePage>();
+  if (!new_page || !i_cache.add(p, page, new_page)) {
+    oomUnsafe.crash("Simulator CachePage");
+  }
+  return new_page;
+}
+
+static void FlushOnePageLocked(SimulatorProcess::ICacheMap& i_cache,
+                               intptr_t start, int size) {
+  MOZ_ASSERT(size <= CachePage::kPageSize);
+  MOZ_ASSERT(AllOnOnePage(start, size - 1));
+  MOZ_ASSERT((start & CachePage::kLineMask) == 0);
+  MOZ_ASSERT((size & CachePage::kLineMask) == 0);
+  void* page = reinterpret_cast<void*>(start & (~CachePage::kPageMask));
+  int offset = (start & CachePage::kPageMask);
+  CachePage* cache_page = GetCachePageLocked(i_cache, page);
+  char* valid_bytemap = cache_page->validityByte(offset);
+  memset(valid_bytemap, CachePage::LINE_INVALID, size >> CachePage::kLineShift);
+}
+
+static void FlushICacheLocked(SimulatorProcess::ICacheMap& i_cache,
+                              void* start_addr, size_t size) {
+  intptr_t start = reinterpret_cast<intptr_t>(start_addr);
+  int intra_line = (start & CachePage::kLineMask);
+  start -= intra_line;
+  size += intra_line;
+  size = ((size - 1) | CachePage::kLineMask) + 1;
+  int offset = (start & CachePage::kPageMask);
+  while (!AllOnOnePage(start, size - 1)) {
+    int bytes_to_flush = CachePage::kPageSize - offset;
+    FlushOnePageLocked(i_cache, start, bytes_to_flush);
+    start += bytes_to_flush;
+    size -= bytes_to_flush;
+    MOZ_ASSERT((start & CachePage::kPageMask) == 0);
+    offset = 0;
+  }
+  if (size != 0) {
+    FlushOnePageLocked(i_cache, start, size);
+  }
+}
+
+/* static */
+void SimulatorProcess::checkICacheLocked(SimInstruction* instr) {
+  intptr_t address = reinterpret_cast<intptr_t>(instr);
+  void* page = reinterpret_cast<void*>(address & (~CachePage::kPageMask));
+  void* line = reinterpret_cast<void*>(address & (~CachePage::kLineMask));
+  int offset = (address & CachePage::kPageMask);
+  CachePage* cache_page = GetCachePageLocked(icache(), page);
+  char* cache_valid_byte = cache_page->validityByte(offset);
+  bool cache_hit = (*cache_valid_byte == CachePage::LINE_VALID);
+  char* cached_line = cache_page->cachedData(offset & ~CachePage::kLineMask);
+
+  if (cache_hit) {
+    mozilla::DebugOnly<int> cmpret =
+        memcmp(reinterpret_cast<void*>(instr), cache_page->cachedData(offset),
+               SimInstruction::kInstrSize);
+    MOZ_ASSERT(cmpret == 0);
+  } else {
+    memcpy(cached_line, line, CachePage::kLineLength);
+    *cache_valid_byte = CachePage::LINE_VALID;
+  }
+}
+
+HashNumber SimulatorProcess::ICacheHasher::hash(const Lookup& l) {
+  return U32(reinterpret_cast<uintptr_t>(l)) >> 2;
+}
+
+bool SimulatorProcess::ICacheHasher::match(const Key& k, const Lookup& l) {
+  MOZ_ASSERT((reinterpret_cast<intptr_t>(k) & CachePage::kPageMask) == 0);
+  MOZ_ASSERT((reinterpret_cast<intptr_t>(l) & CachePage::kPageMask) == 0);
+  return k == l;
+}
+
+/* static */
+void SimulatorProcess::FlushICache(void* start_addr, size_t size) {
+  if (!ICacheCheckingDisableCount) {
+    AutoLockSimulatorCache als;
+    js::jit::FlushICacheLocked(icache(), start_addr, size);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Redirection.
+
+class Redirection {
+  friend class SimulatorProcess;
+
+  Redirection(void* nativeFunction, ABIFunctionType type)
+      : nativeFunction_(nativeFunction),
+        swiInstruction_(kCallRedirInstr),
+        type_(type),
+        next_(nullptr) {
+    next_ = SimulatorProcess::redirection();
+    if (!SimulatorProcess::ICacheCheckingDisableCount) {
+      FlushICacheLocked(SimulatorProcess::icache(), addressOfSwiInstruction(),
+                        SimInstruction::kInstrSize);
+    }
+    SimulatorProcess::setRedirection(this);
+  }
+
+ public:
+  void* addressOfSwiInstruction() { return &swiInstruction_; }
+  void* nativeFunction() const { return nativeFunction_; }
+  ABIFunctionType type() const { return type_; }
+
+  static Redirection* Get(void* nativeFunction, ABIFunctionType type) {
+    AutoLockSimulatorCache als;
+
+    Redirection* current = SimulatorProcess::redirection();
+    for (; current != nullptr; current = current->next_) {
+      if (current->nativeFunction_ == nativeFunction) {
+        MOZ_ASSERT(current->type() == type);
+        return current;
+      }
+    }
+
+    AutoEnterOOMUnsafeRegion oomUnsafe;
+    Redirection* redir = js_pod_malloc<Redirection>(1);
+    if (!redir) {
+      oomUnsafe.crash("Simulator redirection");
+    }
+    new (redir) Redirection(nativeFunction, type);
+    return redir;
+  }
+
+  static Redirection* FromSwiInstruction(SimInstruction* swiInstruction) {
+    uint8_t* addrOfSwi = reinterpret_cast<uint8_t*>(swiInstruction);
+    uint8_t* addrOfRedirection =
+        addrOfSwi - offsetof(Redirection, swiInstruction_);
+    return reinterpret_cast<Redirection*>(addrOfRedirection);
+  }
+
+ private:
+  void* nativeFunction_;
+  uint32_t swiInstruction_;
+  ABIFunctionType type_;
+  Redirection* next_;
+};
+
+// -----------------------------------------------------------------------------
+// Simulator constructor / destructor / init.
+
+Simulator::Simulator() {
+  stack_ = nullptr;
+  stackLimit_ = 0;
+  pc_modified_ = false;
+  icount_ = 0;
+  break_count_ = 0;
+  break_pc_ = nullptr;
+  break_instr_ = 0;
+  single_stepping_ = false;
+  single_step_callback_ = nullptr;
+  single_step_callback_arg_ = nullptr;
+
+  for (int i = 0; i < Register::kNumSimuRegisters; i++) {
+    registers_[i] = 0;
+  }
+  for (int i = 0; i < Simulator::FPURegister::kNumFPURegisters; i++) {
+    FPUregisters_[i] = 0;
+  }
+
+  LR_ = 0;
+  CTR_ = 0;
+  CR_ = 0;
+  XER_ = 0;
+  FPSCR_ = 0;
+  LLBit_ = false;
+  LLAddr_ = 0;
+  lastLLValue_ = 0;
+
+  // Initialize PC and LR to a known bad value that will cause an
+  // access violation if the simulator ever tries to execute it.
+  registers_[pc] = bad_ra;
+  LR_ = bad_ra;
+
+  lastDebuggerInput_ = nullptr;
+}
+
+bool Simulator::init() {
+  static const size_t stackSize = 2 * 1024 * 1024;
+  stack_ = js_pod_malloc<char>(stackSize);
+  if (!stack_) {
+    return false;
+  }
+
+  // Leave a safety margin of 1MB to prevent overrunning the stack.
+  stackLimit_ = reinterpret_cast<uintptr_t>(stack_) + 1024 * 1024;
+
+  // The sp is initialized to point to the bottom (high address) of the
+  // allocated stack area.
+  registers_[sp] = reinterpret_cast<int64_t>(stack_) + stackSize - 64;
+
+  return true;
+}
+
+Simulator::~Simulator() { js_free(stack_); }
+
+SimulatorProcess::SimulatorProcess()
+    : cacheLock_(mutexid::SimulatorCacheLock), redirection_(nullptr) {
+  if (getenv("PPC64_SIM_ICACHE_CHECKS")) {
+    ICacheCheckingDisableCount = 0;
+  }
+}
+
+SimulatorProcess::~SimulatorProcess() {
+  Redirection* r = redirection_;
+  while (r) {
+    Redirection* next = r->next_;
+    js_delete(r);
+    r = next;
+  }
+}
+
+/* static */
+void* Simulator::RedirectNativeFunction(void* nativeFunction,
+                                        ABIFunctionType type) {
+  Redirection* redirection = Redirection::Get(nativeFunction, type);
+  return redirection->addressOfSwiInstruction();
+}
+
+Simulator* Simulator::Current() {
+  JSContext* cx = TlsContext.get();
+  MOZ_ASSERT(CurrentThreadCanAccessRuntime(cx->runtime()));
+  return cx->simulator();
+}
+
+// -----------------------------------------------------------------------------
+// Register accessors.
+
+void Simulator::setRegister(int reg, int64_t value) {
+  MOZ_ASSERT((reg >= 0) && (reg < Register::kNumSimuRegisters));
+  if (reg == pc) {
+    pc_modified_ = true;
+  }
+  registers_[reg] = value;
+}
+
+int64_t Simulator::getRegister(int reg) const {
+  MOZ_ASSERT((reg >= 0) && (reg < Register::kNumSimuRegisters));
+  return registers_[reg] + ((reg == pc) ? SimInstruction::kPCReadOffset : 0);
+}
+
+void Simulator::setFpuRegister(int fpureg, int64_t value) {
+  MOZ_ASSERT((fpureg >= 0) &&
+             (fpureg < Simulator::FPURegister::kNumFPURegisters));
+  FPUregisters_[fpureg] = value;
+}
+
+void Simulator::setFpuRegisterWord(int fpureg, int32_t value) {
+  MOZ_ASSERT((fpureg >= 0) &&
+             (fpureg < Simulator::FPURegister::kNumFPURegisters));
+  int32_t* pword;
+  pword = reinterpret_cast<int32_t*>(&FPUregisters_[fpureg]);
+  *pword = value;
+}
+
+void Simulator::setFpuRegisterFloat(int fpureg, float value) {
+  MOZ_ASSERT((fpureg >= 0) &&
+             (fpureg < Simulator::FPURegister::kNumFPURegisters));
+  *mozilla::BitwiseCast<float*>(&FPUregisters_[fpureg]) = value;
+}
+
+void Simulator::setFpuRegisterDouble(int fpureg, double value) {
+  MOZ_ASSERT((fpureg >= 0) &&
+             (fpureg < Simulator::FPURegister::kNumFPURegisters));
+  *mozilla::BitwiseCast<double*>(&FPUregisters_[fpureg]) = value;
+}
+
+int64_t Simulator::getFpuRegister(int fpureg) const {
+  MOZ_ASSERT((fpureg >= 0) &&
+             (fpureg < Simulator::FPURegister::kNumFPURegisters));
+  return FPUregisters_[fpureg];
+}
+
+int32_t Simulator::getFpuRegisterWord(int fpureg) const {
+  MOZ_ASSERT((fpureg >= 0) &&
+             (fpureg < Simulator::FPURegister::kNumFPURegisters));
+  return *mozilla::BitwiseCast<int32_t*>(&FPUregisters_[fpureg]);
+}
+
+int32_t Simulator::getFpuRegisterSignedWord(int fpureg) const {
+  MOZ_ASSERT((fpureg >= 0) &&
+             (fpureg < Simulator::FPURegister::kNumFPURegisters));
+  return *mozilla::BitwiseCast<int32_t*>(&FPUregisters_[fpureg]);
+}
+
+float Simulator::getFpuRegisterFloat(int fpureg) const {
+  MOZ_ASSERT((fpureg >= 0) &&
+             (fpureg < Simulator::FPURegister::kNumFPURegisters));
+  return *mozilla::BitwiseCast<float*>(&FPUregisters_[fpureg]);
+}
+
+double Simulator::getFpuRegisterDouble(int fpureg) const {
+  MOZ_ASSERT((fpureg >= 0) &&
+             (fpureg < Simulator::FPURegister::kNumFPURegisters));
+  return *mozilla::BitwiseCast<double*>(&FPUregisters_[fpureg]);
+}
+
+void Simulator::setCallResultDouble(double result) {
+  setFpuRegisterDouble(Simulator::f1, result);
+}
+
+void Simulator::setCallResultFloat(float result) {
+  setFpuRegisterFloat(Simulator::f1, result);
+}
+
+void Simulator::setCallResult(int64_t res) { setRegister(r3, res); }
+
+#ifdef XP_DARWIN
+void Simulator::setCallResult(intptr_t res) {
+  setRegister(r3, I64(res));
+}
+#endif
+
+void Simulator::setCallResult(__int128 res) {
+  setRegister(r3, I64(res));
+  setRegister(r4, I64(res >> 64));
+}
+
+void Simulator::set_pc(int64_t value) {
+  pc_modified_ = true;
+  registers_[pc] = value;
+}
+
+bool Simulator::has_bad_pc() const {
+  return ((registers_[pc] == bad_ra) || (registers_[pc] == end_sim_pc));
+}
+
+int64_t Simulator::get_pc() const { return registers_[pc]; }
+
+JS::ProfilingFrameIterator::RegisterState Simulator::registerState() {
+  wasm::RegisterState state;
+  state.pc = (void*)get_pc();
+  state.fp = (void*)getRegister(fp);
+  state.sp = (void*)getRegister(sp);
+  state.lr = (void*)getLR();
+  return state;
+}
+
+// -----------------------------------------------------------------------------
+// Memory access helpers.
+
+uint8_t Simulator::readBU(uint64_t addr) {
+  if (handleWasmSegFault(addr, 1)) {
+    return 0xff;
+  }
+  uint8_t* ptr = reinterpret_cast<uint8_t*>(addr);
+  return *ptr;
+}
+
+int8_t Simulator::readB(uint64_t addr) {
+  if (handleWasmSegFault(addr, 1)) {
+    return -1;
+  }
+  int8_t* ptr = reinterpret_cast<int8_t*>(addr);
+  return *ptr;
+}
+
+void Simulator::writeB(uint64_t addr, uint8_t value) {
+  if (handleWasmSegFault(addr, 1)) {
+    return;
+  }
+  uint8_t* ptr = reinterpret_cast<uint8_t*>(addr);
+  *ptr = value;
+}
+
+void Simulator::writeB(uint64_t addr, int8_t value) {
+  if (handleWasmSegFault(addr, 1)) {
+    return;
+  }
+  int8_t* ptr = reinterpret_cast<int8_t*>(addr);
+  *ptr = value;
+}
+
+uint16_t Simulator::readHU(uint64_t addr, SimInstruction* instr) {
+  if (handleWasmSegFault(addr, 2)) {
+    return 0xffff;
+  }
+  uint16_t* ptr = reinterpret_cast<uint16_t*>(addr);
+  return *ptr;
+}
+
+int16_t Simulator::readH(uint64_t addr, SimInstruction* instr) {
+  if (handleWasmSegFault(addr, 2)) {
+    return -1;
+  }
+  int16_t* ptr = reinterpret_cast<int16_t*>(addr);
+  return *ptr;
+}
+
+void Simulator::writeH(uint64_t addr, uint16_t value, SimInstruction* instr) {
+  if (handleWasmSegFault(addr, 2)) {
+    return;
+  }
+  uint16_t* ptr = reinterpret_cast<uint16_t*>(addr);
+  LLBit_ = false;
+  *ptr = value;
+}
+
+void Simulator::writeH(uint64_t addr, int16_t value, SimInstruction* instr) {
+  if (handleWasmSegFault(addr, 2)) {
+    return;
+  }
+  int16_t* ptr = reinterpret_cast<int16_t*>(addr);
+  LLBit_ = false;
+  *ptr = value;
+}
+
+uint32_t Simulator::readWU(uint64_t addr, SimInstruction* instr) {
+  if (handleWasmSegFault(addr, 4)) {
+    return -1;
+  }
+  uint32_t* ptr = reinterpret_cast<uint32_t*>(addr);
+  return *ptr;
+}
+
+int32_t Simulator::readW(uint64_t addr, SimInstruction* instr) {
+  if (handleWasmSegFault(addr, 4)) {
+    return -1;
+  }
+  int32_t* ptr = reinterpret_cast<int32_t*>(addr);
+  return *ptr;
+}
+
+void Simulator::writeW(uint64_t addr, uint32_t value, SimInstruction* instr) {
+  if (handleWasmSegFault(addr, 4)) {
+    return;
+  }
+  uint32_t* ptr = reinterpret_cast<uint32_t*>(addr);
+  LLBit_ = false;
+  *ptr = value;
+}
+
+void Simulator::writeW(uint64_t addr, int32_t value, SimInstruction* instr) {
+  if (handleWasmSegFault(addr, 4)) {
+    return;
+  }
+  int32_t* ptr = reinterpret_cast<int32_t*>(addr);
+  LLBit_ = false;
+  *ptr = value;
+}
+
+int64_t Simulator::readDW(uint64_t addr, SimInstruction* instr) {
+  if (handleWasmSegFault(addr, 8)) {
+    return -1;
+  }
+  int64_t* ptr = reinterpret_cast<int64_t*>(addr);
+  return *ptr;
+}
+
+void Simulator::writeDW(uint64_t addr, int64_t value, SimInstruction* instr) {
+  if (handleWasmSegFault(addr, 8)) {
+    return;
+  }
+  int64_t* ptr = reinterpret_cast<int64_t*>(addr);
+  LLBit_ = false;
+  *ptr = value;
+}
+
+double Simulator::readD(uint64_t addr, SimInstruction* instr) {
+  if (handleWasmSegFault(addr, 8)) {
+    return NAN;
+  }
+  double* ptr = reinterpret_cast<double*>(addr);
+  return *ptr;
+}
+
+void Simulator::writeD(uint64_t addr, double value, SimInstruction* instr) {
+  if (handleWasmSegFault(addr, 8)) {
+    return;
+  }
+  double* ptr = reinterpret_cast<double*>(addr);
+  LLBit_ = false;
+  *ptr = value;
+}
+
+int32_t Simulator::loadLinkedW(uint64_t addr, SimInstruction* instr) {
+  if ((addr & 3) == 0) {
+    if (handleWasmSegFault(addr, 4)) {
+      return -1;
+    }
+
+    volatile int32_t* ptr = reinterpret_cast<volatile int32_t*>(addr);
+    int32_t value = *ptr;
+    lastLLValue_ = value;
+    LLAddr_ = addr;
+    LLBit_ = true;
+    return value;
+  }
+  printf("Unaligned lwarx at 0x%016" PRIx64 ", pc=0x%016" PRIxPTR "\n", addr,
+         reinterpret_cast<intptr_t>(instr));
+  MOZ_CRASH();
+  return 0;
+}
+
+int Simulator::storeConditionalW(uint64_t addr, int32_t value,
+                                 SimInstruction* instr) {
+  if (addr != LLAddr_) {
+    printf("stwcx. to bad address: 0x%016" PRIx64 ", pc=0x%016" PRIxPTR
+           ", expected: 0x%016" PRIxPTR "\n",
+           addr, reinterpret_cast<intptr_t>(instr), LLAddr_);
+    MOZ_CRASH();
+  }
+
+  if ((addr & 3) == 0) {
+    SharedMem<int32_t*> ptr =
+        SharedMem<int32_t*>::shared(reinterpret_cast<int32_t*>(addr));
+
+    if (!LLBit_) {
+      return 0;
+    }
+
+    LLBit_ = false;
+    LLAddr_ = 0;
+    int32_t expected = int32_t(lastLLValue_);
+    int32_t old =
+        AtomicOperations::compareExchangeSeqCst(ptr, expected, value);
+    return (old == expected) ? 1 : 0;
+  }
+  printf("Unaligned stwcx. at 0x%016" PRIx64 ", pc=0x%016" PRIxPTR "\n", addr,
+         reinterpret_cast<intptr_t>(instr));
+  MOZ_CRASH();
+  return 0;
+}
+
+int64_t Simulator::loadLinkedD(uint64_t addr, SimInstruction* instr) {
+  if ((addr & kPointerAlignmentMask) == 0) {
+    if (handleWasmSegFault(addr, 8)) {
+      return -1;
+    }
+
+    volatile int64_t* ptr = reinterpret_cast<volatile int64_t*>(addr);
+    int64_t value = *ptr;
+    lastLLValue_ = value;
+    LLAddr_ = addr;
+    LLBit_ = true;
+    return value;
+  }
+  printf("Unaligned ldarx at 0x%016" PRIx64 ", pc=0x%016" PRIxPTR "\n", addr,
+         reinterpret_cast<intptr_t>(instr));
+  MOZ_CRASH();
+  return 0;
+}
+
+int Simulator::storeConditionalD(uint64_t addr, int64_t value,
+                                 SimInstruction* instr) {
+  if (addr != LLAddr_) {
+    printf("stdcx. to bad address: 0x%016" PRIx64 ", pc=0x%016" PRIxPTR
+           ", expected: 0x%016" PRIxPTR "\n",
+           addr, reinterpret_cast<intptr_t>(instr), LLAddr_);
+    MOZ_CRASH();
+  }
+
+  if ((addr & kPointerAlignmentMask) == 0) {
+    SharedMem<int64_t*> ptr =
+        SharedMem<int64_t*>::shared(reinterpret_cast<int64_t*>(addr));
+
+    if (!LLBit_) {
+      return 0;
+    }
+
+    LLBit_ = false;
+    LLAddr_ = 0;
+    int64_t expected = lastLLValue_;
+    int64_t old =
+        AtomicOperations::compareExchangeSeqCst(ptr, expected, value);
+    return (old == expected) ? 1 : 0;
+  }
+  printf("Unaligned stdcx. at 0x%016" PRIx64 ", pc=0x%016" PRIxPTR "\n", addr,
+         reinterpret_cast<intptr_t>(instr));
+  MOZ_CRASH();
+  return 0;
+}
+
+// -----------------------------------------------------------------------------
+// Stack limit / recursion helpers.
+
+uintptr_t Simulator::stackLimit() const { return stackLimit_; }
+
+uintptr_t* Simulator::addressOfStackLimit() { return &stackLimit_; }
+
+bool Simulator::overRecursed(uintptr_t newsp) const {
+  if (newsp == 0) {
+    newsp = getRegister(sp);
+  }
+  return newsp <= stackLimit();
+}
+
+bool Simulator::overRecursedWithExtra(uint32_t extra) const {
+  uintptr_t newsp = getRegister(sp) - extra;
+  return newsp <= stackLimit();
+}
+
+void Simulator::format(SimInstruction* instr, const char* format) {
+  printf("Simulator found unsupported instruction:\n 0x%016" PRIxPTR
+         ": %08x %s\n",
+         reinterpret_cast<intptr_t>(instr), instr->instructionBits(), format);
+  MOZ_CRASH();
+}
+
+// -----------------------------------------------------------------------------
+// softwareInterrupt - handle kCallRedirInstr (PPC_stop) and PPC_trap.
+
+ABI_FUNCTION_TYPE_SIM_PROTOTYPES
+
+void Simulator::softwareInterrupt(SimInstruction* instr) {
+  uint32_t instrBits = instr->instructionBits();
+
+  if (instrBits == kCallRedirInstr) {
+    Redirection* redirection = Redirection::FromSwiInstruction(instr);
+    uintptr_t nativeFn =
+        reinterpret_cast<uintptr_t>(redirection->nativeFunction());
+
+    // Get the SP for reading stack arguments.
+    int64_t* sp_ = reinterpret_cast<int64_t*>(getRegister(sp));
+    // Skip past the PPC64 ELFv2 link area (4 doublewords = 32 bytes).
+    sp_ = reinterpret_cast<int64_t*>(reinterpret_cast<uintptr_t>(sp_) + 32);
+
+    // PPC64 ELFv2: integer args in r3-r10, FP args in f1-f13.
+    int64_t a0_ = getRegister(r3);
+    int64_t a1_ = getRegister(r4);
+    int64_t a2_ = getRegister(r5);
+    int64_t a3_ = getRegister(r6);
+    int64_t a4_ = getRegister(r7);
+    int64_t a5_ = getRegister(r8);
+    int64_t a6_ = getRegister(r9);
+    int64_t a7_ = getRegister(r10);
+    // PPC64 ELFv2: FP args in f1-f13, mapped to f0_s..f12_s and f0_d..f12_d.
+    float f0_s = getFpuRegisterFloat(Simulator::f1);
+    float f1_s = getFpuRegisterFloat(Simulator::f2);
+    float f2_s = getFpuRegisterFloat(Simulator::f3);
+    float f3_s = getFpuRegisterFloat(Simulator::f4);
+    float f4_s = getFpuRegisterFloat(Simulator::f5);
+    float f5_s = getFpuRegisterFloat(Simulator::f6);
+    float f6_s = getFpuRegisterFloat(Simulator::f7);
+    float f7_s = getFpuRegisterFloat(Simulator::f8);
+    float f8_s = getFpuRegisterFloat(Simulator::f9);
+    float f9_s = getFpuRegisterFloat(Simulator::f10);
+    float f10_s = getFpuRegisterFloat(Simulator::f11);
+    float f11_s = getFpuRegisterFloat(Simulator::f12);
+    float f12_s = getFpuRegisterFloat(Simulator::f13);
+    double f0_d = getFpuRegisterDouble(Simulator::f1);
+    double f1_d = getFpuRegisterDouble(Simulator::f2);
+    double f2_d = getFpuRegisterDouble(Simulator::f3);
+    double f3_d = getFpuRegisterDouble(Simulator::f4);
+    double f4_d = getFpuRegisterDouble(Simulator::f5);
+    double f5_d = getFpuRegisterDouble(Simulator::f6);
+    double f6_d = getFpuRegisterDouble(Simulator::f7);
+    double f7_d = getFpuRegisterDouble(Simulator::f8);
+    double f8_d = getFpuRegisterDouble(Simulator::f9);
+    double f9_d = getFpuRegisterDouble(Simulator::f10);
+    double f10_d = getFpuRegisterDouble(Simulator::f11);
+    double f11_d = getFpuRegisterDouble(Simulator::f12);
+    double f12_d = getFpuRegisterDouble(Simulator::f13);
+
+    // Suppress unused-variable warnings for higher FP arg registers.
+    // They exist for ABI completeness but few function types use >5 FP args.
+    (void)f4_s; (void)f5_s; (void)f6_s; (void)f7_s; (void)f8_s; (void)f9_s;
+    (void)f10_s; (void)f11_s; (void)f12_s;
+    (void)f4_d; (void)f5_d; (void)f6_d; (void)f7_d; (void)f8_d; (void)f9_d;
+    (void)f10_d; (void)f11_d; (void)f12_d;
+
+    int64_t saved_lr = getLR();
+
+    bool stack_aligned = (getRegister(sp) & (ABIStackAlignment - 1)) == 0;
+    if (!stack_aligned) {
+      fprintf(stderr, "Runtime call with unaligned stack!\n");
+      MOZ_CRASH();
+    }
+
+    if (single_stepping_) {
+      single_step_callback_(single_step_callback_arg_, this, nullptr);
+    }
+
+    switch (redirection->type()) {
+      ABI_FUNCTION_TYPE_PPC64_SIM_DISPATCH
+
+      default:
+        MOZ_CRASH("Unknown function type.");
+    }
+
+    if (single_stepping_) {
+      single_step_callback_(single_step_callback_arg_, this, nullptr);
+    }
+
+    setLR(saved_lr);
+    set_pc(getLR());
+  } else if (instrBits == 0x7FE00008) {
+    // PPC_trap: used for wasm traps.
+    uint8_t* newPC;
+    if (wasm::HandleIllegalInstruction(registerState(), &newPC)) {
+      set_pc(int64_t(newPC));
+      return;
+    }
+    MOZ_CRASH("Unexpected trap instruction");
+  } else {
+    // Other trap-like instructions: enter debugger.
+    ppc64Debugger dbg(this);
+    dbg.debug();
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Stop/breakpoint helpers.
+
+bool Simulator::isWatchpoint(uint32_t code) {
+  return (code <= kMaxWatchpointCode);
+}
+
+void Simulator::printWatchpoint(uint32_t code) {
+  ppc64Debugger dbg(this);
+  ++break_count_;
+  printf("\n---- break %d marker: %20" PRIi64 "  (instr count: %20" PRIi64
+         ") ----\n",
+         code, break_count_, icount_);
+  dbg.printAllRegs();
+}
+
+void Simulator::handleStop(uint32_t code, SimInstruction* instr) {
+  if (isEnabledStop(code)) {
+    ppc64Debugger dbg(this);
+    dbg.stop(instr);
+  } else {
+    set_pc(get_pc() + SimInstruction::kInstrSize);
+  }
+}
+
+bool Simulator::isStopInstruction(SimInstruction* instr) {
+  return instr->instructionBits() == kCallRedirInstr;
+}
+
+bool Simulator::isEnabledStop(uint32_t code) {
+  MOZ_ASSERT(code <= kMaxStopCode);
+  MOZ_ASSERT(code > kMaxWatchpointCode);
+  return !(watchedStops_[code].count_ & kStopDisabledBit);
+}
+
+void Simulator::enableStop(uint32_t code) {
+  if (!isEnabledStop(code)) {
+    watchedStops_[code].count_ &= ~kStopDisabledBit;
+  }
+}
+
+void Simulator::disableStop(uint32_t code) {
+  if (isEnabledStop(code)) {
+    watchedStops_[code].count_ |= kStopDisabledBit;
+  }
+}
+
+void Simulator::increaseStopCounter(uint32_t code) {
+  MOZ_ASSERT(code <= kMaxStopCode);
+  if ((watchedStops_[code].count_ & ~(1 << 31)) == 0x7fffffff) {
+    printf(
+        "Stop counter for code %i has overflowed.\n"
+        "Enabling this code and reseting the counter to 0.\n",
+        code);
+    watchedStops_[code].count_ = 0;
+    enableStop(code);
+  } else {
+    watchedStops_[code].count_++;
+  }
+}
+
+void Simulator::printStopInfo(uint32_t code) {
+  if (code <= kMaxWatchpointCode) {
+    printf("That is a watchpoint, not a stop.\n");
+    return;
+  } else if (code > kMaxStopCode) {
+    printf("Code too large, only %u stops can be used\n", kMaxStopCode + 1);
+    return;
+  }
+  const char* state = isEnabledStop(code) ? "Enabled" : "Disabled";
+  int32_t count = watchedStops_[code].count_ & ~kStopDisabledBit;
+  if (count != 0) {
+    if (watchedStops_[code].desc_) {
+      printf("stop %i - 0x%x: \t%s, \tcounter = %i, \t%s\n", code, code,
+             state, count, watchedStops_[code].desc_);
+    } else {
+      printf("stop %i - 0x%x: \t%s, \tcounter = %i\n", code, code, state,
+             count);
+    }
+  }
+}
+
+// =============================================================================
+// Instruction decoders.
+// =============================================================================
+
+// Compute effective address for D-form instructions.
+// If RA==0, the base is 0 (not GPR[0]).
+static inline int64_t DFormEA(Simulator* sim, SimInstruction* instr,
+                              int16_t offset) {
+  uint32_t ra = instr->raValue();
+  int64_t base = (ra == 0) ? 0 : sim->getRegister(ra);
+  return base + offset;
+}
+
+// Compute effective address for DS-form instructions.
+static inline int64_t DSFormEA(Simulator* sim, SimInstruction* instr,
+                               int16_t offset) {
+  uint32_t ra = instr->raValue();
+  int64_t base = (ra == 0) ? 0 : sim->getRegister(ra);
+  return base + offset;
+}
+
+// Compute effective address for X-form indexed instructions.
+// If RA==0, base is 0 (not GPR[0]).
+static inline int64_t XFormEA(Simulator* sim, SimInstruction* instr) {
+  uint32_t ra = instr->raValue();
+  uint32_t rb = instr->rbValue();
+  int64_t base = (ra == 0) ? 0 : sim->getRegister(ra);
+  return base + sim->getRegister(rb);
+}
+
+// Compute effective address for X-form indexed updates (RA != 0 required).
+static inline int64_t XFormEAUpdate(Simulator* sim, SimInstruction* instr) {
+  uint32_t ra = instr->raValue();
+  uint32_t rb = instr->rbValue();
+  return sim->getRegister(ra) + sim->getRegister(rb);
+}
+
+// -----------------------------------------------------------------------------
+// decodeDFormALU: addi, addis, ori, oris, xori, xoris, andi., andis.,
+//                 cmpi, cmpli, subfic, addic, addic., mulli, twi
+
+void Simulator::decodeDFormALU(SimInstruction* instr) {
+  uint32_t opcode = instr->opcode();
+  uint32_t rt = instr->rtValue();
+  uint32_t ra = instr->raValue();
+  int16_t si = instr->imm16Value();
+  uint16_t ui = instr->uimm16Value();
+
+  switch (opcode) {
+    case 14: {
+      // addi: RT = (RA|0) + SI
+      int64_t base = (ra == 0) ? 0 : getRegister(ra);
+      setRegister(rt, base + (int64_t)si);
+      break;
+    }
+    case 15: {
+      // addis: RT = (RA|0) + (SI << 16)
+      int64_t base = (ra == 0) ? 0 : getRegister(ra);
+      setRegister(rt, base + ((int64_t)si << 16));
+      break;
+    }
+    case 24: {
+      // ori: RA = RS | UI
+      setRegister(ra, getRegister(rt) | (uint64_t)ui);
+      break;
+    }
+    case 25: {
+      // oris: RA = RS | (UI << 16)
+      setRegister(ra, getRegister(rt) | ((uint64_t)ui << 16));
+      break;
+    }
+    case 26: {
+      // xori: RA = RS ^ UI
+      setRegister(ra, getRegister(rt) ^ (uint64_t)ui);
+      break;
+    }
+    case 27: {
+      // xoris: RA = RS ^ (UI << 16)
+      setRegister(ra, getRegister(rt) ^ ((uint64_t)ui << 16));
+      break;
+    }
+    case 28: {
+      // andi.: RA = RS & UI, update CR0
+      int64_t result = getRegister(rt) & (uint64_t)ui;
+      setRegister(ra, result);
+      updateCR0(result);
+      break;
+    }
+    case 29: {
+      // andis.: RA = RS & (UI << 16), update CR0
+      int64_t result = getRegister(rt) & ((uint64_t)ui << 16);
+      setRegister(ra, result);
+      updateCR0(result);
+      break;
+    }
+    case 11: {
+      // cmpi: compare RA with SI, signed
+      uint32_t bf = instr->bfValue();
+      bool l = instr->lBit();
+      if (l) {
+        // 64-bit compare
+        setCRFieldCmp(bf, getRegister(ra), (int64_t)si);
+      } else {
+        // 32-bit compare
+        int32_t ra32 = I32(getRegister(ra));
+        setCRFieldCmp(bf, (int64_t)ra32, (int64_t)(int32_t)si);
+      }
+      break;
+    }
+    case 10: {
+      // cmpli: compare RA with UI, unsigned
+      uint32_t bf = instr->bfValue();
+      bool l = instr->lBit();
+      if (l) {
+        // 64-bit unsigned compare
+        setCRFieldCmpU(bf, U64(getRegister(ra)), (uint64_t)ui);
+      } else {
+        // 32-bit unsigned compare
+        uint32_t ra32 = U32(getRegister(ra));
+        setCRFieldCmpU(bf, (uint64_t)ra32, (uint64_t)ui);
+      }
+      break;
+    }
+    case 8: {
+      // subfic: RT = SI - RA, set CA
+      uint64_t ra_val = U64(getRegister(ra));
+      uint64_t imm = U64((int64_t)si);
+      uint64_t result = imm + ~ra_val + 1;
+      setRegister(rt, I64(result));
+      // CA is set if there is a carry out of the addition (~RA + IMM + 1).
+      // Equivalently, CA = (IMM >= RA) for unsigned interpretation of the
+      // full 64-bit subtraction.
+      bool carry = (imm >= ra_val) || (imm == 0 && ra_val == 0);
+      // More precise: carry = (~ra_val + imm) would overflow, or adding 1
+      // overflows.
+      uint64_t tmp = ~ra_val + imm;
+      carry = (tmp < ~ra_val) || (tmp < imm) || (result < tmp);
+      // Simplify: CA if no borrow.
+      carry = (U64((int64_t)si) >= ra_val);
+      if (ra_val == 0) carry = true;
+      // Actually, subfic CA: carry out of ~RA + IMM + 1.
+      // CA = (IMM > RA - 1) when RA != 0, CA = 1 when RA == 0.
+      // Or just: the unsigned result of (SI - RA) is valid (no borrow).
+      // Let's compute it correctly:
+      {
+        __uint128_t wide = (__uint128_t)(~ra_val) + (__uint128_t)imm + 1;
+        carry = (wide >> 64) != 0;
+      }
+      setXERCA(carry);
+      break;
+    }
+    case 12: {
+      // addic: RT = RA + SI, set CA
+      uint64_t ra_val = U64(getRegister(ra));
+      uint64_t imm = U64((int64_t)si);
+      uint64_t result = ra_val + imm;
+      setRegister(rt, I64(result));
+      setXERCA(result < ra_val);
+      break;
+    }
+    case 13: {
+      // addic.: RT = RA + SI, set CA, update CR0
+      uint64_t ra_val = U64(getRegister(ra));
+      uint64_t imm = U64((int64_t)si);
+      uint64_t result = ra_val + imm;
+      setRegister(rt, I64(result));
+      setXERCA(result < ra_val);
+      updateCR0(I64(result));
+      break;
+    }
+    case 7: {
+      // mulli: RT = RA * SI (low 64 bits)
+      int64_t result = getRegister(ra) * (int64_t)si;
+      setRegister(rt, result);
+      break;
+    }
+    case 3: {
+      // twi: Trap Word Immediate. We don't implement trapping in the
+      // simulator; just continue.
+      break;
+    }
+    default:
+      MOZ_CRASH_UNSAFE_PRINTF("decodeDFormALU: unhandled opcode %u", opcode);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// decodeDFormLoad: lwz(32), lbz(34), lhz(40), lha(42), lfs(48), lfd(50)
+//   and update variants
+
+void Simulator::decodeDFormLoad(SimInstruction* instr) {
+  uint32_t opcode = instr->opcode();
+  uint32_t rt = instr->rtValue();
+  int16_t si = instr->imm16Value();
+  uint64_t ea = DFormEA(this, instr, si);
+
+  switch (opcode) {
+    case 32:
+      // lwz
+      setRegister(rt, U64(readWU(ea, instr)));
+      break;
+    case 33: {
+      // lwzu: RA != 0, load and update RA
+      setRegister(rt, U64(readWU(ea, instr)));
+      setRegister(instr->raValue(), ea);
+      break;
+    }
+    case 34:
+      // lbz
+      setRegister(rt, U64(readBU(ea)));
+      break;
+    case 35: {
+      // lbzu
+      setRegister(rt, U64(readBU(ea)));
+      setRegister(instr->raValue(), ea);
+      break;
+    }
+    case 40:
+      // lhz
+      setRegister(rt, U64(readHU(ea, instr)));
+      break;
+    case 41: {
+      // lhzu
+      setRegister(rt, U64(readHU(ea, instr)));
+      setRegister(instr->raValue(), ea);
+      break;
+    }
+    case 42:
+      // lha (half-word, sign-extended)
+      setRegister(rt, (int64_t)readH(ea, instr));
+      break;
+    case 43: {
+      // lhau
+      setRegister(rt, (int64_t)readH(ea, instr));
+      setRegister(instr->raValue(), ea);
+      break;
+    }
+    case 48: {
+      // lfs: load float single, widen to double in FPR
+      if (handleWasmSegFault(ea, 4)) break;
+      float val = *reinterpret_cast<float*>(ea);
+      setFpuRegisterDouble(rt, (double)val);
+      break;
+    }
+    case 49: {
+      // lfsu
+      if (handleWasmSegFault(ea, 4)) break;
+      float val = *reinterpret_cast<float*>(ea);
+      setFpuRegisterDouble(rt, (double)val);
+      setRegister(instr->raValue(), ea);
+      break;
+    }
+    case 50: {
+      // lfd: load float double
+      double val = readD(ea, instr);
+      setFpuRegisterDouble(rt, val);
+      break;
+    }
+    case 51: {
+      // lfdu
+      double val = readD(ea, instr);
+      setFpuRegisterDouble(rt, val);
+      setRegister(instr->raValue(), ea);
+      break;
+    }
+    default:
+      MOZ_CRASH_UNSAFE_PRINTF("decodeDFormLoad: unhandled opcode %u", opcode);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// decodeDFormStore: stw(36), stwu(37), stb(38), sth(44), stfs(52), stfd(54)
+//   and update variants
+
+void Simulator::decodeDFormStore(SimInstruction* instr) {
+  uint32_t opcode = instr->opcode();
+  uint32_t rs = instr->rsValue();
+  int16_t si = instr->imm16Value();
+
+  // For stores, the effective address calculation differs for update forms:
+  // - Non-update: EA = (RA|0) + D
+  // - Update: EA = RA + D (RA must not be 0)
+  bool isUpdate = false;
+  switch (opcode) {
+    case 37: case 39: case 45: case 53: case 55:
+      isUpdate = true;
+      break;
+  }
+
+  uint64_t ea;
+  if (isUpdate) {
+    ea = getRegister(instr->raValue()) + (int64_t)si;
+  } else {
+    ea = DFormEA(this, instr, si);
+  }
+
+  switch (opcode) {
+    case 36:
+      // stw
+      writeW(ea, I32(getRegister(rs)), instr);
+      break;
+    case 37:
+      // stwu
+      writeW(ea, I32(getRegister(rs)), instr);
+      setRegister(instr->raValue(), ea);
+      break;
+    case 38:
+      // stb
+      writeB(ea, (uint8_t)(getRegister(rs) & 0xFF));
+      break;
+    case 39:
+      // stbu
+      writeB(ea, (uint8_t)(getRegister(rs) & 0xFF));
+      setRegister(instr->raValue(), ea);
+      break;
+    case 44:
+      // sth
+      writeH(ea, U16(getRegister(rs)), instr);
+      break;
+    case 45:
+      // sthu
+      writeH(ea, U16(getRegister(rs)), instr);
+      setRegister(instr->raValue(), ea);
+      break;
+    case 52: {
+      // stfs: convert double in FPR to single and store
+      double dval = getFpuRegisterDouble(rs);
+      float fval = (float)dval;
+      if (handleWasmSegFault(ea, 4)) break;
+      *reinterpret_cast<float*>(ea) = fval;
+      LLBit_ = false;
+      break;
+    }
+    case 53: {
+      // stfsu
+      double dval = getFpuRegisterDouble(rs);
+      float fval = (float)dval;
+      if (handleWasmSegFault(ea, 4)) break;
+      *reinterpret_cast<float*>(ea) = fval;
+      LLBit_ = false;
+      setRegister(instr->raValue(), ea);
+      break;
+    }
+    case 54:
+      // stfd
+      writeD(ea, getFpuRegisterDouble(rs), instr);
+      break;
+    case 55:
+      // stfdu
+      writeD(ea, getFpuRegisterDouble(rs), instr);
+      setRegister(instr->raValue(), ea);
+      break;
+    default:
+      MOZ_CRASH_UNSAFE_PRINTF("decodeDFormStore: unhandled opcode %u", opcode);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// decodeDSForm: ld(58/0), lwa(58/2), std(62/0), stdu(62/1)
+
+void Simulator::decodeDSForm(SimInstruction* instr) {
+  uint32_t opcode = instr->opcode();
+  uint32_t rt = instr->rtValue();
+  int16_t ds = instr->ds14Value();
+  uint32_t xo = instr->bits(1, 0);
+
+  if (opcode == 58) {
+    uint64_t ea = DSFormEA(this, instr, ds);
+    switch (xo) {
+      case 0:
+        // ld
+        setRegister(rt, readDW(ea, instr));
+        break;
+      case 1: {
+        // ldu
+        setRegister(rt, readDW(ea, instr));
+        setRegister(instr->raValue(), ea);
+        break;
+      }
+      case 2:
+        // lwa (load word algebraic, sign-extended to 64)
+        setRegister(rt, (int64_t)readW(ea, instr));
+        break;
+      default:
+        MOZ_CRASH_UNSAFE_PRINTF("decodeDSForm: opcode 58, xo=%u", xo);
+    }
+  } else if (opcode == 62) {
+    // For std/stdu, EA uses RA directly (no RA|0 rule).
+    uint64_t ea;
+    if (xo == 1) {
+      // stdu: update form
+      ea = getRegister(instr->raValue()) + (int64_t)ds;
+    } else {
+      ea = DSFormEA(this, instr, ds);
+    }
+    switch (xo) {
+      case 0:
+        // std
+        writeDW(ea, getRegister(rt), instr);
+        break;
+      case 1:
+        // stdu
+        writeDW(ea, getRegister(rt), instr);
+        setRegister(instr->raValue(), ea);
+        break;
+      default:
+        MOZ_CRASH_UNSAFE_PRINTF("decodeDSForm: opcode 62, xo=%u", xo);
+    }
+  } else {
+    MOZ_CRASH_UNSAFE_PRINTF("decodeDSForm: unhandled opcode %u", opcode);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// decodeXForm: Major opcode 31 (X-form, XO-form, etc.)
+// This is the largest decoder covering most ALU, indexed load/store, SPR,
+// and atomic instructions.
+
+void Simulator::decodeXForm(SimInstruction* instr) {
+  uint32_t xo = instr->xoValue();
+  uint32_t rt = instr->rtValue();
+  uint32_t ra = instr->raValue();
+  uint32_t rb = instr->rbValue();
+  bool rc = instr->rcBit();
+
+  // Many instructions share major opcode 31. Switch on extended opcode.
+  // For XO-form with OE=1, the xoValue() includes bit 10, so
+  // addo (266 | 512 = 778) etc. are separate cases.
+
+  // First check for isel which uses bits 1-5 = 15 (XO = 15 in bits 1..5).
+  if ((xo & 0x1F) == 15) {
+    // isel: if CR[BC] then RT=RA else RT=RB
+    // BC is in bits 6..10 (the rc field position).
+    uint32_t bc = instr->rcValue();
+    uint32_t crField = bc / 4;
+    uint32_t crBit = bc % 4;
+    uint8_t crFieldVal = getCRField(crField);
+    // PPC CR field bits: bit3=LT(8), bit2=GT(4), bit1=EQ(2), bit0=SO(1)
+    // Bit numbering within field: 0=LT, 1=GT, 2=EQ, 3=SO
+    bool bitSet;
+    switch (crBit) {
+      case 0: bitSet = (crFieldVal & kCRFieldLT) != 0; break;
+      case 1: bitSet = (crFieldVal & kCRFieldGT) != 0; break;
+      case 2: bitSet = (crFieldVal & kCRFieldEQ) != 0; break;
+      case 3: bitSet = (crFieldVal & kCRFieldSO) != 0; break;
+      default: bitSet = false; break;
+    }
+    int64_t raVal = (ra == 0) ? 0 : getRegister(ra);
+    int64_t rbVal = getRegister(rb);
+    setRegister(rt, bitSet ? raVal : rbVal);
+    return;
+  }
+
+  switch (xo) {
+    // --- Arithmetic ---
+    case 266: {
+      // add
+      int64_t result = getRegister(ra) + getRegister(rb);
+      setRegister(rt, result);
+      if (rc) updateCR0(result);
+      break;
+    }
+    case 778: {
+      // addo
+      int64_t ra_val = getRegister(ra);
+      int64_t rb_val = getRegister(rb);
+      int64_t result = ra_val + rb_val;
+      setRegister(rt, result);
+      // Overflow if signs of inputs are same but result sign differs.
+      bool ov = ((ra_val ^ result) & (rb_val ^ result)) < 0;
+      setXEROV(ov);
+      if (rc) updateCR0(result);
+      break;
+    }
+    case 10: {
+      // addc
+      uint64_t ra_val = U64(getRegister(ra));
+      uint64_t rb_val = U64(getRegister(rb));
+      uint64_t result = ra_val + rb_val;
+      setRegister(rt, I64(result));
+      setXERCA(result < ra_val);
+      if (rc) updateCR0(I64(result));
+      break;
+    }
+    case 138: {
+      // adde: RT = RA + RB + CA
+      uint64_t ra_val = U64(getRegister(ra));
+      uint64_t rb_val = U64(getRegister(rb));
+      uint64_t ca = getXERCA() ? 1ULL : 0ULL;
+      uint64_t result = ra_val + rb_val + ca;
+      setRegister(rt, I64(result));
+      // CA if carry out.
+      bool newCA = (result < ra_val) || (ca && result == ra_val);
+      if (!ca) newCA = (result < ra_val);
+      else newCA = (result <= ra_val);
+      setXERCA(newCA);
+      if (rc) updateCR0(I64(result));
+      break;
+    }
+    case 234: {
+      // addme: RT = RA + CA - 1
+      uint64_t ra_val = U64(getRegister(ra));
+      uint64_t ca = getXERCA() ? 1ULL : 0ULL;
+      uint64_t result = ra_val + ca + ~0ULL;  // + CA + (-1)
+      setRegister(rt, I64(result));
+      // CA if carry out of (RA + CA + 0xFFFFFFFFFFFFFFFF)
+      bool newCA = (ra_val != 0) || (ca != 0);
+      setXERCA(newCA);
+      if (rc) updateCR0(I64(result));
+      break;
+    }
+    case 202: {
+      // addze: RT = RA + CA
+      uint64_t ra_val = U64(getRegister(ra));
+      uint64_t ca = getXERCA() ? 1ULL : 0ULL;
+      uint64_t result = ra_val + ca;
+      setRegister(rt, I64(result));
+      setXERCA(result < ra_val);
+      if (rc) updateCR0(I64(result));
+      break;
+    }
+    case 40: {
+      // subf: RT = RB - RA
+      int64_t result = getRegister(rb) - getRegister(ra);
+      setRegister(rt, result);
+      if (rc) updateCR0(result);
+      break;
+    }
+    case 552: {
+      // subfo: RT = RB - RA, set OV
+      int64_t ra_val = getRegister(ra);
+      int64_t rb_val = getRegister(rb);
+      int64_t result = rb_val - ra_val;
+      setRegister(rt, result);
+      bool ov = ((rb_val ^ ra_val) & (rb_val ^ result)) < 0;
+      setXEROV(ov);
+      if (rc) updateCR0(result);
+      break;
+    }
+    case 8: {
+      // subfc: RT = ~RA + RB + 1
+      uint64_t ra_val = U64(getRegister(ra));
+      uint64_t rb_val = U64(getRegister(rb));
+      uint64_t result = ~ra_val + rb_val + 1;
+      setRegister(rt, I64(result));
+      // CA = no borrow = (RB >= RA unsigned)
+      setXERCA(rb_val >= ra_val);
+      if (rc) updateCR0(I64(result));
+      break;
+    }
+    case 136: {
+      // subfe: RT = ~RA + RB + CA
+      uint64_t ra_val = U64(getRegister(ra));
+      uint64_t rb_val = U64(getRegister(rb));
+      uint64_t ca = getXERCA() ? 1ULL : 0ULL;
+      uint64_t result = ~ra_val + rb_val + ca;
+      setRegister(rt, I64(result));
+      __uint128_t wide = (__uint128_t)(~ra_val) + (__uint128_t)rb_val + ca;
+      setXERCA((wide >> 64) != 0);
+      if (rc) updateCR0(I64(result));
+      break;
+    }
+    case 232: {
+      // subfze: RT = ~RA + CA
+      uint64_t ra_val = U64(getRegister(ra));
+      uint64_t ca = getXERCA() ? 1ULL : 0ULL;
+      uint64_t result = ~ra_val + ca;
+      setRegister(rt, I64(result));
+      setXERCA(ca > ra_val);  // CA if ~RA + CA overflows
+      if (rc) updateCR0(I64(result));
+      break;
+    }
+    case 104: {
+      // neg: RT = -RA
+      int64_t result = -getRegister(ra);
+      setRegister(rt, result);
+      if (rc) updateCR0(result);
+      break;
+    }
+    case 616: {
+      // nego: RT = -RA, set OV
+      int64_t ra_val = getRegister(ra);
+      int64_t result = -ra_val;
+      setRegister(rt, result);
+      bool ov = (ra_val == INT64_MIN);
+      setXEROV(ov);
+      if (rc) updateCR0(result);
+      break;
+    }
+
+    // --- Multiply ---
+    case 233: {
+      // mulld: RT = RA * RB (low 64 bits)
+      int64_t result = getRegister(ra) * getRegister(rb);
+      setRegister(rt, result);
+      if (rc) updateCR0(result);
+      break;
+    }
+    case 745: {
+      // mulldo: RT = RA * RB, set OV
+      int64_t ra_val = getRegister(ra);
+      int64_t rb_val = getRegister(rb);
+      int64_t result = ra_val * rb_val;
+      setRegister(rt, result);
+      // OV if high part of full 128-bit product is not all-sign.
+      int64_t hi = MultiplyHighSigned(ra_val, rb_val);
+      bool ov = (hi != (result >> 63));
+      setXEROV(ov);
+      if (rc) updateCR0(result);
+      break;
+    }
+    case 235: {
+      // mullw: RT = sign_ext(RA[32:63] * RB[32:63])
+      int64_t result = (int64_t)I32(getRegister(ra)) *
+                       (int64_t)I32(getRegister(rb));
+      setRegister(rt, result);
+      if (rc) updateCR0(result);
+      break;
+    }
+    case 747: {
+      // mullwo
+      int64_t ra_val = I32(getRegister(ra));
+      int64_t rb_val = I32(getRegister(rb));
+      int64_t result = ra_val * rb_val;
+      setRegister(rt, result);
+      bool ov = (result != (int64_t)I32(result));
+      setXEROV(ov);
+      if (rc) updateCR0(result);
+      break;
+    }
+    case 73: {
+      // mulhd: RT = high 64 bits of RA * RB (signed)
+      setRegister(rt, MultiplyHighSigned(getRegister(ra), getRegister(rb)));
+      if (rc) updateCR0(getRegister(rt));
+      break;
+    }
+    case 9: {
+      // mulhdu: RT = high 64 bits of RA * RB (unsigned)
+      setRegister(rt, I64(MultiplyHighUnsigned(U64(getRegister(ra)),
+                                               U64(getRegister(rb)))));
+      if (rc) updateCR0(getRegister(rt));
+      break;
+    }
+    case 75: {
+      // mulhw: RT = high 32 bits of (RA[32:63] * RB[32:63]), signed
+      int64_t result =
+          (int64_t)I32(getRegister(ra)) * (int64_t)I32(getRegister(rb));
+      setRegister(rt, result >> 32);
+      if (rc) updateCR0(getRegister(rt));
+      break;
+    }
+    case 11: {
+      // mulhwu: RT = high 32 bits, unsigned
+      uint64_t result =
+          (uint64_t)U32(getRegister(ra)) * (uint64_t)U32(getRegister(rb));
+      setRegister(rt, I64(result >> 32));
+      if (rc) updateCR0(getRegister(rt));
+      break;
+    }
+
+    // --- Divide ---
+    case 489: {
+      // divd: RT = RA / RB (signed, 64-bit)
+      int64_t ra_val = getRegister(ra);
+      int64_t rb_val = getRegister(rb);
+      if (rb_val == 0 || (ra_val == INT64_MIN && rb_val == -1)) {
+        setRegister(rt, 0);
+      } else {
+        setRegister(rt, ra_val / rb_val);
+      }
+      if (rc) updateCR0(getRegister(rt));
+      break;
+    }
+    case 1001: {
+      // divdo
+      int64_t ra_val = getRegister(ra);
+      int64_t rb_val = getRegister(rb);
+      bool ov = (rb_val == 0) || (ra_val == INT64_MIN && rb_val == -1);
+      if (ov) {
+        setRegister(rt, 0);
+      } else {
+        setRegister(rt, ra_val / rb_val);
+      }
+      setXEROV(ov);
+      if (rc) updateCR0(getRegister(rt));
+      break;
+    }
+    case 457: {
+      // divdu: unsigned 64-bit divide
+      uint64_t ra_val = U64(getRegister(ra));
+      uint64_t rb_val = U64(getRegister(rb));
+      if (rb_val == 0) {
+        setRegister(rt, 0);
+      } else {
+        setRegister(rt, I64(ra_val / rb_val));
+      }
+      if (rc) updateCR0(getRegister(rt));
+      break;
+    }
+    case 969: {
+      // divduo
+      uint64_t ra_val = U64(getRegister(ra));
+      uint64_t rb_val = U64(getRegister(rb));
+      bool ov = (rb_val == 0);
+      if (ov) {
+        setRegister(rt, 0);
+      } else {
+        setRegister(rt, I64(ra_val / rb_val));
+      }
+      setXEROV(ov);
+      if (rc) updateCR0(getRegister(rt));
+      break;
+    }
+    case 491: {
+      // divw: signed 32-bit divide
+      int32_t ra_val = I32(getRegister(ra));
+      int32_t rb_val = I32(getRegister(rb));
+      if (rb_val == 0 || (ra_val == INT32_MIN && rb_val == -1)) {
+        setRegister(rt, 0);
+      } else {
+        setRegister(rt, (int64_t)(ra_val / rb_val));
+      }
+      if (rc) updateCR0(getRegister(rt));
+      break;
+    }
+    case 1003: {
+      // divwo
+      int32_t ra_val = I32(getRegister(ra));
+      int32_t rb_val = I32(getRegister(rb));
+      bool ov = (rb_val == 0) || (ra_val == INT32_MIN && rb_val == -1);
+      if (ov) {
+        setRegister(rt, 0);
+      } else {
+        setRegister(rt, (int64_t)(ra_val / rb_val));
+      }
+      setXEROV(ov);
+      if (rc) updateCR0(getRegister(rt));
+      break;
+    }
+    case 459: {
+      // divwu: unsigned 32-bit divide
+      uint32_t ra_val = U32(getRegister(ra));
+      uint32_t rb_val = U32(getRegister(rb));
+      if (rb_val == 0) {
+        setRegister(rt, 0);
+      } else {
+        setRegister(rt, (int64_t)(ra_val / rb_val));
+      }
+      if (rc) updateCR0(getRegister(rt));
+      break;
+    }
+    case 971: {
+      // divwuo
+      uint32_t ra_val = U32(getRegister(ra));
+      uint32_t rb_val = U32(getRegister(rb));
+      bool ov = (rb_val == 0);
+      if (ov) {
+        setRegister(rt, 0);
+      } else {
+        setRegister(rt, (int64_t)(ra_val / rb_val));
+      }
+      setXEROV(ov);
+      if (rc) updateCR0(getRegister(rt));
+      break;
+    }
+
+    // --- Logical ---
+    case 28: {
+      // and: RA = RS & RB
+      int64_t result = getRegister(rt) & getRegister(rb);
+      setRegister(ra, result);
+      if (rc) updateCR0(result);
+      break;
+    }
+    case 60: {
+      // andc: RA = RS & ~RB
+      int64_t result = getRegister(rt) & ~getRegister(rb);
+      setRegister(ra, result);
+      if (rc) updateCR0(result);
+      break;
+    }
+    case 444: {
+      // or: RA = RS | RB
+      int64_t result = getRegister(rt) | getRegister(rb);
+      setRegister(ra, result);
+      if (rc) updateCR0(result);
+      break;
+    }
+    case 412: {
+      // orc: RA = RS | ~RB
+      int64_t result = getRegister(rt) | ~getRegister(rb);
+      setRegister(ra, result);
+      if (rc) updateCR0(result);
+      break;
+    }
+    case 316: {
+      // xor: RA = RS ^ RB
+      int64_t result = getRegister(rt) ^ getRegister(rb);
+      setRegister(ra, result);
+      if (rc) updateCR0(result);
+      break;
+    }
+    case 476: {
+      // nand: RA = ~(RS & RB)
+      int64_t result = ~(getRegister(rt) & getRegister(rb));
+      setRegister(ra, result);
+      if (rc) updateCR0(result);
+      break;
+    }
+    case 124: {
+      // nor: RA = ~(RS | RB)
+      int64_t result = ~(getRegister(rt) | getRegister(rb));
+      setRegister(ra, result);
+      if (rc) updateCR0(result);
+      break;
+    }
+    case 284: {
+      // eqv: RA = ~(RS ^ RB)
+      int64_t result = ~(getRegister(rt) ^ getRegister(rb));
+      setRegister(ra, result);
+      if (rc) updateCR0(result);
+      break;
+    }
+
+    // --- Shifts ---
+    case 27: {
+      // sld: RA = RS << RB[58:63] if RB[57]==0, else RA=0
+      uint64_t shift = U64(getRegister(rb));
+      uint64_t rs_val = U64(getRegister(rt));
+      int64_t result;
+      if (shift & 0x40) {
+        result = 0;
+      } else {
+        result = I64(rs_val << (shift & 0x3F));
+      }
+      setRegister(ra, result);
+      if (rc) updateCR0(result);
+      break;
+    }
+    case 24: {
+      // slw: RA = RS[32:63] << RB[59:63] if RB[58]==0, else RA=0 (32-bit)
+      uint32_t shift = U32(getRegister(rb));
+      uint32_t rs_val = U32(getRegister(rt));
+      uint32_t result;
+      if (shift & 0x20) {
+        result = 0;
+      } else {
+        result = rs_val << (shift & 0x1F);
+      }
+      setRegister(ra, (int64_t)(int32_t)result);
+      if (rc) updateCR0(getRegister(ra));
+      break;
+    }
+    case 539: {
+      // srd: RA = RS >> RB[58:63] if RB[57]==0, else RA=0 (logical)
+      uint64_t shift = U64(getRegister(rb));
+      uint64_t rs_val = U64(getRegister(rt));
+      int64_t result;
+      if (shift & 0x40) {
+        result = 0;
+      } else {
+        result = I64(rs_val >> (shift & 0x3F));
+      }
+      setRegister(ra, result);
+      if (rc) updateCR0(result);
+      break;
+    }
+    case 536: {
+      // srw: RA = RS[32:63] >> RB[59:63] logical (32-bit)
+      uint32_t shift = U32(getRegister(rb));
+      uint32_t rs_val = U32(getRegister(rt));
+      uint32_t result;
+      if (shift & 0x20) {
+        result = 0;
+      } else {
+        result = rs_val >> (shift & 0x1F);
+      }
+      setRegister(ra, (int64_t)(int32_t)result);
+      if (rc) updateCR0(getRegister(ra));
+      break;
+    }
+    case 794: {
+      // srad: RA = RS >> RB[58:63] arithmetic (64-bit), set CA
+      uint64_t shift = U64(getRegister(rb));
+      int64_t rs_val = getRegister(rt);
+      int64_t result;
+      bool carry;
+      if (shift & 0x40) {
+        result = rs_val >> 63;  // all sign bits
+        carry = (rs_val < 0);
+      } else {
+        uint32_t sh = shift & 0x3F;
+        result = rs_val >> sh;
+        // CA = 1 if RS is negative and any 1-bits were shifted out.
+        carry = (rs_val < 0) && ((rs_val & ((1ULL << sh) - 1)) != 0);
+      }
+      setRegister(ra, result);
+      setXERCA(carry);
+      if (rc) updateCR0(result);
+      break;
+    }
+    case 792: {
+      // sraw: RA = RS[32:63] >> RB[59:63] arithmetic (32-bit), set CA
+      uint32_t shift = U32(getRegister(rb));
+      int32_t rs_val = I32(getRegister(rt));
+      int32_t result;
+      bool carry;
+      if (shift & 0x20) {
+        result = rs_val >> 31;
+        carry = (rs_val < 0);
+      } else {
+        uint32_t sh = shift & 0x1F;
+        result = rs_val >> sh;
+        carry = (rs_val < 0) && ((rs_val & ((1U << sh) - 1)) != 0);
+      }
+      setRegister(ra, (int64_t)result);
+      setXERCA(carry);
+      if (rc) updateCR0(getRegister(ra));
+      break;
+    }
+    case 413:
+    case 415: {
+      // sradi: RA = RS >> sh arithmetic (64-bit), set CA.
+      // XO=413 when sh[5]=0, XO=415 when sh[5]=1 (bit 1 holds sh[5]).
+      // Same split as MD-form: sh[0:4] in bits 15:11, sh[5] in bit 1.
+      uint32_t sh = instr->bits(15, 11) | (instr->bit(1) << 5);
+      int64_t rs_val = getRegister(rt);
+      int64_t result = rs_val >> sh;
+      bool carry = (rs_val < 0) && sh > 0 &&
+                   ((U64(rs_val) & ((1ULL << sh) - 1)) != 0);
+      setRegister(ra, result);
+      setXERCA(carry);
+      if (rc) updateCR0(result);
+      break;
+    }
+    case 824: {
+      // srawi: RA = RS[32:63] >> SH arithmetic (32-bit), set CA
+      uint32_t sh = instr->bits(15, 11);
+      int32_t rs_val = I32(getRegister(rt));
+      int32_t result = rs_val >> sh;
+      bool carry = (rs_val < 0) && sh > 0 &&
+                   ((U32(rs_val) & ((1U << sh) - 1)) != 0);
+      setRegister(ra, (int64_t)result);
+      setXERCA(carry);
+      if (rc) updateCR0(getRegister(ra));
+      break;
+    }
+
+    // --- Extend / count ---
+    case 954: {
+      // extsb: RA = sign_ext(RS[56:63])
+      int64_t result = (int64_t)(int8_t)(getRegister(rt) & 0xFF);
+      setRegister(ra, result);
+      if (rc) updateCR0(result);
+      break;
+    }
+    case 922: {
+      // extsh: RA = sign_ext(RS[48:63])
+      int64_t result = (int64_t)(int16_t)(getRegister(rt) & 0xFFFF);
+      setRegister(ra, result);
+      if (rc) updateCR0(result);
+      break;
+    }
+    case 986: {
+      // extsw: RA = sign_ext(RS[32:63])
+      int64_t result = (int64_t)(int32_t)(getRegister(rt) & 0xFFFFFFFF);
+      setRegister(ra, result);
+      if (rc) updateCR0(result);
+      break;
+    }
+    case 58: {
+      // cntlzd: RA = count leading zeros of RS (64-bit)
+      setRegister(ra, CountLeadingZeros64(U64(getRegister(rt))));
+      if (rc) updateCR0(getRegister(ra));
+      break;
+    }
+    case 26: {
+      // cntlzw: RA = count leading zeros of RS[32:63] (32-bit)
+      setRegister(ra, CountLeadingZeros32(U32(getRegister(rt))));
+      if (rc) updateCR0(getRegister(ra));
+      break;
+    }
+    case 570: {
+      // cnttzd
+      setRegister(ra, CountTrailingZeros64(U64(getRegister(rt))));
+      if (rc) updateCR0(getRegister(ra));
+      break;
+    }
+    case 538: {
+      // cnttzw
+      setRegister(ra, CountTrailingZeros32(U32(getRegister(rt))));
+      if (rc) updateCR0(getRegister(ra));
+      break;
+    }
+    case 506: {
+      // popcntd
+      setRegister(ra, PopCount64(U64(getRegister(rt))));
+      break;
+    }
+    case 378: {
+      // popcntw: popcount each 32-bit half independently, sum in each half
+      uint64_t val = U64(getRegister(rt));
+      uint32_t lo = PopCount32(U32(val));
+      uint32_t hi = PopCount32(U32(val >> 32));
+      setRegister(ra, I64(((uint64_t)hi << 32) | lo));
+      break;
+    }
+    case 122: {
+      // popcntb: popcount each byte independently
+      setRegister(ra, I64(PopCountPerByte(U64(getRegister(rt)))));
+      break;
+    }
+
+    // --- Compare (X-form) ---
+    case 0: {
+      // cmp (cmpw/cmpd): signed compare
+      uint32_t bf = instr->bfValue();
+      bool l = instr->lBit();
+      if (l) {
+        setCRFieldCmp(bf, getRegister(ra), getRegister(rb));
+      } else {
+        setCRFieldCmp(bf, (int64_t)I32(getRegister(ra)),
+                      (int64_t)I32(getRegister(rb)));
+      }
+      break;
+    }
+    case 32: {
+      // cmpl (cmplw/cmpld): unsigned compare
+      uint32_t bf = instr->bfValue();
+      bool l = instr->lBit();
+      if (l) {
+        setCRFieldCmpU(bf, U64(getRegister(ra)), U64(getRegister(rb)));
+      } else {
+        setCRFieldCmpU(bf, (uint64_t)U32(getRegister(ra)),
+                       (uint64_t)U32(getRegister(rb)));
+      }
+      break;
+    }
+
+    // --- Trap ---
+    case 4: {
+      // tw: Trap Word. The JIT uses this for debugging / tagging.
+      // In the simulator we just treat it as a NOP (the JIT uses tagged
+      // trap words that are never actually reached during normal execution,
+      // they serve as metadata for the patcher).
+      break;
+    }
+
+    // --- SPR ---
+    case 339: {
+      // mfspr: RT = SPR
+      // SPR encoding: spr[4:0] at bits 16..20, spr[9:5] at bits 11..15
+      uint32_t spr_lo = instr->raValue();  // bits 16..20
+      uint32_t spr_hi = instr->rbValue();  // bits 11..15
+      uint32_t spr = (spr_lo) | (spr_hi << 5);
+      switch (spr) {
+        case 8:  // LR
+          setRegister(rt, getLR());
+          break;
+        case 9:  // CTR
+          setRegister(rt, getCTR());
+          break;
+        case 1:  // XER
+          setRegister(rt, I64(getXER()));
+          break;
+        default:
+          MOZ_CRASH_UNSAFE_PRINTF("mfspr: unhandled SPR %u", spr);
+      }
+      break;
+    }
+    case 467: {
+      // mtspr: SPR = RS
+      uint32_t spr_lo = instr->raValue();
+      uint32_t spr_hi = instr->rbValue();
+      uint32_t spr = (spr_lo) | (spr_hi << 5);
+      int64_t val = getRegister(rt);
+      switch (spr) {
+        case 8:  // LR
+          setLR(val);
+          break;
+        case 9:  // CTR
+          setCTR(val);
+          break;
+        case 1:  // XER
+          setXER(U64(val));
+          break;
+        default:
+          MOZ_CRASH_UNSAFE_PRINTF("mtspr: unhandled SPR %u", spr);
+      }
+      break;
+    }
+    case 19: {
+      // mfcr: RT = CR
+      setRegister(rt, (int64_t)getCR());
+      break;
+    }
+    case 144: {
+      // mtcrf: move to CR fields
+      // FXM field is in bits 12..19.
+      uint32_t fxm = instr->bits(19, 12);
+      uint32_t rs_val = U32(getRegister(rt));
+      uint32_t cr = getCR();
+      for (int i = 0; i < 8; i++) {
+        if (fxm & (0x80 >> i)) {
+          uint32_t shift = 4 * (7 - i);
+          cr = (cr & ~(0xFu << shift)) | (rs_val & (0xFu << shift));
+        }
+      }
+      setCR(cr);
+      break;
+    }
+    case 576: {
+      // mcrxrx: move XER[OV,OV32,CA,CA32] to CR field BF
+      uint32_t bf = instr->bfValue();
+      uint8_t field = 0;
+      if (getXEROV()) field |= 0x8;
+      // OV32 at bit 19 of XER
+      if ((getXER() >> kXEROV32Bit) & 1) field |= 0x4;
+      if (getXERCA()) field |= 0x2;
+      if ((getXER() >> kXERCA32Bit) & 1) field |= 0x1;
+      setCRField(bf, field);
+      break;
+    }
+
+    // --- Indexed loads ---
+    case 21: {
+      // ldx: RT = [RA|0 + RB], 8 bytes
+      uint64_t ea = XFormEA(this, instr);
+      setRegister(rt, readDW(ea, instr));
+      break;
+    }
+    case 53: {
+      // ldux: RT = [RA + RB], update RA
+      uint64_t ea = XFormEAUpdate(this, instr);
+      setRegister(rt, readDW(ea, instr));
+      setRegister(ra, ea);
+      break;
+    }
+    case 23: {
+      // lwzx: RT = zero_ext([RA|0 + RB], 4 bytes)
+      uint64_t ea = XFormEA(this, instr);
+      setRegister(rt, U64(readWU(ea, instr)));
+      break;
+    }
+    case 341: {
+      // lwax: RT = sign_ext([RA|0 + RB], 4 bytes)
+      uint64_t ea = XFormEA(this, instr);
+      setRegister(rt, (int64_t)readW(ea, instr));
+      break;
+    }
+    case 87: {
+      // lbzx
+      uint64_t ea = XFormEA(this, instr);
+      setRegister(rt, U64(readBU(ea)));
+      break;
+    }
+    case 279: {
+      // lhzx
+      uint64_t ea = XFormEA(this, instr);
+      setRegister(rt, U64(readHU(ea, instr)));
+      break;
+    }
+    case 343: {
+      // lhax
+      uint64_t ea = XFormEA(this, instr);
+      setRegister(rt, (int64_t)readH(ea, instr));
+      break;
+    }
+    case 535: {
+      // lfsx: load float single indexed, widen to double
+      uint64_t ea = XFormEA(this, instr);
+      if (!handleWasmSegFault(ea, 4)) {
+        float val = *reinterpret_cast<float*>(ea);
+        setFpuRegisterDouble(rt, (double)val);
+      }
+      break;
+    }
+    case 599: {
+      // lfdx: load float double indexed
+      uint64_t ea = XFormEA(this, instr);
+      setFpuRegisterDouble(rt, readD(ea, instr));
+      break;
+    }
+    case 855: {
+      // lfiwax: load float as integer word algebraic
+      uint64_t ea = XFormEA(this, instr);
+      int32_t val = readW(ea, instr);
+      setFpuRegister(rt, (int64_t)val);
+      break;
+    }
+    case 887: {
+      // lfiwzx: load float as integer word zero
+      uint64_t ea = XFormEA(this, instr);
+      uint32_t val = readWU(ea, instr);
+      setFpuRegister(rt, (int64_t)(uint64_t)val);
+      break;
+    }
+
+    // --- Byte-reversed loads ---
+    case 790: {
+      // lhbrx
+      uint64_t ea = XFormEA(this, instr);
+      uint16_t val = readHU(ea, instr);
+      val = __builtin_bswap16(val);
+      setRegister(rt, U64(val));
+      break;
+    }
+    case 534: {
+      // lwbrx
+      uint64_t ea = XFormEA(this, instr);
+      uint32_t val = readWU(ea, instr);
+      val = __builtin_bswap32(val);
+      setRegister(rt, U64(val));
+      break;
+    }
+
+    // --- Indexed stores ---
+    case 149: {
+      // stdx
+      uint64_t ea = XFormEA(this, instr);
+      writeDW(ea, getRegister(rt), instr);
+      break;
+    }
+    case 181: {
+      // stdux
+      uint64_t ea = XFormEAUpdate(this, instr);
+      writeDW(ea, getRegister(rt), instr);
+      setRegister(ra, ea);
+      break;
+    }
+    case 151: {
+      // stwx
+      uint64_t ea = XFormEA(this, instr);
+      writeW(ea, I32(getRegister(rt)), instr);
+      break;
+    }
+    case 183: {
+      // stwux
+      uint64_t ea = XFormEAUpdate(this, instr);
+      writeW(ea, I32(getRegister(rt)), instr);
+      setRegister(ra, ea);
+      break;
+    }
+    case 215: {
+      // stbx
+      uint64_t ea = XFormEA(this, instr);
+      writeB(ea, (uint8_t)(getRegister(rt) & 0xFF));
+      break;
+    }
+    case 407: {
+      // sthx
+      uint64_t ea = XFormEA(this, instr);
+      writeH(ea, U16(getRegister(rt)), instr);
+      break;
+    }
+    case 663: {
+      // stfsx: store float single indexed
+      uint64_t ea = XFormEA(this, instr);
+      if (!handleWasmSegFault(ea, 4)) {
+        float fval = (float)getFpuRegisterDouble(rt);
+        *reinterpret_cast<float*>(ea) = fval;
+        LLBit_ = false;
+      }
+      break;
+    }
+    case 727: {
+      // stfdx: store float double indexed
+      uint64_t ea = XFormEA(this, instr);
+      writeD(ea, getFpuRegisterDouble(rt), instr);
+      break;
+    }
+    case 983: {
+      // stfiwx: store FPR low 32 bits as integer
+      uint64_t ea = XFormEA(this, instr);
+      writeW(ea, getFpuRegisterWord(rt), instr);
+      break;
+    }
+
+    // --- Byte-reversed stores ---
+    case 918: {
+      // sthbrx
+      uint64_t ea = XFormEA(this, instr);
+      uint16_t val = U16(getRegister(rt));
+      writeH(ea, __builtin_bswap16(val), instr);
+      break;
+    }
+    case 662: {
+      // stwbrx
+      uint64_t ea = XFormEA(this, instr);
+      uint32_t val = U32(getRegister(rt));
+      writeW(ea, (int32_t)__builtin_bswap32(val), instr);
+      break;
+    }
+
+    // --- Atomic load/store ---
+    case 20: {
+      // lwarx
+      uint64_t ea = XFormEA(this, instr);
+      int32_t val = loadLinkedW(ea, instr);
+      setRegister(rt, (int64_t)val);
+      break;
+    }
+    case 150: {
+      // stwcx.
+      uint64_t ea = XFormEA(this, instr);
+      int32_t val = I32(getRegister(rt));
+      int result = storeConditionalW(ea, val, instr);
+      // stwcx. always updates CR0: EQ if store succeeded, else clear.
+      if (result) {
+        setCRField(0, kCRFieldEQ | (kCRFieldSO * getXERSO()));
+      } else {
+        setCRField(0, kCRFieldSO * getXERSO());
+      }
+      break;
+    }
+    case 84: {
+      // ldarx
+      uint64_t ea = XFormEA(this, instr);
+      int64_t val = loadLinkedD(ea, instr);
+      setRegister(rt, val);
+      break;
+    }
+    case 214: {
+      // stdcx.
+      uint64_t ea = XFormEA(this, instr);
+      int64_t val = getRegister(rt);
+      int result = storeConditionalD(ea, val, instr);
+      if (result) {
+        setCRField(0, kCRFieldEQ | (kCRFieldSO * getXERSO()));
+      } else {
+        setCRField(0, kCRFieldSO * getXERSO());
+      }
+      break;
+    }
+
+    // --- Synchronization ---
+    case 598:
+      // sync / lwsync / ptesync: no-op in simulator
+      break;
+    case 854:
+      // eieio: no-op in simulator
+      break;
+
+    // --- VSX move (major opcode 31) ---
+    case 51: {
+      // mfvsrd: RT = FPR[RS] (move from VSR doubleword)
+      // Encoding: RS field (bits 21-25) is the VSX register, RT is GPR.
+      // But for the simulator, we use RS as FPR index.
+      setRegister(rt, getFpuRegister(instr->rsValue()));
+      break;
+    }
+    case 179: {
+      // mtvsrd: FPR[RT] = RS (move to VSR doubleword)
+      setFpuRegister(rt, getRegister(instr->rsValue()));
+      break;
+    }
+    case 243: {
+      // mtvsrwz: FPR[RT] = zero_ext(RS[32:63])
+      setFpuRegister(rt, I64(U64(U32(getRegister(instr->rsValue())))));
+      break;
+    }
+    case 403: {
+      // mtvsrws: FPR[RT] = splat RS[32:63] to both words
+      uint32_t val = U32(getRegister(instr->rsValue()));
+      setFpuRegister(rt, I64(((uint64_t)val << 32) | val));
+      break;
+    }
+
+    default:
+      MOZ_CRASH_UNSAFE_PRINTF(
+          "decodeXForm: unimplemented XO=%u (instruction 0x%08x)", xo,
+          instr->instructionBits());
+  }
+}
+
+// -----------------------------------------------------------------------------
+// decodeRotateMask: rlwinm(21), rlwnm(23), rlwimi(20),
+//   rldicl(30), rldicr(30), rldic(30), rldimi(30), rldcl(30), rldcr(30)
+
+void Simulator::decodeRotateMask(SimInstruction* instr) {
+  uint32_t opcode = instr->opcode();
+
+  if (opcode == 21) {
+    // rlwinm: RA = ROTL32(RS,SH) & MASK(MB,ME), Rc
+    uint32_t rs_val = U32(getRegister(instr->rsValue()));
+    uint32_t sh = instr->mSHValue();
+    uint32_t mb = instr->mMBValue();
+    uint32_t me = instr->mMEValue();
+    uint32_t rotated = RotateLeft32(rs_val, sh);
+    uint32_t mask = MASK32(mb, me);
+    int64_t result = (int64_t)(uint64_t)(rotated & mask);
+    setRegister(instr->raValue(), result);
+    if (instr->rcBit()) updateCR0(result);
+  } else if (opcode == 23) {
+    // rlwnm: RA = ROTL32(RS,RB[27:31]) & MASK(MB,ME), Rc
+    uint32_t rs_val = U32(getRegister(instr->rsValue()));
+    uint32_t sh = U32(getRegister(instr->rbValue())) & 0x1F;
+    uint32_t mb = instr->mMBValue();
+    uint32_t me = instr->mMEValue();
+    uint32_t rotated = RotateLeft32(rs_val, sh);
+    uint32_t mask = MASK32(mb, me);
+    int64_t result = (int64_t)(uint64_t)(rotated & mask);
+    setRegister(instr->raValue(), result);
+    if (instr->rcBit()) updateCR0(result);
+  } else if (opcode == 20) {
+    // rlwimi: RA = (ROTL32(RS,SH) & MASK) | (RA & ~MASK), Rc
+    uint32_t rs_val = U32(getRegister(instr->rsValue()));
+    uint32_t sh = instr->mSHValue();
+    uint32_t mb = instr->mMBValue();
+    uint32_t me = instr->mMEValue();
+    uint32_t rotated = RotateLeft32(rs_val, sh);
+    uint32_t mask = MASK32(mb, me);
+    uint32_t ra_val = U32(getRegister(instr->raValue()));
+    int64_t result = (int64_t)(uint64_t)((rotated & mask) | (ra_val & ~mask));
+    setRegister(instr->raValue(), result);
+    if (instr->rcBit()) updateCR0(result);
+  } else if (opcode == 30) {
+    // MD-form / MDS-form: 64-bit rotate/mask
+    uint32_t rs = instr->rsValue();
+    uint64_t rs_val = U64(getRegister(rs));
+    uint32_t ra_reg = instr->raValue();
+
+    // Determine which sub-opcode: bits 2..4 for MD-form, bit 4 for MDS.
+    // MD: bits 2..4
+    // MDS: bit 4 (rldcl has bit4=0, bit3..2=00 with bit1=1; rldcr has
+    //      bit4=0, bit3..2=01 with bit1=1). Actually:
+    //   rldicl:  30 | MD-XO=0 (bits 2..4 = 000), bit1=0
+    //   rldicr:  30 | MD-XO=1 (bits 2..4 = 001), bit1=0
+    //   rldic:   30 | MD-XO=2 (bits 2..4 = 010), bit1=0
+    //   rldimi:  30 | MD-XO=3 (bits 2..4 = 011), bit1=0
+    //   rldcl:   30 | MDS, bit4=0, bit3..1=000, bit0=Rc => bits 1..4=1000
+    //            Actually rldcl: bits 1..4 = 1000, i.e. bit(4)=1,bit(3)=0,
+    //            bit(2)=0,bit(1)=0
+    //   rldcr:   30 | MDS, bits 1..4 = 1001
+    //
+    // Let's check bit 4 first: if bit(4)==1, it's MDS-form (rldcl/rldcr).
+    if (instr->bit(4)) {
+      // MDS-form: shift amount from RB register
+      uint32_t sh = U32(getRegister(instr->rbValue())) & 0x3F;
+      uint64_t rotated = RotateLeft64(rs_val, sh);
+      uint32_t mb = instr->mdsMBValue();
+
+      if (!instr->bit(1)) {
+        // rldcl: RA = ROTL64(RS, RB[58:63]) & MASK(mb, 63)
+        uint64_t mask = MASK64(mb, 63);
+        int64_t result = I64(rotated & mask);
+        setRegister(ra_reg, result);
+        if (instr->rcBit()) updateCR0(result);
+      } else {
+        // rldcr: RA = ROTL64(RS, RB[58:63]) & MASK(0, me)
+        uint32_t me = instr->mdsMBValue();
+        uint64_t mask = MASK64(0, me);
+        int64_t result = I64(rotated & mask);
+        setRegister(ra_reg, result);
+        if (instr->rcBit()) updateCR0(result);
+      }
+    } else {
+      // MD-form
+      uint32_t sh = instr->mdSHValue();
+      uint64_t rotated = RotateLeft64(rs_val, sh);
+      uint32_t xo_md = instr->bits(3, 2);
+
+      switch (xo_md) {
+        case 0: {
+          // rldicl: RA = ROTL64(RS, SH) & MASK(mb, 63)
+          uint32_t mb = instr->mdMBValue();
+          uint64_t mask = MASK64(mb, 63);
+          int64_t result = I64(rotated & mask);
+          setRegister(ra_reg, result);
+          if (instr->rcBit()) updateCR0(result);
+          break;
+        }
+        case 1: {
+          // rldicr: RA = ROTL64(RS, SH) & MASK(0, me)
+          uint32_t me = instr->mdMEValue();
+          uint64_t mask = MASK64(0, me);
+          int64_t result = I64(rotated & mask);
+          setRegister(ra_reg, result);
+          if (instr->rcBit()) updateCR0(result);
+          break;
+        }
+        case 2: {
+          // rldic: RA = ROTL64(RS, SH) & MASK(mb, ~SH)
+          // Actually: MASK(mb, 63-SH)
+          uint32_t mb = instr->mdMBValue();
+          uint64_t mask = MASK64(mb, 63 - sh);
+          int64_t result = I64(rotated & mask);
+          setRegister(ra_reg, result);
+          if (instr->rcBit()) updateCR0(result);
+          break;
+        }
+        case 3: {
+          // rldimi: RA = (ROTL64(RS,SH) & MASK) | (RA & ~MASK)
+          uint32_t mb = instr->mdMBValue();
+          uint64_t mask = MASK64(mb, 63 - sh);
+          uint64_t ra_val = U64(getRegister(ra_reg));
+          int64_t result = I64((rotated & mask) | (ra_val & ~mask));
+          setRegister(ra_reg, result);
+          if (instr->rcBit()) updateCR0(result);
+          break;
+        }
+        default:
+          MOZ_CRASH_UNSAFE_PRINTF("decodeRotateMask: MD xo=%u", xo_md);
+      }
+    }
+  } else {
+    MOZ_CRASH_UNSAFE_PRINTF("decodeRotateMask: opcode=%u", opcode);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// decodeBranch: b(18), bc(16), XL-form(19)
+
+void Simulator::decodeBranch(SimInstruction* instr) {
+  uint32_t opcode = instr->opcode();
+
+  if (opcode == 18) {
+    // b / bl: I-form unconditional branch
+    int32_t offset = instr->li26Value();
+    bool lk = instr->lkBit();
+    bool aa = instr->aaBit();
+
+    int64_t target;
+    if (aa) {
+      target = (int64_t)offset;
+    } else {
+      target = get_pc() + (int64_t)offset;
+    }
+
+    if (lk) {
+      setLR(get_pc() + SimInstruction::kInstrSize);
+    }
+
+    set_pc(target);
+    return;
+  }
+
+  if (opcode == 16) {
+    // bc / bcl: B-form conditional branch
+    uint32_t bo = instr->boValue();
+    uint32_t bi = instr->biValue();
+    int32_t bd = instr->bd16Value();
+    bool lk = instr->lkBit();
+    bool aa = instr->aaBit();
+
+    // Decrement CTR if BO[2] (bit 2 of BO, which is bo & 0x04) is clear.
+    if (!(bo & 0x04)) {
+      setCTR(getCTR() - 1);
+    }
+
+    // Evaluate CTR condition.
+    bool ctr_ok = (bo & 0x04) ||
+                  ((getCTR() != 0) ^ ((bo & 0x02) != 0));
+
+    // Evaluate CR condition.
+    uint32_t crField = bi / 4;
+    uint32_t crBit = bi % 4;
+    uint8_t crFieldVal = getCRField(crField);
+    bool crBitSet;
+    switch (crBit) {
+      case 0: crBitSet = (crFieldVal & kCRFieldLT) != 0; break;
+      case 1: crBitSet = (crFieldVal & kCRFieldGT) != 0; break;
+      case 2: crBitSet = (crFieldVal & kCRFieldEQ) != 0; break;
+      case 3: crBitSet = (crFieldVal & kCRFieldSO) != 0; break;
+      default: crBitSet = false; break;
+    }
+    bool cond_ok = (bo & 0x10) || (crBitSet == ((bo & 0x08) != 0));
+
+    if (ctr_ok && cond_ok) {
+      int64_t target;
+      if (aa) {
+        target = (int64_t)bd;
+      } else {
+        target = get_pc() + (int64_t)bd;
+      }
+      if (lk) {
+        setLR(get_pc() + SimInstruction::kInstrSize);
+      }
+      set_pc(target);
+    } else {
+      // Branch not taken.
+      set_pc(get_pc() + SimInstruction::kInstrSize);
+    }
+    return;
+  }
+
+  if (opcode == 19) {
+    // XL-form: bclr, bcctr, crand, crandc, cror, crorc, crxor, creqv,
+    //          mcrf, isync
+    uint32_t xl = instr->xlValue();
+
+    switch (xl) {
+      case 16: {
+        // bclr: conditional branch to LR
+        uint32_t bo = instr->boValue();
+        uint32_t bi = instr->biValue();
+        bool lk = instr->lkBit();
+
+        if (!(bo & 0x04)) {
+          setCTR(getCTR() - 1);
+        }
+
+        bool ctr_ok = (bo & 0x04) ||
+                      ((getCTR() != 0) ^ ((bo & 0x02) != 0));
+
+        uint32_t crField = bi / 4;
+        uint32_t crBit = bi % 4;
+        uint8_t crFieldVal = getCRField(crField);
+        bool crBitSet;
+        switch (crBit) {
+          case 0: crBitSet = (crFieldVal & kCRFieldLT) != 0; break;
+          case 1: crBitSet = (crFieldVal & kCRFieldGT) != 0; break;
+          case 2: crBitSet = (crFieldVal & kCRFieldEQ) != 0; break;
+          case 3: crBitSet = (crFieldVal & kCRFieldSO) != 0; break;
+          default: crBitSet = false; break;
+        }
+        bool cond_ok = (bo & 0x10) || (crBitSet == ((bo & 0x08) != 0));
+
+        if (ctr_ok && cond_ok) {
+          int64_t target = getLR() & ~3LL;
+          if (lk) {
+            setLR(get_pc() + SimInstruction::kInstrSize);
+          }
+          set_pc(target);
+        } else {
+          set_pc(get_pc() + SimInstruction::kInstrSize);
+        }
+        break;
+      }
+      case 528: {
+        // bcctr: conditional branch to CTR
+        uint32_t bo = instr->boValue();
+        uint32_t bi = instr->biValue();
+        bool lk = instr->lkBit();
+
+        // CTR is not decremented for bcctr.
+        uint32_t crField = bi / 4;
+        uint32_t crBit = bi % 4;
+        uint8_t crFieldVal = getCRField(crField);
+        bool crBitSet;
+        switch (crBit) {
+          case 0: crBitSet = (crFieldVal & kCRFieldLT) != 0; break;
+          case 1: crBitSet = (crFieldVal & kCRFieldGT) != 0; break;
+          case 2: crBitSet = (crFieldVal & kCRFieldEQ) != 0; break;
+          case 3: crBitSet = (crFieldVal & kCRFieldSO) != 0; break;
+          default: crBitSet = false; break;
+        }
+        bool cond_ok = (bo & 0x10) || (crBitSet == ((bo & 0x08) != 0));
+
+        if (cond_ok) {
+          int64_t target = getCTR() & ~3LL;
+          if (lk) {
+            setLR(get_pc() + SimInstruction::kInstrSize);
+          }
+          set_pc(target);
+        } else {
+          set_pc(get_pc() + SimInstruction::kInstrSize);
+        }
+        break;
+      }
+      case 257: {
+        // crand: CR[BT] = CR[BA] & CR[BB]
+        uint32_t bt = instr->rtValue();
+        uint32_t ba = instr->raValue();
+        uint32_t bb = instr->rbValue();
+        auto getCRBit = [this](uint32_t b) -> bool {
+          uint32_t field = b / 4;
+          uint32_t bit = b % 4;
+          uint8_t fv = getCRField(field);
+          switch (bit) {
+            case 0: return (fv & kCRFieldLT) != 0;
+            case 1: return (fv & kCRFieldGT) != 0;
+            case 2: return (fv & kCRFieldEQ) != 0;
+            case 3: return (fv & kCRFieldSO) != 0;
+          }
+          return false;
+        };
+        auto setCRBit = [this](uint32_t b, bool val) {
+          uint32_t field = b / 4;
+          uint32_t bit = b % 4;
+          uint8_t fv = getCRField(field);
+          uint8_t mask;
+          switch (bit) {
+            case 0: mask = kCRFieldLT; break;
+            case 1: mask = kCRFieldGT; break;
+            case 2: mask = kCRFieldEQ; break;
+            case 3: mask = kCRFieldSO; break;
+            default: mask = 0; break;
+          }
+          if (val) fv |= mask; else fv &= ~mask;
+          setCRField(field, fv);
+        };
+        setCRBit(bt, getCRBit(ba) && getCRBit(bb));
+        break;
+      }
+      case 129: {
+        // crandc: CR[BT] = CR[BA] & ~CR[BB]
+        uint32_t bt = instr->rtValue();
+        uint32_t ba = instr->raValue();
+        uint32_t bb = instr->rbValue();
+        auto getCRBit = [this](uint32_t b) -> bool {
+          uint32_t field = b / 4;
+          uint32_t bit = b % 4;
+          uint8_t fv = getCRField(field);
+          switch (bit) {
+            case 0: return (fv & kCRFieldLT) != 0;
+            case 1: return (fv & kCRFieldGT) != 0;
+            case 2: return (fv & kCRFieldEQ) != 0;
+            case 3: return (fv & kCRFieldSO) != 0;
+          }
+          return false;
+        };
+        auto setCRBit = [this](uint32_t b, bool val) {
+          uint32_t field = b / 4;
+          uint32_t bit = b % 4;
+          uint8_t fv = getCRField(field);
+          uint8_t mask;
+          switch (bit) {
+            case 0: mask = kCRFieldLT; break;
+            case 1: mask = kCRFieldGT; break;
+            case 2: mask = kCRFieldEQ; break;
+            case 3: mask = kCRFieldSO; break;
+            default: mask = 0; break;
+          }
+          if (val) fv |= mask; else fv &= ~mask;
+          setCRField(field, fv);
+        };
+        setCRBit(bt, getCRBit(ba) && !getCRBit(bb));
+        break;
+      }
+      case 449: {
+        // cror: CR[BT] = CR[BA] | CR[BB]
+        uint32_t bt = instr->rtValue();
+        uint32_t ba = instr->raValue();
+        uint32_t bb = instr->rbValue();
+        auto getCRBit = [this](uint32_t b) -> bool {
+          uint32_t field = b / 4;
+          uint32_t bit = b % 4;
+          uint8_t fv = getCRField(field);
+          switch (bit) {
+            case 0: return (fv & kCRFieldLT) != 0;
+            case 1: return (fv & kCRFieldGT) != 0;
+            case 2: return (fv & kCRFieldEQ) != 0;
+            case 3: return (fv & kCRFieldSO) != 0;
+          }
+          return false;
+        };
+        auto setCRBit = [this](uint32_t b, bool val) {
+          uint32_t field = b / 4;
+          uint32_t bit = b % 4;
+          uint8_t fv = getCRField(field);
+          uint8_t mask;
+          switch (bit) {
+            case 0: mask = kCRFieldLT; break;
+            case 1: mask = kCRFieldGT; break;
+            case 2: mask = kCRFieldEQ; break;
+            case 3: mask = kCRFieldSO; break;
+            default: mask = 0; break;
+          }
+          if (val) fv |= mask; else fv &= ~mask;
+          setCRField(field, fv);
+        };
+        setCRBit(bt, getCRBit(ba) || getCRBit(bb));
+        break;
+      }
+      case 417: {
+        // crorc: CR[BT] = CR[BA] | ~CR[BB]
+        uint32_t bt = instr->rtValue();
+        uint32_t ba = instr->raValue();
+        uint32_t bb = instr->rbValue();
+        auto getCRBit = [this](uint32_t b) -> bool {
+          uint32_t field = b / 4;
+          uint32_t bit = b % 4;
+          uint8_t fv = getCRField(field);
+          switch (bit) {
+            case 0: return (fv & kCRFieldLT) != 0;
+            case 1: return (fv & kCRFieldGT) != 0;
+            case 2: return (fv & kCRFieldEQ) != 0;
+            case 3: return (fv & kCRFieldSO) != 0;
+          }
+          return false;
+        };
+        auto setCRBit = [this](uint32_t b, bool val) {
+          uint32_t field = b / 4;
+          uint32_t bit = b % 4;
+          uint8_t fv = getCRField(field);
+          uint8_t mask;
+          switch (bit) {
+            case 0: mask = kCRFieldLT; break;
+            case 1: mask = kCRFieldGT; break;
+            case 2: mask = kCRFieldEQ; break;
+            case 3: mask = kCRFieldSO; break;
+            default: mask = 0; break;
+          }
+          if (val) fv |= mask; else fv &= ~mask;
+          setCRField(field, fv);
+        };
+        setCRBit(bt, getCRBit(ba) || !getCRBit(bb));
+        break;
+      }
+      case 193: {
+        // crxor: CR[BT] = CR[BA] ^ CR[BB]
+        uint32_t bt = instr->rtValue();
+        uint32_t ba = instr->raValue();
+        uint32_t bb = instr->rbValue();
+        auto getCRBit = [this](uint32_t b) -> bool {
+          uint32_t field = b / 4;
+          uint32_t bit = b % 4;
+          uint8_t fv = getCRField(field);
+          switch (bit) {
+            case 0: return (fv & kCRFieldLT) != 0;
+            case 1: return (fv & kCRFieldGT) != 0;
+            case 2: return (fv & kCRFieldEQ) != 0;
+            case 3: return (fv & kCRFieldSO) != 0;
+          }
+          return false;
+        };
+        auto setCRBit = [this](uint32_t b, bool val) {
+          uint32_t field = b / 4;
+          uint32_t bit = b % 4;
+          uint8_t fv = getCRField(field);
+          uint8_t mask;
+          switch (bit) {
+            case 0: mask = kCRFieldLT; break;
+            case 1: mask = kCRFieldGT; break;
+            case 2: mask = kCRFieldEQ; break;
+            case 3: mask = kCRFieldSO; break;
+            default: mask = 0; break;
+          }
+          if (val) fv |= mask; else fv &= ~mask;
+          setCRField(field, fv);
+        };
+        setCRBit(bt, getCRBit(ba) ^ getCRBit(bb));
+        break;
+      }
+      case 289: {
+        // creqv: CR[BT] = ~(CR[BA] ^ CR[BB])
+        uint32_t bt = instr->rtValue();
+        uint32_t ba = instr->raValue();
+        uint32_t bb = instr->rbValue();
+        auto getCRBit = [this](uint32_t b) -> bool {
+          uint32_t field = b / 4;
+          uint32_t bit = b % 4;
+          uint8_t fv = getCRField(field);
+          switch (bit) {
+            case 0: return (fv & kCRFieldLT) != 0;
+            case 1: return (fv & kCRFieldGT) != 0;
+            case 2: return (fv & kCRFieldEQ) != 0;
+            case 3: return (fv & kCRFieldSO) != 0;
+          }
+          return false;
+        };
+        auto setCRBit = [this](uint32_t b, bool val) {
+          uint32_t field = b / 4;
+          uint32_t bit = b % 4;
+          uint8_t fv = getCRField(field);
+          uint8_t mask;
+          switch (bit) {
+            case 0: mask = kCRFieldLT; break;
+            case 1: mask = kCRFieldGT; break;
+            case 2: mask = kCRFieldEQ; break;
+            case 3: mask = kCRFieldSO; break;
+            default: mask = 0; break;
+          }
+          if (val) fv |= mask; else fv &= ~mask;
+          setCRField(field, fv);
+        };
+        setCRBit(bt, !(getCRBit(ba) ^ getCRBit(bb)));
+        break;
+      }
+      case 0: {
+        // mcrf: CR[BF] = CR[BFA]
+        uint32_t bf = instr->bfValue();
+        uint32_t bfa = instr->bits(20, 18);
+        setCRField(bf, getCRField(bfa));
+        break;
+      }
+      case 150: {
+        // isync: no-op in simulator
+        break;
+      }
+      case 370: {
+        // PPC_stop (0x4C0002E4) decoded as XL-form opcode 19, XL=370.
+        // This is our kCallRedirInstr. Handle via softwareInterrupt.
+        softwareInterrupt(instr);
+        break;
+      }
+      default:
+        MOZ_CRASH_UNSAFE_PRINTF("decodeBranch: XL opcode 19, xl=%u", xl);
+    }
+    return;
+  }
+
+  MOZ_CRASH_UNSAFE_PRINTF("decodeBranch: opcode=%u", opcode);
+}
+
+// -----------------------------------------------------------------------------
+// decodeFP: Major opcodes 59 (A-form single) and 63 (X-form / A-form double)
+
+void Simulator::decodeFP(SimInstruction* instr) {
+  uint32_t opcode = instr->opcode();
+  uint32_t rt = instr->rtValue();  // FRT
+  uint32_t ra = instr->raValue();  // FRA
+  uint32_t rb = instr->rbValue();  // FRB
+  uint32_t rc_reg = instr->rcValue();  // FRC (A-form)
+
+  if (opcode == 63) {
+    // X-form and A-form double-precision instructions.
+    // For A-form, the sub-opcode is in bits 1..5.
+    // For X-form, the sub-opcode is in bits 1..10.
+    uint32_t xo_a = instr->bits(5, 1);  // A-form sub-opcode
+    uint32_t xo_x = instr->bits(10, 1); // X-form sub-opcode
+
+    // Try A-form first (5-bit sub-opcode in bits 1..5).
+    switch (xo_a) {
+      case 21: {
+        // fadd
+        double result = getFpuRegisterDouble(ra) + getFpuRegisterDouble(rb);
+        setFpuRegisterDouble(rt, result);
+        return;
+      }
+      case 20: {
+        // fsub
+        double result = getFpuRegisterDouble(ra) - getFpuRegisterDouble(rb);
+        setFpuRegisterDouble(rt, result);
+        return;
+      }
+      case 25: {
+        // fmul: FRT = FRA * FRC (note: FRC, not FRB!)
+        double result = getFpuRegisterDouble(ra) * getFpuRegisterDouble(rc_reg);
+        setFpuRegisterDouble(rt, result);
+        return;
+      }
+      case 18: {
+        // fdiv
+        double result = getFpuRegisterDouble(ra) / getFpuRegisterDouble(rb);
+        setFpuRegisterDouble(rt, result);
+        return;
+      }
+      case 22: {
+        // fsqrt
+        double result = sqrt(getFpuRegisterDouble(rb));
+        setFpuRegisterDouble(rt, result);
+        return;
+      }
+      case 29: {
+        // fmadd: FRT = FRA * FRC + FRB
+        double result = std::fma(getFpuRegisterDouble(ra),
+                                 getFpuRegisterDouble(rc_reg),
+                                 getFpuRegisterDouble(rb));
+        setFpuRegisterDouble(rt, result);
+        return;
+      }
+      case 30: {
+        // fnmsub: FRT = -(FRA * FRC - FRB)
+        double result = -(std::fma(getFpuRegisterDouble(ra),
+                                   getFpuRegisterDouble(rc_reg),
+                                   -getFpuRegisterDouble(rb)));
+        setFpuRegisterDouble(rt, result);
+        return;
+      }
+      case 28: {
+        // fmsub: FRT = FRA * FRC - FRB
+        double result = std::fma(getFpuRegisterDouble(ra),
+                                 getFpuRegisterDouble(rc_reg),
+                                 -getFpuRegisterDouble(rb));
+        setFpuRegisterDouble(rt, result);
+        return;
+      }
+      case 31: {
+        // fnmadd: FRT = -(FRA * FRC + FRB)
+        double result = -(std::fma(getFpuRegisterDouble(ra),
+                                   getFpuRegisterDouble(rc_reg),
+                                   getFpuRegisterDouble(rb)));
+        setFpuRegisterDouble(rt, result);
+        return;
+      }
+      case 23: {
+        // fsel: FRT = (FRA >= 0) ? FRC : FRB
+        double fra = getFpuRegisterDouble(ra);
+        setFpuRegisterDouble(rt, (fra >= 0.0) ? getFpuRegisterDouble(rc_reg)
+                                               : getFpuRegisterDouble(rb));
+        return;
+      }
+      case 26: {
+        // frsqrte: FRT = 1.0 / sqrt(FRB) (estimate)
+        double result = 1.0 / sqrt(getFpuRegisterDouble(rb));
+        setFpuRegisterDouble(rt, result);
+        return;
+      }
+    }
+
+    // X-form (10-bit sub-opcode).
+    switch (xo_x) {
+      case 72: {
+        // fmr: FRT = FRB
+        setFpuRegisterDouble(rt, getFpuRegisterDouble(rb));
+        break;
+      }
+      case 40: {
+        // fneg: FRT = -FRB
+        setFpuRegisterDouble(rt, -getFpuRegisterDouble(rb));
+        break;
+      }
+      case 264: {
+        // fabs: FRT = |FRB|
+        setFpuRegisterDouble(rt, fabs(getFpuRegisterDouble(rb)));
+        break;
+      }
+      case 136: {
+        // fnabs: FRT = -|FRB|
+        setFpuRegisterDouble(rt, -fabs(getFpuRegisterDouble(rb)));
+        break;
+      }
+      case 8: {
+        // fcpsgn: FRT = sign(FRA) || magnitude(FRB)
+        double fra = getFpuRegisterDouble(ra);
+        double frb = getFpuRegisterDouble(rb);
+        setFpuRegisterDouble(rt, std::copysign(frb, fra));
+        break;
+      }
+      case 0: {
+        // fcmpu: compare FRA, FRB unordered
+        uint32_t bf = instr->bfValue();
+        double fra = getFpuRegisterDouble(ra);
+        double frb = getFpuRegisterDouble(rb);
+        uint8_t field = 0;
+        if (std::isnan(fra) || std::isnan(frb)) {
+          field = kCRFieldSO;
+        } else if (fra < frb) {
+          field = kCRFieldLT;
+        } else if (fra > frb) {
+          field = kCRFieldGT;
+        } else {
+          field = kCRFieldEQ;
+        }
+        setCRField(bf, field);
+        break;
+      }
+      case 32: {
+        // fcmpo: compare FRA, FRB ordered
+        uint32_t bf = instr->bfValue();
+        double fra = getFpuRegisterDouble(ra);
+        double frb = getFpuRegisterDouble(rb);
+        uint8_t field = 0;
+        if (std::isnan(fra) || std::isnan(frb)) {
+          field = kCRFieldSO;
+        } else if (fra < frb) {
+          field = kCRFieldLT;
+        } else if (fra > frb) {
+          field = kCRFieldGT;
+        } else {
+          field = kCRFieldEQ;
+        }
+        setCRField(bf, field);
+        break;
+      }
+      case 814: {
+        // fctid: convert double to int64 (current rounding)
+        double frb = getFpuRegisterDouble(rb);
+        int64_t result;
+        if (std::isnan(frb)) {
+          result = INT64_MIN;
+        } else {
+          switch (FPSCR_ & kFPSCRRNMask) {
+            case RN: result = (int64_t)llrint(frb); break;
+            case RZ: result = (int64_t)frb; break;
+            case RP: result = (int64_t)ceil(frb); break;
+            case RM: result = (int64_t)floor(frb); break;
+            default: result = (int64_t)frb; break;
+          }
+        }
+        setFpuRegister(rt, result);
+        break;
+      }
+      case 815: {
+        // fctidz: convert double to int64 (round toward zero)
+        double frb = getFpuRegisterDouble(rb);
+        int64_t result;
+        if (std::isnan(frb)) {
+          result = INT64_MIN;
+        } else if (frb >= (double)INT64_MAX) {
+          result = INT64_MAX;
+        } else if (frb <= (double)INT64_MIN) {
+          result = INT64_MIN;
+        } else {
+          result = (int64_t)frb;
+        }
+        setFpuRegister(rt, result);
+        break;
+      }
+      case 942: {
+        // fctidu: convert double to uint64 (current rounding)
+        double frb = getFpuRegisterDouble(rb);
+        uint64_t result;
+        if (std::isnan(frb) || frb < 0.0) {
+          result = 0;
+        } else {
+          switch (FPSCR_ & kFPSCRRNMask) {
+            case RN: result = (uint64_t)llrint(frb); break;
+            case RZ: result = (uint64_t)frb; break;
+            case RP: result = (uint64_t)ceil(frb); break;
+            case RM: result = (uint64_t)floor(frb); break;
+            default: result = (uint64_t)frb; break;
+          }
+        }
+        setFpuRegister(rt, I64(result));
+        break;
+      }
+      case 943: {
+        // fctiduz: convert double to uint64 (round toward zero)
+        double frb = getFpuRegisterDouble(rb);
+        uint64_t result;
+        if (std::isnan(frb) || frb < 0.0) {
+          result = 0;
+        } else if (frb >= (double)UINT64_MAX) {
+          result = UINT64_MAX;
+        } else {
+          result = (uint64_t)frb;
+        }
+        setFpuRegister(rt, I64(result));
+        break;
+      }
+      case 14: {
+        // fctiw: convert double to int32 (current rounding)
+        double frb = getFpuRegisterDouble(rb);
+        int32_t result;
+        if (std::isnan(frb)) {
+          result = INT32_MIN;
+        } else {
+          switch (FPSCR_ & kFPSCRRNMask) {
+            case RN: result = (int32_t)lrint(frb); break;
+            case RZ: result = (int32_t)frb; break;
+            case RP: result = (int32_t)ceil(frb); break;
+            case RM: result = (int32_t)floor(frb); break;
+            default: result = (int32_t)frb; break;
+          }
+        }
+        setFpuRegister(rt, (int64_t)result);
+        break;
+      }
+      case 15: {
+        // fctiwz: convert double to int32 (round toward zero)
+        double frb = getFpuRegisterDouble(rb);
+        int32_t result;
+        if (std::isnan(frb)) {
+          result = INT32_MIN;
+        } else if (frb >= (double)INT32_MAX) {
+          result = INT32_MAX;
+        } else if (frb <= (double)INT32_MIN) {
+          result = INT32_MIN;
+        } else {
+          result = (int32_t)frb;
+        }
+        setFpuRegister(rt, (int64_t)result);
+        break;
+      }
+      case 142: {
+        // fctiwu: convert double to uint32 (current rounding)
+        double frb = getFpuRegisterDouble(rb);
+        uint32_t result;
+        if (std::isnan(frb) || frb < 0.0) {
+          result = 0;
+        } else {
+          switch (FPSCR_ & kFPSCRRNMask) {
+            case RN: result = (uint32_t)lrint(frb); break;
+            case RZ: result = (uint32_t)frb; break;
+            case RP: result = (uint32_t)ceil(frb); break;
+            case RM: result = (uint32_t)floor(frb); break;
+            default: result = (uint32_t)frb; break;
+          }
+        }
+        setFpuRegister(rt, (int64_t)(uint64_t)result);
+        break;
+      }
+      case 143: {
+        // fctiwuz: convert double to uint32 (round toward zero)
+        double frb = getFpuRegisterDouble(rb);
+        uint32_t result;
+        if (std::isnan(frb) || frb < 0.0) {
+          result = 0;
+        } else if (frb >= (double)UINT32_MAX) {
+          result = UINT32_MAX;
+        } else {
+          result = (uint32_t)frb;
+        }
+        setFpuRegister(rt, (int64_t)(uint64_t)result);
+        break;
+      }
+      case 846: {
+        // fcfid: convert int64 in FPR to double
+        int64_t val = getFpuRegister(rb);
+        setFpuRegisterDouble(rt, (double)val);
+        break;
+      }
+      case 974: {
+        // fcfidu: convert uint64 in FPR to double
+        uint64_t val = U64(getFpuRegister(rb));
+        setFpuRegisterDouble(rt, (double)val);
+        break;
+      }
+      case 12: {
+        // frsp: round double to single precision
+        double frb = getFpuRegisterDouble(rb);
+        float result = (float)frb;
+        setFpuRegisterDouble(rt, (double)result);
+        break;
+      }
+      case 392: {
+        // frin: round to nearest integer (ties away from zero)
+        double frb = getFpuRegisterDouble(rb);
+        setFpuRegisterDouble(rt, round(frb));
+        break;
+      }
+      case 424: {
+        // friz: round toward zero
+        double frb = getFpuRegisterDouble(rb);
+        setFpuRegisterDouble(rt, trunc(frb));
+        break;
+      }
+      case 456: {
+        // frim: round toward -infinity
+        double frb = getFpuRegisterDouble(rb);
+        setFpuRegisterDouble(rt, floor(frb));
+        break;
+      }
+      case 488: {
+        // frip: round toward +infinity
+        double frb = getFpuRegisterDouble(rb);
+        setFpuRegisterDouble(rt, ceil(frb));
+        break;
+      }
+      case 583: {
+        // mffs: FRT = FPSCR (as double bit pattern)
+        setFpuRegister(rt, I64(FPSCR_));
+        break;
+      }
+      case 38: {
+        // mtfsb0: clear FPSCR bit
+        uint32_t bt = instr->rtValue();
+        FPSCR_ &= ~(1ULL << (63 - bt));
+        break;
+      }
+      case 70: {
+        // mtfsb1: set FPSCR bit
+        uint32_t bt = instr->rtValue();
+        FPSCR_ |= (1ULL << (63 - bt));
+        break;
+      }
+      case 134: {
+        // mtfsfi: set FPSCR field
+        uint32_t bf = instr->bfValue();
+        uint32_t imm = instr->bits(15, 12);
+        uint32_t shift = 4 * (7 - bf);
+        FPSCR_ = (FPSCR_ & ~(0xFULL << shift)) | ((uint64_t)(imm & 0xF) << shift);
+        break;
+      }
+      case 64: {
+        // mcrfs: copy FPSCR field to CR field
+        uint32_t bf = instr->bfValue();
+        uint32_t bfa = instr->bits(20, 18);
+        uint32_t shift = 4 * (7 - bfa);
+        uint8_t val = (FPSCR_ >> shift) & 0xF;
+        setCRField(bf, val);
+        break;
+      }
+      default:
+        MOZ_CRASH_UNSAFE_PRINTF(
+            "decodeFP: opcode 63, xo_x=%u (instruction 0x%08x)", xo_x,
+            instr->instructionBits());
+    }
+  } else if (opcode == 59) {
+    // A-form single-precision instructions.
+    uint32_t xo_a = instr->bits(5, 1);
+
+    switch (xo_a) {
+      case 21: {
+        // fadds
+        double result = (double)((float)(getFpuRegisterDouble(ra) +
+                                         getFpuRegisterDouble(rb)));
+        setFpuRegisterDouble(rt, result);
+        break;
+      }
+      case 20: {
+        // fsubs
+        double result = (double)((float)(getFpuRegisterDouble(ra) -
+                                         getFpuRegisterDouble(rb)));
+        setFpuRegisterDouble(rt, result);
+        break;
+      }
+      case 25: {
+        // fmuls: FRT = (float)(FRA * FRC)
+        double result = (double)((float)(getFpuRegisterDouble(ra) *
+                                         getFpuRegisterDouble(rc_reg)));
+        setFpuRegisterDouble(rt, result);
+        break;
+      }
+      case 18: {
+        // fdivs
+        double result = (double)((float)(getFpuRegisterDouble(ra) /
+                                         getFpuRegisterDouble(rb)));
+        setFpuRegisterDouble(rt, result);
+        break;
+      }
+      case 22: {
+        // fsqrts
+        double result = (double)sqrtf((float)getFpuRegisterDouble(rb));
+        setFpuRegisterDouble(rt, result);
+        break;
+      }
+      case 29: {
+        // fmadds
+        double result = (double)((float)std::fma(getFpuRegisterDouble(ra),
+                                                 getFpuRegisterDouble(rc_reg),
+                                                 getFpuRegisterDouble(rb)));
+        setFpuRegisterDouble(rt, result);
+        break;
+      }
+      case 30: {
+        // fnmsubs
+        double result = (double)(-(float)std::fma(getFpuRegisterDouble(ra),
+                                                  getFpuRegisterDouble(rc_reg),
+                                                  -getFpuRegisterDouble(rb)));
+        setFpuRegisterDouble(rt, result);
+        break;
+      }
+      case 28: {
+        // fmsubs
+        double result = (double)((float)std::fma(getFpuRegisterDouble(ra),
+                                                 getFpuRegisterDouble(rc_reg),
+                                                 -getFpuRegisterDouble(rb)));
+        setFpuRegisterDouble(rt, result);
+        break;
+      }
+      case 31: {
+        // fnmadds
+        double result = (double)(-(float)std::fma(getFpuRegisterDouble(ra),
+                                                  getFpuRegisterDouble(rc_reg),
+                                                  getFpuRegisterDouble(rb)));
+        setFpuRegisterDouble(rt, result);
+        break;
+      }
+      default: {
+        // Try X-form sub-opcodes for opcode 59 (e.g., fcfids, fcfidus).
+        uint32_t xo_x = instr->bits(10, 1);
+        switch (xo_x) {
+          case 846: {
+            // fcfids: convert int64 to float single (result stored as double)
+            int64_t val = getFpuRegister(rb);
+            setFpuRegisterDouble(rt, (double)(float)val);
+            break;
+          }
+          case 974: {
+            // fcfidus: convert uint64 to float single
+            uint64_t val = U64(getFpuRegister(rb));
+            setFpuRegisterDouble(rt, (double)(float)val);
+            break;
+          }
+          default:
+            MOZ_CRASH_UNSAFE_PRINTF(
+                "decodeFP: opcode 59, xo_a=%u xo_x=%u", xo_a, xo_x);
+        }
+        break;
+      }
+    }
+  } else {
+    MOZ_CRASH_UNSAFE_PRINTF("decodeFP: opcode=%u", opcode);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// decodeVSX: Major opcode 60 (XX1-form, XX2-form)
+// mfvsrd, mtvsrd, mtvsrwz, mtvsrws, xscvdpsp, xscvdpspn, xscvspdp,
+// xscvspdpn, xxbrd
+
+void Simulator::decodeVSX(SimInstruction* instr) {
+  // VSX instructions with major opcode 60 use XX2-form for conversions.
+  // XX2-form XO is in bits 2..10 (9 bits).
+  uint32_t xo = instr->bits(10, 2);
+  uint32_t rt = instr->rtValue();
+  uint32_t rb = instr->rbValue();
+
+  switch (xo) {
+    case 265: {
+      // xscvdpsp: convert double to single (result in high word)
+      double frb = getFpuRegisterDouble(rb);
+      float result = (float)frb;
+      setFpuRegisterDouble(rt, (double)result);
+      break;
+    }
+    case 267: {
+      // xscvdpspn: same as xscvdpsp but non-signaling
+      double frb = getFpuRegisterDouble(rb);
+      float result = (float)frb;
+      uint32_t fbits;
+      memcpy(&fbits, &result, sizeof(fbits));
+      uint64_t val = ((uint64_t)fbits << 32);
+      setFpuRegister(rt, I64(val));
+      break;
+    }
+    case 329: {
+      // xscvspdp: convert single to double
+      uint64_t raw = U64(getFpuRegister(rb));
+      uint32_t fbits = (uint32_t)(raw >> 32);
+      float fval;
+      memcpy(&fval, &fbits, sizeof(fval));
+      setFpuRegisterDouble(rt, (double)fval);
+      break;
+    }
+    case 331: {
+      // xscvspdpn: same but non-signaling
+      uint64_t raw = U64(getFpuRegister(rb));
+      uint32_t fbits = (uint32_t)(raw >> 32);
+      float fval;
+      memcpy(&fval, &fbits, sizeof(fval));
+      setFpuRegisterDouble(rt, (double)fval);
+      break;
+    }
+    case 475: {
+      // xxbrd: byte-reverse doubleword
+      uint64_t val = U64(getFpuRegister(rb));
+      val = __builtin_bswap64(val);
+      setFpuRegister(rt, I64(val));
+      break;
+    }
+    default:
+      MOZ_CRASH_UNSAFE_PRINTF(
+          "decodeVSX: unimplemented XO=%u (instruction 0x%08x)", xo,
+          instr->instructionBits());
+  }
+}
+
+// =============================================================================
+// Top-level instruction decoder.
+// =============================================================================
+
+void Simulator::instructionDecode(SimInstruction* instr) {
+  if (!SimulatorProcess::ICacheCheckingDisableCount) {
+    AutoLockSimulatorCache als;
+    SimulatorProcess::checkICacheLocked(instr);
+  }
+  pc_modified_ = false;
+
+  uint32_t instrBits = instr->instructionBits();
+
+  // Check for kCallRedirInstr first (PPC_stop = 0x4C0002E4).
+  if (instrBits == kCallRedirInstr) {
+    softwareInterrupt(instr);
+    if (!pc_modified_) {
+      set_pc(reinterpret_cast<int64_t>(instr) + SimInstruction::kInstrSize);
+    }
+    return;
+  }
+
+  // Check for PPC_trap (0x7FE00008).
+  if (instrBits == 0x7FE00008) {
+    softwareInterrupt(instr);
+    if (!pc_modified_) {
+      set_pc(reinterpret_cast<int64_t>(instr) + SimInstruction::kInstrSize);
+    }
+    return;
+  }
+
+  uint32_t opcode = instr->opcode();
+
+  switch (opcode) {
+    // D-form ALU
+    case 3:   // twi
+    case 7:   // mulli
+    case 8:   // subfic
+    case 10:  // cmpli
+    case 11:  // cmpi
+    case 12:  // addic
+    case 13:  // addic.
+    case 14:  // addi
+    case 15:  // addis
+    case 24:  // ori
+    case 25:  // oris
+    case 26:  // xori
+    case 27:  // xoris
+    case 28:  // andi.
+    case 29:  // andis.
+      decodeDFormALU(instr);
+      break;
+
+    // D-form loads
+    case 32:  // lwz
+    case 33:  // lwzu
+    case 34:  // lbz
+    case 35:  // lbzu
+    case 40:  // lhz
+    case 41:  // lhzu
+    case 42:  // lha
+    case 43:  // lhau
+    case 48:  // lfs
+    case 49:  // lfsu
+    case 50:  // lfd
+    case 51:  // lfdu
+      decodeDFormLoad(instr);
+      break;
+
+    // D-form stores
+    case 36:  // stw
+    case 37:  // stwu
+    case 38:  // stb
+    case 39:  // stbu
+    case 44:  // sth
+    case 45:  // sthu
+    case 52:  // stfs
+    case 53:  // stfsu
+    case 54:  // stfd
+    case 55:  // stfdu
+      decodeDFormStore(instr);
+      break;
+
+    // DS-form
+    case 58:  // ld, ldu, lwa
+    case 62:  // std, stdu
+      decodeDSForm(instr);
+      break;
+
+    // B-form conditional branch
+    case 16:
+      decodeBranch(instr);
+      break;
+
+    // SC (system call) - unused in JIT
+    case 17:
+      MOZ_CRASH("Simulator: sc instruction not supported");
+      break;
+
+    // I-form unconditional branch
+    case 18:
+      decodeBranch(instr);
+      break;
+
+    // XL-form (branch to LR/CTR, CR operations)
+    case 19:
+      decodeBranch(instr);
+      break;
+
+    // M-form / MD-form rotate/mask
+    case 20:  // rlwimi
+    case 21:  // rlwinm
+    case 23:  // rlwnm
+    case 30:  // rldicl, rldicr, rldic, rldimi, rldcl, rldcr
+      decodeRotateMask(instr);
+      break;
+
+    // X-form / XO-form
+    case 31:
+      decodeXForm(instr);
+      break;
+
+    // FP single (A-form)
+    case 59:
+      decodeFP(instr);
+      break;
+
+    // VSX (XX1-form)
+    case 60:
+      decodeVSX(instr);
+      break;
+
+    // FP double (X-form / A-form)
+    case 63:
+      decodeFP(instr);
+      break;
+
+    default:
+      MOZ_CRASH_UNSAFE_PRINTF(
+          "instructionDecode: unsupported opcode %u (instruction 0x%08x)",
+          opcode, instrBits);
+  }
+
+  if (!pc_modified_) {
+    set_pc(reinterpret_cast<int64_t>(instr) + SimInstruction::kInstrSize);
+  }
+}
+
+// =============================================================================
+// Single-stepping / execute loop.
+// =============================================================================
+
+void Simulator::enable_single_stepping(SingleStepCallback cb, void* arg) {
+  single_stepping_ = true;
+  single_step_callback_ = cb;
+  single_step_callback_arg_ = arg;
+  single_step_callback_(single_step_callback_arg_, this, (void*)get_pc());
+}
+
+void Simulator::disable_single_stepping() {
+  if (!single_stepping_) {
+    return;
+  }
+  single_step_callback_(single_step_callback_arg_, this, (void*)get_pc());
+  single_stepping_ = false;
+  single_step_callback_ = nullptr;
+  single_step_callback_arg_ = nullptr;
+}
+
+template <bool enableStopSimAt>
+void Simulator::execute() {
+  if (single_stepping_) {
+    single_step_callback_(single_step_callback_arg_, this, nullptr);
+  }
+
+  int64_t program_counter = get_pc();
+
+  while (program_counter != end_sim_pc) {
+    if (enableStopSimAt && (icount_ == Simulator::StopSimAt)) {
+      ppc64Debugger dbg(this);
+      dbg.debug();
+    } else {
+      if (single_stepping_) {
+        single_step_callback_(single_step_callback_arg_, this,
+                              (void*)program_counter);
+      }
+      SimInstruction* instr =
+          reinterpret_cast<SimInstruction*>(program_counter);
+      instructionDecode(instr);
+      icount_++;
+    }
+    program_counter = get_pc();
+  }
+
+  if (single_stepping_) {
+    single_step_callback_(single_step_callback_arg_, this, nullptr);
+  }
+}
+
+// =============================================================================
+// callInternal / call.
+// =============================================================================
+
+void Simulator::callInternal(uint8_t* entry) {
+  // Prepare to execute the code at entry.
+  setRegister(pc, reinterpret_cast<int64_t>(entry));
+  // The simulation stops when returning to this call point (LR == end_sim_pc).
+  setLR(end_sim_pc);
+
+  // Remember the values of callee-saved registers (r14-r31 in ELFv2).
+  int64_t r14_val = getRegister(r14);
+  int64_t r15_val = getRegister(r15);
+  int64_t r16_val = getRegister(r16);
+  int64_t r17_val = getRegister(r17);
+  int64_t r18_val = getRegister(r18);
+  int64_t r19_val = getRegister(r19);
+  int64_t r20_val = getRegister(r20);
+  int64_t r21_val = getRegister(r21);
+  int64_t r22_val = getRegister(r22);
+  int64_t r23_val = getRegister(r23);
+  int64_t r24_val = getRegister(r24);
+  int64_t r25_val = getRegister(r25);
+  int64_t r26_val = getRegister(r26);
+  int64_t r27_val = getRegister(r27);
+  int64_t r28_val = getRegister(r28);
+  int64_t r29_val = getRegister(r29);
+  int64_t r30_val = getRegister(r30);
+  int64_t r31_val = getRegister(r31);
+  int64_t sp_val = getRegister(sp);
+
+  // Set up callee-saved registers with a known value to detect clobbers.
+  int64_t callee_saved_value = icount_;
+  setRegister(r14, callee_saved_value);
+  setRegister(r15, callee_saved_value);
+  setRegister(r16, callee_saved_value);
+  setRegister(r17, callee_saved_value);
+  setRegister(r18, callee_saved_value);
+  setRegister(r19, callee_saved_value);
+  setRegister(r20, callee_saved_value);
+  setRegister(r21, callee_saved_value);
+  setRegister(r22, callee_saved_value);
+  setRegister(r23, callee_saved_value);
+  setRegister(r24, callee_saved_value);
+  setRegister(r25, callee_saved_value);
+  setRegister(r26, callee_saved_value);
+  setRegister(r27, callee_saved_value);
+  setRegister(r28, callee_saved_value);
+  setRegister(r29, callee_saved_value);
+  setRegister(r30, callee_saved_value);
+  setRegister(r31, callee_saved_value);
+
+  // Start the simulation.
+  if (Simulator::StopSimAt != -1) {
+    execute<true>();
+  } else {
+    execute<false>();
+  }
+
+  // Check that the callee-saved registers have been preserved.
+  MOZ_ASSERT(callee_saved_value == getRegister(r14));
+  MOZ_ASSERT(callee_saved_value == getRegister(r15));
+  MOZ_ASSERT(callee_saved_value == getRegister(r16));
+  MOZ_ASSERT(callee_saved_value == getRegister(r17));
+  MOZ_ASSERT(callee_saved_value == getRegister(r18));
+  MOZ_ASSERT(callee_saved_value == getRegister(r19));
+  MOZ_ASSERT(callee_saved_value == getRegister(r20));
+  MOZ_ASSERT(callee_saved_value == getRegister(r21));
+  MOZ_ASSERT(callee_saved_value == getRegister(r22));
+  MOZ_ASSERT(callee_saved_value == getRegister(r23));
+  MOZ_ASSERT(callee_saved_value == getRegister(r24));
+  MOZ_ASSERT(callee_saved_value == getRegister(r25));
+  MOZ_ASSERT(callee_saved_value == getRegister(r26));
+  MOZ_ASSERT(callee_saved_value == getRegister(r27));
+  MOZ_ASSERT(callee_saved_value == getRegister(r28));
+  MOZ_ASSERT(callee_saved_value == getRegister(r29));
+  MOZ_ASSERT(callee_saved_value == getRegister(r30));
+  MOZ_ASSERT(callee_saved_value == getRegister(r31));
+
+  // Restore callee-saved registers.
+  setRegister(r14, r14_val);
+  setRegister(r15, r15_val);
+  setRegister(r16, r16_val);
+  setRegister(r17, r17_val);
+  setRegister(r18, r18_val);
+  setRegister(r19, r19_val);
+  setRegister(r20, r20_val);
+  setRegister(r21, r21_val);
+  setRegister(r22, r22_val);
+  setRegister(r23, r23_val);
+  setRegister(r24, r24_val);
+  setRegister(r25, r25_val);
+  setRegister(r26, r26_val);
+  setRegister(r27, r27_val);
+  setRegister(r28, r28_val);
+  setRegister(r29, r29_val);
+  setRegister(r30, r30_val);
+  setRegister(r31, r31_val);
+  setRegister(sp, sp_val);
+}
+
+int64_t Simulator::call(uint8_t* entry, int argument_count, ...) {
+  va_list parameters;
+  va_start(parameters, argument_count);
+
+  int64_t original_stack = getRegister(sp);
+  // Compute position of stack on entry to generated code.
+  int64_t entry_stack = original_stack;
+  if (argument_count > kCArgSlotCount) {
+    entry_stack = entry_stack - argument_count * sizeof(int64_t);
+  } else {
+    entry_stack = entry_stack - kCArgsSlotsSize;
+  }
+
+  entry_stack &= ~U64(ABIStackAlignment - 1);
+
+  intptr_t* stack_argument = reinterpret_cast<intptr_t*>(entry_stack);
+
+  // PPC64 ELFv2: first 8 integer args go in r3-r10.
+  for (int i = 0; i < argument_count; i++) {
+    js::jit::Register argReg;
+    if (GetIntArgReg(i, &argReg)) {
+      setRegister(argReg.code(), va_arg(parameters, int64_t));
+    } else {
+      stack_argument[i] = va_arg(parameters, int64_t);
+    }
+  }
+
+  va_end(parameters);
+  setRegister(sp, entry_stack);
+
+  callInternal(entry);
+
+  MOZ_ASSERT(entry_stack == getRegister(sp));
+  setRegister(sp, original_stack);
+
+  int64_t result = getRegister(r3);
+  return result;
+}
+
+uintptr_t Simulator::pushAddress(uintptr_t address) {
+  int new_sp = getRegister(sp) - sizeof(uintptr_t);
+  uintptr_t* stack_slot = reinterpret_cast<uintptr_t*>(new_sp);
+  *stack_slot = address;
+  setRegister(sp, new_sp);
+  return new_sp;
+}
+
+uintptr_t Simulator::popAddress() {
+  int current_sp = getRegister(sp);
+  uintptr_t* stack_slot = reinterpret_cast<uintptr_t*>(current_sp);
+  uintptr_t address = *stack_slot;
+  setRegister(sp, current_sp + sizeof(uintptr_t));
+  return address;
+}
+
+}  // namespace jit
+}  // namespace js
+
+js::jit::Simulator* JSContext::simulator() const { return simulator_; }
