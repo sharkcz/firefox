@@ -1465,9 +1465,9 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       UseScratchRegisterScope temps(*this);
       Register tag = temps.Acquire();
       splitTag(value, tag);
-      Register expected = temps.Acquire();
-      move32(Imm32(JSVAL_TAG_OBJECT), expected);
-      as_cmpd(tag, expected);
+      uint32_t t = JSVAL_TAG_OBJECT;
+      as_xoris(tag, tag, t >> 16);
+      as_cmplwi(tag, t & 0xFFFF);
     }
     ma_cmp_set(dest, cond);
   }
@@ -1478,9 +1478,10 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       UseScratchRegisterScope temps(*this);
       Register tag = temps.Acquire();
       splitTag(value, tag);
-      Register expected = temps.Acquire();
-      move32(Imm32(JSVAL_TAG_UNDEFINED), expected);
-      as_cmpd(tag, expected);
+      // Use xoris+cmplwi to compare without a second scratch.
+      uint32_t t = JSVAL_TAG_UNDEFINED;
+      as_xoris(tag, tag, t >> 16);
+      as_cmplwi(tag, t & 0xFFFF);
     }
     ma_cmp_set(dest, cond);
   }
@@ -1490,9 +1491,9 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       UseScratchRegisterScope temps(*this);
       Register tag = temps.Acquire();
       splitTag(value, tag);
-      Register expected = temps.Acquire();
-      move32(Imm32(JSVAL_TAG_NULL), expected);
-      as_cmpd(tag, expected);
+      uint32_t t = JSVAL_TAG_NULL;
+      as_xoris(tag, tag, t >> 16);
+      as_cmplwi(tag, t & 0xFFFF);
     }
     ma_cmp_set(dest, cond);
   }
