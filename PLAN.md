@@ -9,14 +9,13 @@
 - **Reference backend:** LoongArch64 (LA64) -- 20 files, ~24,796 lines. Added post-FF86, 64-bit RISC with link register, closest architectural match.
 - **Remote test machine:** `tle@192.168.1.247` (ppc64le)
 
-## Status (2026-04-10)
+## Status (2026-04-12)
 
 **SpiderMonkey JIT: FULLY WORKING**
 
 - **jit-tests:** 0 failures / ~13,400 tests (GCC release build, ppc64le POWER9)
 - **jstests:** 0 PPC64-specific regressions (4 pre-existing non-PPC64 failures: JSPI feature flag, RegExp Unicode data)
-- 1 intermittent: testFloat32-correctness.js (~1 in 5 runs)
-- 1 timeout: bug1510684.js
+- 1 timeout: bug1510684.js (pre-existing, not PPC64-specific)
 
 **Full Firefox build:** Builds successfully with GCC + lld linker. Binary at `obj-ff-ppc64/dist/bin/firefox`.
 
@@ -38,10 +37,14 @@ All debug-only failures pass in release builds on both compilers.
 **Scratch pool refactoring (2026-04-11):** Eliminated 3 debug-only crashes by replacing `ma_cmp(ImmTag)` scratch acquisition with `branchTestTag()` helper using xoris+cmplwi. Applied to all 18 Address/BaseIndex overloads, 9 ValueOperand overloads, and testObjectSet/testUndefinedSet/testNullSet. Audit confirmed no remaining scratch pool exhaustion patterns that cause crashes.
 
 **Remaining work:**
-1. Fix remaining debug+opt failures (oomTest issues, wasm GC cast, Bug 2)
+1. Upstream submission — squash 1026 commits into reviewable patch series
 2. Clang support for full Firefox — blocked by NSS `ppc-gcm.s` assembly (GAS-style semicolons)
 3. glslopt C11 threads patch for glibc 2.41+ ([Bug 2030493](https://bugzilla.mozilla.org/show_bug.cgi?id=2030493))
-4. Upstream submission — squash commits, prepare patches for Phabricator
+
+**Known debug-only issues (not blocking upstream):**
+- 2 oomTest crashes (bug1532265, bug1994989) — assembler buffer OOM interaction
+- 2-3 Bug 2 bailout loop (compare-select-i32-i64) — intermittent, off-thread compilation
+- 4 wasm GC cast (cast-abstract.js) — SIGSEGV in GC type downcasts
 
 **Test machine:** `tle@192.168.1.247` — Fedora 44, ppc64le, POWER9, 32 cores, 64GB RAM, GCC 16.0.1, clang 22.1.1
 
@@ -70,13 +73,13 @@ Firefox already builds for ppc64 in interpreter-only mode:
 ## Architecture Quick Reference
 
 - 32 GPRs (24 allocatable), 32 FPRs
-- r0=Scratch, r1=SP, r2=TOC, r3=ReturnReg, r11=ThirdScratch, r12=SecondScratch, r13=TLS, r20=BaselineFrameReg, r24=HeapReg(Wasm), r31=FP(Wasm)
+- r0=NonAllocatable (not base in ld/st), r1=SP, r2=TOC, r3=ReturnReg, r11/r12=ScratchPool (2 regs), r13=TLS, r16=SavedScratch, r31=FP
 - f0=ScratchDoubleReg, f1=ReturnDoubleReg
 - 8 GPR args (r3-r10), 13 FPR args (f1-f13)
-- 64-bit immediates via 5-instruction sequence (lis+ori+rldicr+oris+ori)
+- 64-bit immediates via PC-relative literal pool (mflr/bcl/mflr/mtlr/ld/b/.quad = 8 instructions)
 - Branches via trap word placeholders, resolved to short or long (load-to-CTR + bctr)
-- POWER9 instructions: cnttzd, cnttzw, xxbrd, mtvsrd/mfvsrd
-- No SIMD (AltiVec/VSX stubs crash with MOZ_CRASH in old fork)
+- POWER9 instructions: cnttzd, cnttzw, xxbrd, mtvsrd/mfvsrd, fcpsgn, popcntd/w
+- No SIMD support
 
 ---
 
@@ -264,24 +267,16 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 
 **PASS ALL directories:** atomics, auto-regress, cacheir, warp, baseline, wasm, sharedbuf, profiler, inlining, generators, asm.js, arguments, closures, class, collections, environments, parser, errors, dataview, bigint, arrays, fields, for-of, arrow-functions, async, decorators, saved-stacks, self-hosting, xdr, watchtower, fuses, heap-analysis, jaeger, latin1, pic, resist-fingerprinting, self-test, v8-v5, constant-compare, coverage, truthiness, explicit-resource-management, optional-chain, strings, structured-clone, symbol, function, proxy, realms, promise, modules, Date, JSON, Set, ctypes, js_microtask, ion (all 1055), basic (1458 pass, 1 intermittent), gc (all pass at 600s except 2 OOM crashes), debug (all pass at 600s except pre-existing timeout), and all 152 top-level .js files.
 
-**jit-test results — GCC release build (`obj-sm-release`, 2026-04-09):**
+**jit-test results — GCC release build (`obj-sm-release`, 2026-04-12): 0 failures.** 1 timeout (bug1510684.js, pre-existing).
+
+**jit-test results — clang debug+opt build (`obj-sm-dbgopt`, 2026-04-12):**
 
 | Category | Variants | Tests | Notes |
 |----------|----------|-------|-------|
-| Bug 4 (OOB trap) | 66 | passive-segs-*(21), memory_fill/copy/copy64(15), table_copy/copy64(10), memory-discard(4), conversion(7), conversions.wast(5), bug1762899(1) | **PRIMARY BLOCKER.** First OOB trap corrupts state; subsequent traps don't fire. All optimized builds. |
-| testFloat32 | 1 | ion/testFloat32-correctness.js | Wrong result |
-| atomics/waitAsync | 2 | waitAsync.js, waitAsync-delete-sab.js | SIGSEGV (exit code -11) |
-| **Total** | **132** | **15 unique tests** | |
-
-**jit-test results — clang debug+opt build (`obj-sm-dbgopt`, 2026-04-11):**
-
-| Category | Variants | Tests | Notes |
-|----------|----------|-------|-------|
-| Bug 2 (bailout loop) | 5 | compare-select-i32-i64.js | Debug-only, clang-only |
+| Bug 2 (bailout loop) | 2-3 | compare-select-i32-i64.js | Debug-only, intermittent |
 | wasm/gc/cast-abstract | 4 | wasm/gc/cast-abstract.js | Debug-only, SIGSEGV in GC downcast |
 | oomTest crashes | 2 | bug1532265.js, bug1994989.js | Debug-only, OOM interaction |
-| typedarray/sort | 1 | typedarray/sort.js | Intermittent, passes standalone |
-| **Total** | **12** | **5 unique tests** | |
+| **Total** | **8-9** | **4 unique tests** | |
 
 **jstest results (debug+opt):** PASS except pre-existing non-PPC64 regressions (JSPI feature flag, Intl locale data, RegExp unicode data).
 
@@ -324,19 +319,9 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 - ICache flush verified correct: `FlushICache` does `dcbst+sync+icbi+isync`; `FlushExecutionContext` does `isync` (local) or `membarrier` (all threads).
 - The bailout crash IS debug-only for the original 4 tests (they pass in release).
 
-**Tests affected (debug only, bailout loop):** compare-select-i32-i64.js, conversion.js, conversions.wast.js, bug1762899.js
+**Tests affected (debug only, bailout loop):** compare-select-i32-i64.js (2-3 variants, intermittent). conversion.js, conversions.wast.js, bug1762899.js are now FIXED.
 
-#### Bug 5: --ion-regalloc=simple crash (check-string-fasta.js) [FIXED]
-
-**Status:** Fixed. Passes consistently on both release and debug+opt builds (5/5 runs each). Likely resolved by one of the recent fixes (ScratchRegister elimination, literal pool, or DoubleCondition branch offset fix).
-
-**Tests:** sunspider/check-string-fasta.js (default + --ion-regalloc=simple)
-
-#### Bug 15: WarpOracle / check-string-fasta.js [FIXED]
-
-**Status:** Fixed. Root cause: `loadInt32OrDouble` acquired both scratch registers (r11, r12) then called `branchTestInt32` which needed a third for the ImmTag constant, exhausting the scratch pool. The actual failing test was `check-date-format-xparb.js` (not `check-string-fasta.js`). Fix: restructured `loadInt32OrDouble` to stash the boxed value in the FPR via `mtvsrd` immediately, then reuse the single GPR scratch for tag extraction, matching the LA64 pattern. Both `Address` and `BaseIndex` overloads fixed.
-
-### Phase 3f: WASM Bug Fixes [IN PROGRESS — Bug 4 is primary blocker]
+### Phase 3f: WASM Bug Fixes [DONE]
 
 Iterative bug fixing for wasm test failures on real ppc64le hardware.
 
@@ -422,9 +407,9 @@ The old fork had ZERO WASM support. This is all fresh implementation modeled on 
 | `irregexp/RegExpNativeMacroAssembler.cpp` | Probably no PPC64-specific code needed (default paths work for CanReadUnaligned=true, register arg passing) | 0 |
 | `jit/GenerateABIFunctionType.py` | Only needed if adding a simulator | 0 initially |
 
-## Phase 6 (Optional): Simulator
+## Phase 6: Simulator [DONE]
 
-Not needed for initial bring-up on real PPC64 hardware. Required for cross-development on x86.
+Enables cross-development and testing on x86_64/ARM64 hosts.
 
 | File | Est. Lines |
 |------|------:|
@@ -451,9 +436,9 @@ Not needed for initial bring-up on real PPC64 hardware. Required for cross-devel
 12. **Full Firefox build** — [DONE — GCC + lld]
 13. **0 jit-test failures on GCC release** — [DONE]
 14. **0 jstest PPC64-specific regressions** — [DONE]
-15. Debug build testing — [TODO]
+15. Debug build testing — [DONE — 8-9 failures, all pre-existing non-scratch-pool issues]
 16. Clang support — [TODO — NSS ppc-gcm.s]
-17. Upstream submission — [TODO]
+17. Upstream submission — [IN PROGRESS — cleanup done, squashing pending]
 18. **Phase 6** — Simulator [DONE — 91% jit-test pass rate]
 
 ### Phase 6 Status: Simulator
