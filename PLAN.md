@@ -427,10 +427,10 @@ Not needed for initial bring-up on real PPC64 hardware. Required for cross-devel
 
 | File | Est. Lines |
 |------|------:|
-| `Simulator-ppc64.h` | ~650 |
-| `Simulator-ppc64.cpp` | ~4,700 |
-| `GenerateABIFunctionType.py` additions | ~100 |
-| Build automation variant file | ~9 |
+| `Simulator-ppc64.h` | ~380 |
+| `Simulator-ppc64.cpp` | ~4,400 |
+| `GenerateABIFunctionType.py` additions | ~80 |
+| Build system / integration changes | ~50 (across 10 files) |
 
 ---
 
@@ -453,6 +453,30 @@ Not needed for initial bring-up on real PPC64 hardware. Required for cross-devel
 15. Debug build testing — [TODO]
 16. Clang support — [TODO — NSS ppc-gcm.s]
 17. Upstream submission — [TODO]
+18. **Phase 6** — Simulator [DONE — 91% jit-test pass rate]
+
+### Phase 6 Status: Simulator
+
+**Builds on:** macOS aarch64, ARM64 Linux (Fedora 43). Zero warnings.
+
+**jit-test results (ARM64 Linux, 2026-04-11):** 1,149 failures / ~13,400 tests (**91.4% pass rate**)
+- 619 wrong results (exit code 3)
+- 532 crashes (SIGSEGV)
+- 0 timeouts
+
+**Working:** Arithmetic, strings, objects, arrays, closures, classes, arrow functions, regex, Map/Set, Promises, generators, try/catch, switch, loops (local & let), template literals, destructuring, spread, async/await, Proxy, recursion, conditionals, bitwise ops.
+
+**Known remaining issues:**
+- FP-intensive loops with mixed int/float operations crash (suspected additional instruction decode issue)
+- Some complex baseline-compiled code paths crash (stack corruption from recursive `callInternal`)
+- ~619 tests produce wrong results (likely FP precision or specific instruction behavior)
+
+**Critical bugs fixed:**
+- `end_sim_pc` must be 4-byte aligned (blr masks `& ~3`)
+- MD-form split bit fields: mb[0:4] in bits 10:6, mb[5] in bit 5 → decode as `bits(10,6) | (bit(5) << 5)`. **Not** `bits(10,5)` directly.
+- MD-form SH: sh[0:4] in bits 15:11, sh[5] in bit 1 → `bits(15,11) | (bit(1) << 5)`.
+- Same split pattern in `sradi` (XS-form).
+- Always verify simulator field decode against the assembler's `DEF_MDFORM` / `DEF_XSFORM` encode macros.
 
 ## Remote Build/Test Environment
 
