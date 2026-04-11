@@ -2066,7 +2066,7 @@ void MacroAssembler::branchTestUndefined(Condition cond, const Address& address,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   Register tag = extractTag(address, scratch);
-  branchTestUndefined(cond, tag, label);
+  branchTestTag(cond, tag, ImmTag(JSVAL_TAG_UNDEFINED), label);
 }
 
 void MacroAssembler::branchTestUndefined(Condition cond,
@@ -2075,7 +2075,7 @@ void MacroAssembler::branchTestUndefined(Condition cond,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   Register tag = extractTag(address, scratch);
-  branchTestUndefined(cond, tag, label);
+  branchTestTag(cond, tag, ImmTag(JSVAL_TAG_UNDEFINED), label);
 }
 
 void MacroAssembler::branchTestInt32(Condition cond, Register tag,
@@ -2098,7 +2098,7 @@ void MacroAssembler::branchTestInt32(Condition cond, const Address& address,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   Register tag = extractTag(address, scratch);
-  branchTestInt32(cond, tag, label);
+  branchTestTag(cond, tag, ImmTag(JSVAL_TAG_INT32), label);
 }
 
 void MacroAssembler::branchTestInt32(Condition cond, const BaseIndex& address,
@@ -2106,7 +2106,7 @@ void MacroAssembler::branchTestInt32(Condition cond, const BaseIndex& address,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   Register tag = extractTag(address, scratch);
-  branchTestInt32(cond, tag, label);
+  branchTestTag(cond, tag, ImmTag(JSVAL_TAG_INT32), label);
 }
 
 void MacroAssembler::branchTestInt32Truthy(bool b, const ValueOperand& value,
@@ -2198,7 +2198,7 @@ void MacroAssembler::branchTestBoolean(Condition cond, const Address& address,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   Register tag = extractTag(address, scratch);
-  branchTestBoolean(cond, tag, label);
+  branchTestTag(cond, tag, ImmTag(JSVAL_TAG_BOOLEAN), label);
 }
 
 void MacroAssembler::branchTestBoolean(Condition cond, const BaseIndex& address,
@@ -2206,7 +2206,7 @@ void MacroAssembler::branchTestBoolean(Condition cond, const BaseIndex& address,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   Register tag = extractTag(address, scratch);
-  branchTestBoolean(cond, tag, label);
+  branchTestTag(cond, tag, ImmTag(JSVAL_TAG_BOOLEAN), label);
 }
 
 void MacroAssembler::branchTestBooleanTruthy(bool b, const ValueOperand& value,
@@ -2238,7 +2238,7 @@ void MacroAssembler::branchTestString(Condition cond, const Address& address,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   Register tag = extractTag(address, scratch);
-  branchTestString(cond, tag, label);
+  branchTestTag(cond, tag, ImmTag(JSVAL_TAG_STRING), label);
 }
 
 void MacroAssembler::branchTestString(Condition cond, const BaseIndex& address,
@@ -2246,7 +2246,7 @@ void MacroAssembler::branchTestString(Condition cond, const BaseIndex& address,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   Register tag = extractTag(address, scratch);
-  branchTestString(cond, tag, label);
+  branchTestTag(cond, tag, ImmTag(JSVAL_TAG_STRING), label);
 }
 
 void MacroAssembler::branchTestStringTruthy(bool b, const ValueOperand& value,
@@ -2279,7 +2279,7 @@ void MacroAssembler::branchTestSymbol(Condition cond, const BaseIndex& address,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   Register tag = extractTag(address, scratch);
-  branchTestSymbol(cond, tag, label);
+  branchTestTag(cond, tag, ImmTag(JSVAL_TAG_SYMBOL), label);
 }
 
 void MacroAssembler::branchTestSymbol(Condition cond, const Address& address,
@@ -2287,7 +2287,7 @@ void MacroAssembler::branchTestSymbol(Condition cond, const Address& address,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   Register tag = extractTag(address, scratch);
-  branchTestSymbol(cond, tag, label);
+  branchTestTag(cond, tag, ImmTag(JSVAL_TAG_SYMBOL), label);
 }
 
 void MacroAssembler::branchTestBigInt(Condition cond, Register tag,
@@ -2310,7 +2310,7 @@ void MacroAssembler::branchTestBigInt(Condition cond, const Address& address,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   Register tag = extractTag(address, scratch);
-  branchTestBigInt(cond, tag, label);
+  branchTestTag(cond, tag, ImmTag(JSVAL_TAG_BIGINT), label);
 }
 
 void MacroAssembler::branchTestBigInt(Condition cond, const BaseIndex& address,
@@ -2318,7 +2318,7 @@ void MacroAssembler::branchTestBigInt(Condition cond, const BaseIndex& address,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   Register tag = extractTag(address, scratch);
-  branchTestBigInt(cond, tag, label);
+  branchTestTag(cond, tag, ImmTag(JSVAL_TAG_BIGINT), label);
 }
 
 void MacroAssembler::branchTestBigIntTruthy(bool b, const ValueOperand& value,
@@ -2351,7 +2351,7 @@ void MacroAssembler::branchTestNull(Condition cond, const Address& address,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   Register tag = extractTag(address, scratch);
-  branchTestNull(cond, tag, label);
+  branchTestTag(cond, tag, ImmTag(JSVAL_TAG_NULL), label);
 }
 
 void MacroAssembler::branchTestNull(Condition cond, const BaseIndex& address,
@@ -2359,7 +2359,7 @@ void MacroAssembler::branchTestNull(Condition cond, const BaseIndex& address,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   Register tag = extractTag(address, scratch);
-  branchTestNull(cond, tag, label);
+  branchTestTag(cond, tag, ImmTag(JSVAL_TAG_NULL), label);
 }
 
 void MacroAssembler::branchTestObject(Condition cond, Register tag,
@@ -2382,7 +2382,7 @@ void MacroAssembler::branchTestObject(Condition cond, const Address& address,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   Register tag = extractTag(address, scratch);
-  branchTestObject(cond, tag, label);
+  branchTestTag(cond, tag, ImmTag(JSVAL_TAG_OBJECT), label);
 }
 
 void MacroAssembler::branchTestObject(Condition cond, const BaseIndex& address,
@@ -2390,7 +2390,7 @@ void MacroAssembler::branchTestObject(Condition cond, const BaseIndex& address,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   Register tag = extractTag(address, scratch);
-  branchTestObject(cond, tag, label);
+  branchTestTag(cond, tag, ImmTag(JSVAL_TAG_OBJECT), label);
 }
 
 void MacroAssembler::branchTestPrimitive(Condition cond,
@@ -2452,7 +2452,7 @@ void MacroAssembler::branchTestMagic(Condition cond, const Address& address,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   Register tag = extractTag(address, scratch);
-  branchTestMagic(cond, tag, label);
+  branchTestTag(cond, tag, ImmTag(JSVAL_TAG_MAGIC), label);
 }
 
 void MacroAssembler::branchTestMagic(Condition cond, const BaseIndex& address,
@@ -2460,7 +2460,7 @@ void MacroAssembler::branchTestMagic(Condition cond, const BaseIndex& address,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   Register tag = extractTag(address, scratch);
-  branchTestMagic(cond, tag, label);
+  branchTestTag(cond, tag, ImmTag(JSVAL_TAG_MAGIC), label);
 }
 
 void MacroAssembler::branchTestMagic(Condition cond, const ValueOperand& value,

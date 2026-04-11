@@ -677,6 +677,18 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     return base;
   }
 
+  // Compare a tag register against an ImmTag constant and branch, WITHOUT
+  // acquiring a scratch register.  Uses xoris+cmplwi which MODIFIES tagReg.
+  // Only safe when tagReg is a scratch register owned by the caller.
+  void branchTestTag(Condition cond, Register tagReg, ImmTag tag, Label* label) {
+    MOZ_ASSERT(cond == Equal || cond == NotEqual);
+    uint32_t t = tag.value;
+    as_xoris(tagReg, tagReg, t >> 16);
+    as_cmplwi(tagReg, t & 0xFFFF);
+    Condition c = (cond == Equal) ? Equal : NotEqual;
+    ma_b(c, label);
+  }
+
   void ma_mod_mask(Register src, Register dest, Register hold, Register remain,
                    int32_t shift, Label* negZero = nullptr);
 
