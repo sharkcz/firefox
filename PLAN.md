@@ -80,6 +80,16 @@ The `callJit(Register)` path (`call(Register)` → `movePtr(r4, r12); mtctr r12;
 
 **All 13,400 SM shell jit-tests pass.** The crash only occurs with real browser DOM objects.
 
+**Bisect results (2026-04-12, Google Maps — reliable crasher):**
+- Full Ion: CRASHED
+- No Ion: survived (hung — too slow without JIT)
+- No LICM: survived (hung)
+- No sink: survived (hung)
+- No edge case analysis: survived (hung)
+- No inlining / No GVN / No range analysis / offthread off / no native regexp: CRASHED
+
+The "survived" cases are not truly functional — they hang because the page is too slow without those optimizations. The crash requires Ion's LICM, sink, or edge case analysis to be active. These optimizations move/eliminate code, which suggests the crash is caused by code motion exposing a codegen issue on PPC64 (e.g., a hoisted load using a stale literal pool offset, or a moved instruction breaking a PC-relative reference).
+
 **Ruled out:**
 - I-cache coherency: `MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE` works on PPC64 (syscall 365, NOT 324). Earlier Python test used the wrong syscall number.
 - GC compacting: crash reproduces with `gc_compacting=false`.
