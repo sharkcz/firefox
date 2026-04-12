@@ -88,7 +88,18 @@ The `callJit(Register)` path (`call(Register)` → `movePtr(r4, r12); mtctr r12;
 - No edge case analysis: survived (hung)
 - No inlining / No GVN / No range analysis / offthread off / no native regexp: CRASHED
 
-The "survived" cases are not truly functional — they hang because the page is too slow without those optimizations. The crash requires Ion's LICM, sink, or edge case analysis to be active. These optimizations move/eliminate code, which suggests the crash is caused by code motion exposing a codegen issue on PPC64 (e.g., a hoisted load using a stale literal pool offset, or a moved instruction breaking a PC-relative reference).
+The "survived" cases are not truly functional — they hang because the page is too slow without those optimizations. The crash requires Ion's LICM, sink, or edge case analysis to be active. However, disabling these just makes the page hang (too slow) — not truly "fix" it. Only disabling Ion entirely prevents the crash.
+
+**Deep investigation (2026-04-12):**
+- Scratch pool conflict: ruled out — r11/r12 are excluded from CacheIR allocator
+- GC pointer relocation: `TraceOneDataRelocation` + `UpdateLoad64Value` + `FlushICache` looks correct
+- Nursery barriers: handled via `embedsNurseryPointers_` + store buffer
+- `loadPrivate`: just `loadPtr` (64-bit load), same as x64
+- `loadJitCodeRaw`: `loadPrivate(func+40) + loadPtr(dest+0)` matches crash disassembly exactly
+- The crash value `0x3124` looks like a code-internal offset, not a valid pointer
+- Core dump register analysis shows r4 ≠ r12 after `mr r12, r4`, which is physically impossible — suggests the core dump register state may not be fully reliable for the crashing thread on PPC64
+
+**Next steps:** Need dynamic tracing (hardware watchpoint on BaseScript::jitCodeRaw_, or `perf record` with LBR to capture the last branch before crash). Cannot reproduce in SM shell — requires real DOM objects.
 
 **Ruled out:**
 - I-cache coherency: `MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE` works on PPC64 (syscall 365, NOT 324). Earlier Python test used the wrong syscall number.
