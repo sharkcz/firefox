@@ -78,7 +78,15 @@ JIT code does `ld r4,[r3+40]; ld r4,[r4]; callJit(r4)`. This is loading a JitCod
 
 The `callJit(Register)` path (`call(Register)` → `movePtr(r4, r12); mtctr r12; bctrl`) is correct. The bug is in the DATA, not the code generation.
 
-**All 13,400 SM shell jit-tests pass.** The crash only occurs with real browser DOM objects, suggesting it's a JIT/GC interaction issue under browser memory pressure, not a code generation bug. May be related to GC moving JitCode objects without updating all references, or a NaN-boxing issue in IC stub data fields.
+**All 13,400 SM shell jit-tests pass.** The crash only occurs with real browser DOM objects.
+
+**Ruled out:**
+- I-cache coherency: `MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE` works on PPC64 (syscall 365, NOT 324). Earlier Python test used the wrong syscall number.
+- GC compacting: crash reproduces with `gc_compacting=false`.
+- Literal pool patching: assertion in `UpdateLoad64Value` doesn't fire.
+- The IC stub crash (`ld r4,[r3+40]; ld r4,[r4]; callJit(r4)`) loads r4 from an object, but r4 in the core dump differs from CTR — the function pointer was 0x300c when called but r4 was modified by the time the dump was taken, suggesting the fault address is genuinely 0x300c (not stale cache).
+
+**Still under investigation.** The crash is browser-specific (not SM shell), happens with DOM-heavy pages, involves small values in function pointer positions. Could be IC stub data layout issue, CacheIR compiler codegen issue specific to native getters/setters, or a write barrier missing for stub data fields.
 
 **Known debug-only issues (not blocking upstream):**
 - 2 oomTest crashes (bug1532265, bug1994989) — assembler buffer OOM interaction
