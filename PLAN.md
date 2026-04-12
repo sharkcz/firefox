@@ -67,7 +67,11 @@ The irregexp code also calls C++ helper functions (`GrowBacktrackStack`, `CaseIn
 - `js/src/jit/ppc64/MacroAssembler-ppc64.h:758-771` — `movWithPatch`
 - `js/src/jit/ppc64/MacroAssembler-ppc64.cpp:566-582` — `call(ImmPtr)`
 
-**Investigation needed:** Dump the raw bytes of a crashing regexp code region to verify whether a label patch overwrites a `callWithABI` function pointer. Compare the load64 stanza layout between a working regexp and a crashing one.
+**Update (2026-04-12):** Added assertion to `UpdateLoad64Value` — it does NOT fire. The literal pool stanzas are correct. The corruption comes from a different path.
+
+A second crash on vanityfair.com shows `PC=0x300c` in IC stub code: `ld r4,[r3+40]; ld r4,[r4]; mtctr r4; bctrl`. The function pointer `0x300c` was loaded via double dereference from an object field — NOT from a literal pool. This is a separate bug from the regexp crash.
+
+Both crashes share the pattern of small values (code-internal offsets) appearing where absolute function pointers should be. Possible common root cause: NaN-boxing tag stripping (rldicl with wrong mask) corrupting pointers in objects or stubs.
 
 **Known debug-only issues (not blocking upstream):**
 - 2 oomTest crashes (bug1532265, bug1994989) — assembler buffer OOM interaction
