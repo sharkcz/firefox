@@ -1657,6 +1657,12 @@ uint64_t Assembler::ExtractLoad64Value(Instruction* inst0) {
 
 /* static */
 void Assembler::UpdateLoad64Value(Instruction* inst0, uint64_t value) {
+  // Verify inst0 is actually the start of a load64 stanza.
+  // [0] must be mflr r0 = PPC_mfspr | (r0 << 21) | PPC_SPR(spr_lr)
+  // [1] must be bcl 20,31,.+4 = 0x42800005
+  MOZ_ASSERT(inst0[1].encode() == 0x42800005,
+             "UpdateLoad64Value: inst0 is not a load64 stanza");
+
   // Just write the 8-byte data at inst0[6..7].
   Instruction* i6 = inst0 + 6;
   Instruction* i7 = inst0 + 7;
