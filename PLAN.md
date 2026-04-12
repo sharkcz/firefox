@@ -37,9 +37,37 @@ All debug-only failures pass in release builds on both compilers.
 **Scratch pool refactoring (2026-04-11):** Eliminated 3 debug-only crashes by replacing `ma_cmp(ImmTag)` scratch acquisition with `branchTestTag()` helper using xoris+cmplwi. Applied to all 18 Address/BaseIndex overloads, 9 ValueOperand overloads, and testObjectSet/testUndefinedSet/testNullSet. Audit confirmed no remaining scratch pool exhaustion patterns that cause crashes.
 
 **Remaining work:**
-1. Upstream submission — squash 1026 commits into reviewable patch series
-2. Clang support for full Firefox — blocked by NSS `ppc-gcm.s` assembly (GAS-style semicolons)
-3. glslopt C11 threads patch for glibc 2.41+ ([Bug 2030493](https://bugzilla.mozilla.org/show_bug.cgi?id=2030493))
+1. Fix irregexp crash (see Bug 16 below)
+2. Upstream submission — squash 1026 commits into reviewable patch series
+3. Clang support for full Firefox — blocked by NSS `ppc-gcm.s` assembly (GAS-style semicolons)
+4. glslopt C11 threads patch for glibc 2.41+ ([Bug 2030493](https://bugzilla.mozilla.org/show_bug.cgi?id=2030493))
+
+**Known browser crash:**
+
+#### Bug 16: irregexp native code crash on complex regex (jsbenchmark.com) [OPEN]
+
+**Symptom:** Content process SIGSEGV at `PC=0x188`, `CTR=0x188`, `r12=0x188`. Crash is inside irregexp-compiled native regex code called from `js::irregexp::ExecuteRaw<unsigned char>`. The value `0x188` is a small code-internal offset, not a valid function pointer.
+
+**Root cause (hypothesis):** The irregexp code generator uses `PatchDataWithValueCheck` to patch label offsets and backtrack code base addresses into load64 literal pool stanzas. On PPC64, each load64 stanza is 8 instructions (mflr/bcl/mflr/mtlr/ld/b/.quad). The patching writes to `inst+6..inst+7` (the `.quad` data).
+
+The irregexp code also calls C++ helper functions (`GrowBacktrackStack`, `CaseInsensitiveCompare`, `IsCharacterInRangeArray`) via `callWithABI`, which embeds function pointers in separate load64 stanzas. If a `labelPatch` accidentally targets or overlaps a `callWithABI` stanza, it overwrites the function pointer with a small code offset like `0x188`.
+
+**Evidence:**
+- Crash PC = `0x188` = null + vtable-like offset, loaded via `mtctr r12; bctrl`
+- LR points to `irregexp::Execute` just after `CALL_GENERATED_1(function, &data)` — the regexp code was executing
+- r25 = regexp code base address (matches `code` parameter in backtrace)
+- The crash does NOT reproduce in the SM shell jit-tests (regexp tests pass)
+- The crash does NOT reproduce with JIT disabled (`--setpref javascript.options.ion=false`)
+- Works fine on non-JIT Firefox
+
+**Files involved:**
+- `js/src/irregexp/RegExpNativeMacroAssembler.cpp:1053-1062` — label and backtrack patching
+- `js/src/jit/ppc64/Assembler-ppc64.cpp:1704-1714` — `PatchDataWithValueCheck`
+- `js/src/jit/ppc64/Assembler-ppc64.cpp:1659-1666` — `UpdateLoad64Value`
+- `js/src/jit/ppc64/MacroAssembler-ppc64.h:758-771` — `movWithPatch`
+- `js/src/jit/ppc64/MacroAssembler-ppc64.cpp:566-582` — `call(ImmPtr)`
+
+**Investigation needed:** Dump the raw bytes of a crashing regexp code region to verify whether a label patch overwrites a `callWithABI` function pointer. Compare the load64 stanza layout between a working regexp and a crashing one.
 
 **Known debug-only issues (not blocking upstream):**
 - 2 oomTest crashes (bug1532265, bug1994989) — assembler buffer OOM interaction
