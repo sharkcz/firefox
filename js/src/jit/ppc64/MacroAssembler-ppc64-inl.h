@@ -1248,27 +1248,16 @@ void MacroAssembler::ctz64(Register64 src, Register64 dest) {
   if (HasPOWER9()) {
     as_cnttzd(dest.reg, src.reg);
   } else {
-    // POWER8: ctz(x) = 63 - clz(x & -x) for x != 0, 64 for x == 0.
-    // clz(x & -x) isolates the lowest set bit; clz of that gives
-    // 63 - trailingZeros. So ctz = 63 - clz(x & -x).
-    // For x == 0: x & -x = 0, clz(0) = 64, 63 - 64 = -1 which is wrong.
-    // Use: rbit via neg+and, then clz, then xori to flip.
-    // Actually simplest: negate, AND, clz gives position from MSB.
-    // ctz(x) = 63 - clz(x & -x) when x != 0; ctz(0) = 64.
     UseScratchRegisterScope temps(*this);
     Register tmp = temps.Acquire();
+    // Compare BEFORE clobbering dest (may alias src).
+    as_cmpdi(src.reg, 0);
     as_neg(tmp, src.reg);
     as_and_(tmp, src.reg, tmp);    // tmp = x & -x (isolate lowest bit)
     as_cntlzd(tmp, tmp);           // tmp = clz(isolated bit)
-    // For x != 0: clz gives (63 - ctz), so ctz = 63 - clz.
-    // For x == 0: clz = 64, and 63 - 64 = -1, but we want 64.
-    // Use subfic: dest = 63 - tmp. If tmp == 64, dest = -1.
-    as_subfic(dest.reg, tmp, 63);
-    // Fix zero case: if src == 0, dest should be 64.
-    // cmpi + isel: if src == 0, dest = 64.
-    as_cmpdi(src.reg, 0);
+    as_subfic(dest.reg, tmp, 63);  // dest = 63 - clz = ctz (for nonzero)
     xs_li(tmp, 64);
-    as_isel(dest.reg, tmp, dest.reg, Equal);  // CR0[eq] → select 64 if src==0
+    as_isel(dest.reg, tmp, dest.reg, Equal);  // CR0[eq] → 64 if src==0
   }
 }
 
@@ -1287,12 +1276,14 @@ void MacroAssembler::ctz32(Register src, Register dest, bool knownNotZero) {
   } else {
     UseScratchRegisterScope temps(*this);
     Register tmp = temps.Acquire();
+    if (!knownNotZero) {
+      as_cmpwi(src, 0);  // compare BEFORE clobbering dest (may alias src)
+    }
     as_neg(tmp, src);
     as_and_(tmp, src, tmp);
     as_cntlzw(tmp, tmp);
     as_subfic(dest, tmp, 31);
     if (!knownNotZero) {
-      as_cmpwi(src, 0);
       xs_li(tmp, 32);
       as_isel(dest, tmp, dest, Equal);  // CR0[eq] → 32 if src==0
     }

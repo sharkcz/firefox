@@ -26,7 +26,8 @@
 | Release (Clang) | **PASSED ALL** | — |
 | Debug+opt (GCC) | 2 failures | 30 failures |
 
-Release: zero failures on both POWER8 and POWER9, both compilers, zero warnings.
+Release jit-tests: zero failures on both POWER8 and POWER9, both compilers (GCC 16, clang 22), zero warnings.
+Release jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing web-platform files).
 Debug+opt: 2 shared failures (oomTest: bug1532265, bug1994989). 28 extra P8-only failures in Wasm spec tests (`ctz`-related — POWER8 ctz32 fallback produces wrong results in debug Wasm code, under investigation).
 
 **POWER8/POWER9 support:** Runtime detection via `getauxval(AT_HWCAP2)`. POWER9 uses native `cnttzd/w`, `xxbrd`, `mtvsrws`, `mcrxrx`, `modsw/moduw/modsd/modud`. POWER8 has fallback sequences for all. Test with `MOZ_PPC64_FORCE_POWER8=1`.
