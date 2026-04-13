@@ -5,42 +5,35 @@
 - **Current Firefox:** 151.0a1 at `/Users/tle/Work/firefox`
 - **Old PPC64 fork:** Firefox 86.0a1 (Nov 2021, by @classilla / @chmeeedalf) at `/Users/tle/Work/gecko-dev`, commit `269883e420`
 - **Old fork:** 21 files, ~20,849 lines in `js/src/jit/ppc64/` -- NO build system integration, NO WASM, NO simulator
-- **Target:** PPC64 little-endian, ELFv2 ABI, POWER9+ (ISA v3.0B)
+- **Target:** PPC64 little-endian, ELFv2 ABI, POWER8+ (ISA v2.07+), with POWER9 (ISA v3.0) optimizations
 - **Reference backend:** LoongArch64 (LA64) -- 20 files, ~24,796 lines. Added post-FF86, 64-bit RISC with link register, closest architectural match.
-- **Remote test machine:** `tle@192.168.1.247` (ppc64le)
+- **Remote test machine:** `tle@192.168.1.247` — Fedora 44, ppc64le, POWER9, 32 cores, 64GB RAM, GCC 16.0.1
 
-## Status (2026-04-12)
+## Status (2026-04-14)
 
-**SpiderMonkey JIT: FULLY WORKING**
+**SpiderMonkey JIT + Full Firefox: FULLY WORKING**
 
-- **jit-tests:** 0 failures / ~13,400 tests (GCC release build, ppc64le POWER9)
-- **jstests:** 0 PPC64-specific regressions (4 pre-existing non-PPC64 failures: JSPI feature flag, RegExp Unicode data)
-- 1 timeout: bug1510684.js (pre-existing, not PPC64-specific)
+**Browser benchmarks (POWER9):**
+- Speedometer 3.1: Runs to completion
+- JetStream 3.0: Runs to completion (Wasm SIMD tests skipped — not yet implemented)
+- Google Maps: Functional with full Wasm tiering
 
-**Full Firefox build:** Builds successfully with GCC + lld linker. Binary at `obj-ff-ppc64/dist/bin/firefox`.
+**jit-test results:**
 
-**Debug+opt results (--enable-debug --enable-optimize):**
+| Build | POWER9 | POWER8 (forced) | Notes |
+|-------|--------|-----------------|-------|
+| Release (GCC) | 15 failures | 15 failures | Identical — all pre-existing, non-PPC64-specific |
+| Debug+opt (GCC) | 32 failures | 72 failures | 40 extra P8 failures in Wasm spec tests (under investigation) |
 
-| Build | Failures | Notes |
-|-------|----------|-------|
-| Debug+opt (clang) | 8-9 | 2-3 intermittent Bug 2 + 6 common |
+All release failures are pre-existing upstream issues (benchmark-mode flags, oomTest, Wasm grow-memory, js-string polyfill).
 
-Common debug-only failures (4 tests / 6 variants):
-- wasm/gc/cast-abstract.js (4 variants) — SIGSEGV in wasm GC downcast
-- basic/bug1532265.js (1) — ReentrancyGuard assert in oomTest
-- strings/bug1994989.js (1) — double free in oomTest
-
-Intermittent: compare-select-i32-i64.js (2-3 variants) — Bug 2 bailout loop.
-
-All debug-only failures pass in release builds on both compilers.
-
-**Scratch pool refactoring (2026-04-11):** Eliminated 3 debug-only crashes by replacing `ma_cmp(ImmTag)` scratch acquisition with `branchTestTag()` helper using xoris+cmplwi. Applied to all 18 Address/BaseIndex overloads, 9 ValueOperand overloads, and testObjectSet/testUndefinedSet/testNullSet. Audit confirmed no remaining scratch pool exhaustion patterns that cause crashes.
+**POWER8/POWER9 support:** Runtime detection via `getauxval(AT_HWCAP2)`. POWER9 uses native `cnttzd/w`, `xxbrd`, `mtvsrws`, `mcrxrx`, `modsw/moduw/modsd/modud`. POWER8 has fallback sequences. Test with `MOZ_PPC64_FORCE_POWER8=1`.
 
 **Remaining work:**
-1. Upstream submission — squash 1026 commits into reviewable patch series
-2. Clang support for full Firefox — blocked by NSS `ppc-gcm.s` assembly (GAS-style semicolons)
-3. glslopt C11 threads patch for glibc 2.41+ ([Bug 2030493](https://bugzilla.mozilla.org/show_bug.cgi?id=2030493))
-4. Wasm SIMD support (see details below)
+1. Investigate 40 extra POWER8 debug-only Wasm failures
+2. Wasm SIMD support (see details below)
+3. Upstream submission — squash commits into reviewable patch series
+4. Clang support for full Firefox — blocked by NSS `ppc-gcm.s` assembly
 
 ### Wasm SIMD Implementation Plan
 
@@ -63,153 +56,34 @@ All debug-only failures pass in release builds on both compilers.
 | `Lowering-ppc64.cpp` | ~400-600 lines | Replace 11 stubs with per-SimdOp register constraints |
 | `CodeGenerator-ppc64.cpp` | ~1500-2500 lines | Replace 19 stubs with ~230 SimdOp case implementations |
 
-**Known browser crash:**
+### Resolved Browser Bugs (2026-04-13)
 
-#### Bug 16: Wasm tiering crash on content-heavy pages [WORKAROUND IN PLACE]
+#### Bug 16: Browser crashes on content-heavy pages (Google Maps, JetStream) [FIXED]
 
-**Symptom:** Content process SIGSEGV at small addresses (PC=0x188, 0xec30, 0x300c). Backtraces initially appeared to show irregexp or IC stub code, but these were **stale stack frames** — the crash corrupted the call stack, causing the unwinder to pick up frames from prior function calls.
+**Symptom:** Content process SIGSEGV at small addresses (0x188, 0xec30, 0x1ae0). Misleading backtraces pointed to irregexp/IC stubs (stale stack frames).
 
-**Actual root cause: Wasm tier-1→tier-2 dispatch loads corrupt function pointer from tiering jump table.**
+**Root cause:** `ma_b()`, `call(Label*)`, `jump(Label*)` had no long-range path for bound labels exceeding displacement range. Raw buffer offsets were written into load64 literal pool stanzas but never relocated to absolute addresses. This affected Wasm (tiering + baseline), Ion OSI, and any JIT code with large modules.
 
-**Root cause (hypothesis):** The irregexp code generator uses `PatchDataWithValueCheck` to patch label offsets and backtrack code base addresses into load64 literal pool stanzas. On PPC64, each load64 stanza is 8 instructions (mflr/bcl/mflr/mtlr/ld/b/.quad). The patching writes to `inst+6..inst+7` (the `.quad` data).
-
-The irregexp code also calls C++ helper functions (`GrowBacktrackStack`, `CaseInsensitiveCompare`, `IsCharacterInRangeArray`) via `callWithABI`, which embeds function pointers in separate load64 stanzas. If a `labelPatch` accidentally targets or overlaps a `callWithABI` stanza, it overwrites the function pointer with a small code offset like `0x188`.
-
-**Evidence:**
-- Crash PC = `0x188` = null + vtable-like offset, loaded via `mtctr r12; bctrl`
-- LR points to `irregexp::Execute` just after `CALL_GENERATED_1(function, &data)` — the regexp code was executing
-- r25 = regexp code base address (matches `code` parameter in backtrace)
-- The crash does NOT reproduce in the SM shell jit-tests (regexp tests pass)
-- The crash does NOT reproduce with JIT disabled (`--setpref javascript.options.ion=false`)
-- Works fine on non-JIT Firefox
-
-**Files involved:**
-- `js/src/irregexp/RegExpNativeMacroAssembler.cpp:1053-1062` — label and backtrack patching
-- `js/src/jit/ppc64/Assembler-ppc64.cpp:1704-1714` — `PatchDataWithValueCheck`
-- `js/src/jit/ppc64/Assembler-ppc64.cpp:1659-1666` — `UpdateLoad64Value`
-- `js/src/jit/ppc64/MacroAssembler-ppc64.h:758-771` — `movWithPatch`
-- `js/src/jit/ppc64/MacroAssembler-ppc64.cpp:566-582` — `call(ImmPtr)`
-
-**Update (2026-04-12):** Added assertion to `UpdateLoad64Value` — it does NOT fire. The literal pool stanzas are correct. The corruption comes from a different path.
-
-A second crash on vanityfair.com shows `PC=0x300c` in IC stub code: `ld r4,[r3+40]; ld r4,[r4]; mtctr r4; bctrl`. The function pointer `0x300c` was loaded via double dereference from an object field — NOT from a literal pool. This is a separate bug from the regexp crash.
-
-Both crashes share the pattern of small values appearing where absolute function pointers should be.
-
-**IC stub crash analysis (vanityfair.com, PC=0x300c):**
-JIT code does `ld r4,[r3+40]; ld r4,[r4]; callJit(r4)`. This is loading a JitCode entry point via double dereference from an object field. The value `0x300c` is at `**(r3+40)` — either the object slot or the JitCode's raw pointer is corrupted.
-
-The `callJit(Register)` path (`call(Register)` → `movePtr(r4, r12); mtctr r12; bctrl`) is correct. The bug is in the DATA, not the code generation.
-
-**All 13,400 SM shell jit-tests pass.** The crash only occurs with real browser DOM objects.
-
-**Bisect results (2026-04-12, Google Maps — reliable crasher):**
-- Full Ion: CRASHED
-- No Ion: survived (hung — too slow without JIT)
-- No LICM: survived (hung)
-- No sink: survived (hung)
-- No edge case analysis: survived (hung)
-- No inlining / No GVN / No range analysis / offthread off / no native regexp: CRASHED
-
-The "survived" cases are not truly functional — they hang because the page is too slow without those optimizations. The crash requires Ion's LICM, sink, or edge case analysis to be active. However, disabling these just makes the page hang (too slow) — not truly "fix" it. Only disabling Ion entirely prevents the crash.
-
-**Deep investigation (2026-04-12):**
-- Scratch pool conflict: ruled out — r11/r12 are excluded from CacheIR allocator
-- GC pointer relocation: `TraceOneDataRelocation` + `UpdateLoad64Value` + `FlushICache` looks correct
-- Nursery barriers: handled via `embedsNurseryPointers_` + store buffer
-- `loadPrivate`: just `loadPtr` (64-bit load), same as x64
-- `loadJitCodeRaw`: `loadPrivate(func+40) + loadPtr(dest+0)` matches crash disassembly exactly
-- The crash value `0x3124` looks like a code-internal offset, not a valid pointer
-- Core dump register analysis shows r4 ≠ r12 after `mr r12, r4`, which is physically impossible — suggests the core dump register state may not be fully reliable for the crashing thread on PPC64
-
-**Next steps:** Need dynamic tracing (hardware watchpoint on BaseScript::jitCodeRaw_, or `perf record` with LBR to capture the last branch before crash). Cannot reproduce in SM shell — requires real DOM objects.
-
-**Ruled out:**
-- I-cache coherency: `MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE` works on PPC64 (syscall 365, NOT 324). Earlier Python test used the wrong syscall number.
-- GC compacting: crash reproduces with `gc_compacting=false`.
-- Literal pool patching: assertion in `UpdateLoad64Value` doesn't fire.
-- The IC stub crash (`ld r4,[r3+40]; ld r4,[r4]; callJit(r4)`) loads r4 from an object, but r4 in the core dump differs from CTR — the function pointer was 0x300c when called but r4 was modified by the time the dump was taken, suggesting the fault address is genuinely 0x300c (not stale cache).
-
-**Critical finding (2026-04-13): NOT an irregexp or Ion bug.**
-
-Disabling ALL JIT tiers (`ion=false`, `baselinejit=false`, `native_regexp=false`) — confirmed prefs took effect in `prefs.js` — the crash STILL occurs. The new crash is at `PC=CTR=r12=0xec30` (different from the original 0x188 but same pattern: small value as function pointer).
-
-The crashing code is in a **JIT trampoline** (always-generated, not controlled by those prefs):
-```
-ld r19, 80(r18)        ; load from object
-ld r11, 22624(r19)     ; load function pointer from dispatch table
-mtctr r11              ; r11 = 0xec30 (garbage)
-bctr                   ; CRASH
-```
-
-The dispatch table entry at offset 22624 (0x5860) contains a bad value. The code memory at the crash site was in the JIT executable pool (`0x332be6190000-0x332be6f80000`), confirming this is trampoline code.
-
-**This means the bug is in the trampoline/stub infrastructure** — code generated in `Trampoline-ppc64.cpp` or the VM entry/exit stubs. These are always active regardless of JIT tier prefs. The crash involves loading a corrupted function pointer from a dispatch table, suggesting either:
-1. A wrong offset in the trampoline's table lookup (off-by-N in struct layout)
-2. A GC-related pointer invalidation in stub data
-3. A PPC64-specific ABI mismatch in how trampolines set up calls
-
-**Root cause identified (2026-04-13): Wasm tiering jump table dispatch.**
-
-Disabling Wasm (`javascript.options.wasm=false`) — Google Maps SURVIVES. The crash is in the **Wasm tiering prologue**: `Instance->jumpTable_[funcIndex]` loads a garbage value.
-
-The crashing code is the Wasm tier-1→tier-2 dispatch prologue:
-```
-ld r19, 80(r18)        ; r19 = Instance->jumpTable_  (r18 = InstanceReg)
-ld r11, 22624(r19)     ; r11 = jumpTable_[2828]  (func #2828)
-mtctr r11              ; garbage value 0xec30
-bctr                   ; CRASH
-```
-
-Key files: `wasm/WasmFrameIter.cpp:1066-1069` (tiering prologue codegen), `wasm/WasmCode.h` (JumpTables class), `wasm/WasmInstance.h` (Instance::offsetOfJumpTable).
-
-**Confirmed (2026-04-13):** `wasm_optimizingjit=false` (baseline-only, no tiering) — Google Maps SURVIVES initially. But JetStream 3.0 crashes even with tiering disabled — the bug is BROADER than tiering.
-
-**Root cause found (JetStream crash):** A load64 literal pool stanza in Wasm-generated code contains `0x1ae0` (a small code offset) instead of an absolute function pointer. The stanza was **never patched/relocated** to an absolute address. This is the same class of bug across all crashes:
-- 0x188 (Google Maps) — unpatched code offset in literal pool
-- 0xec30 (Google Maps, all-JIT-disabled) — unpatched value from Wasm dispatch table 
-- 0x1ae0 (JetStream) — unpatched literal pool value `0x0000000000001ae0`
-
-**The core bug is in PPC64's long-branch resolution for Wasm code.** When a branch exceeds 26-bit range, `bind()` at line 1419-1422 of `Assembler-ppc64.cpp` detects a pre-existing load64 stanza (bcl marker) and calls `addLongJump` to create a CodeLabel for later patching. The CodeLabel should be collected into `linkData.internalLinks` and processed by `StaticallyLink` → `Bind()`, which calls `UpdateLoad64Value(inst, base + target)`. But the stanza retains its raw buffer offset (e.g., 0x1ae0) — meaning the CodeLabel is lost or `Bind()` was called with base=0.
-
-**Resolution (2026-04-13):** Both bugs traced to the same root cause — missing `addLongJump` in PPC64's `ma_b()` for bound out-of-range labels. The fix in `ma_b()`, `call(Label*)`, and `jump(Label*)` resolved both the baseline codegen crash AND the tiering dispatch crash (tier-2 code had unpatched long branches, causing cascading corruption in the tiering jump table).
-
-Wasm tiering re-enabled. Google Maps, JetStream 3.0, and Speedometer 3.1 all work.
+**Fix:** Added `addLongJump` + `INVALID_OFFSET` placeholder paths for bound out-of-range labels in all three functions.
 
 #### Bug 17: JIT infinite loop on Speedometer TodoMVC-jQuery [FIXED]
 
-**Symptom:** Content process spins at 100% CPU in JIT-generated code during Speedometer 3.1 TodoMVC-jQuery test.
+**Root cause:** `generateInvalidateEpilogue()` padded only 8 bytes before the epilogue label. `PatchWrite_NearCallSize = 40` bytes on PPC64. The last OSI stanza overlapped the epilogue, causing `PatchWrite_NearCall` to write a self-referencing stanza.
 
-**Root cause:** `PatchWrite_NearCall` (OSI invalidation) wrote a load64 stanza into r16 (SavedScratchRegister) where the `.quad` target pointed to the `bctrl` instruction within the stanza itself — an infinite self-call.
+**Fix:** Changed padding from `sizeof(void*)` to `PatchWrite_NearCallSize()`.
 
-**Investigation method:** Added a sanity check in `PatchWrite_NearCall` that detects when `dest` falls inside the stanza `[start, start+40)`, and a second check in `Ion.cpp` invalidation loop comparing `osiPatchPoint` vs `invalidateEpilogue`. This revealed:
-```
-osiOff=0x139c epiOff=0x13c0 → difference = 0x24 = 36 bytes
-```
-The invalidation epilogue was only 36 bytes after the last OSI point — INSIDE the 40-byte patch region.
+**Instrumentation methodology (reusable):** Add bounds check in `PatchWrite_NearCall` to detect when `dest` falls inside the stanza; add offset logging in `Ion.cpp` invalidation loop.
 
-**Fix:** `generateInvalidateEpilogue()` in `CodeGenerator-ppc64.cpp` padded only 8 bytes (2 nops) before the epilogue label. On PPC64, `PatchWrite_NearCallSize = 40` bytes. The last OSI call stanza can extend up to 40 bytes past its start offset. Changed padding from `sizeof(void*)` to `PatchWrite_NearCallSize()` to ensure the epilogue is always past any stanza.
-
-**Instrumentation methodology (reusable for similar issues):**
-1. Add a bounds check in `PatchWrite_NearCall`: if `dest` is inside `[inst, inst+10)`, print diagnostic and/or trap
-2. Add offset logging in the caller (`Ion.cpp` invalidation loop): print `osiOff`, `epiOff`, `resumePC`, `codeSize`
-3. The overlap between stanza range and epilogue offset immediately reveals insufficient padding
-4. This same pattern may apply to other PPC64 code paths that assume small instruction sizes — always check that padding/spacing accounts for `PatchWrite_NearCallSize = 40` bytes
-
-**Known debug-only issues (not blocking upstream):**
-- 2 oomTest crashes (bug1532265, bug1994989) — assembler buffer OOM interaction
-- 2-3 Bug 2 bailout loop (compare-select-i32-i64) — intermittent, off-thread compilation
-- 4 wasm GC cast (cast-abstract.js) — SIGSEGV in GC type downcasts
-
-**Test machine:** `tle@192.168.1.247` — Fedora 44, ppc64le, POWER9, 32 cores, 64GB RAM, GCC 16.0.1, clang 22.1.1
+### Known debug-only issues (not blocking)
+- 2 oomTest crashes (bug1532265, bug1994989) — assembler buffer OOM
+- 2-3 Bug 2 bailout loop (compare-select-i32-i64) — intermittent
+- 4 wasm GC cast (cast-abstract.js) — SIGSEGV in GC downcasts
+- 40 extra POWER8-only failures in debug Wasm spec tests — under investigation
 
 **Build notes:**
-- Full Firefox build with GCC is extremely memory-hungry. `-j8` and above cause OOM on 64GB RAM (GCC linking large TUs like libxul can use several GB per process).
-- **Use `-j4` for full builds** (`./mach build -j4`). Safe ceiling for 64GB.
-- `./mach build binaries` only works if a prior full build completed successfully. After a clobber or interrupted build, must do a full `./mach build`.
-- Always use `nohup` + redirect to `/tmp/build.log` for long builds so they survive SSH drops:
-  `nohup bash -c "MOZCONFIG=obj-ff-ppc64/.mozconfig ./mach build -j4 > /tmp/build.log 2>&1" &`
-- Mozconfig: `obj-ff-ppc64/.mozconfig` (release, GCC, lld, no tests, no debug)
+- Use `-j4` for full Firefox builds (64GB RAM). `-j8` causes OOM.
+- `./mach build binaries` only works after a successful full build.
+- For long builds: `nohup bash -c "MOZCONFIG=obj-ff-ppc64/.mozconfig ./mach build -j4 > /tmp/build.log 2>&1" &`
 
 ### Lessons Learned — PPC64 Long-Branch and Stanza Bugs (2026-04-13)
 
@@ -278,8 +152,10 @@ Firefox already builds for ppc64 in interpreter-only mode:
 - 8 GPR args (r3-r10), 13 FPR args (f1-f13)
 - 64-bit immediates via PC-relative literal pool (mflr/bcl/mflr/mtlr/ld/b/.quad = 8 instructions)
 - Branches via trap word placeholders, resolved to short or long (load-to-CTR + bctr)
-- POWER9 instructions: cnttzd, cnttzw, xxbrd, mtvsrd/mfvsrd, fcpsgn, popcntd/w
-- No SIMD support
+- POWER9 fast paths: cnttzd/w, xxbrd, mtvsrws, mcrxrx, modsw/moduw/modsd/modud
+- POWER8 fallbacks: neg+and+cntlz+subfic+isel (ctz), stwbrx pairs (bswap), sldi+mtvsrd (float32), mfxer+rlwinm+mtcrf (overflow), div+mul+subf (mod)
+- Runtime detection: `HasPOWER9()` via `getauxval(AT_HWCAP2)`; test with `MOZ_PPC64_FORCE_POWER8=1`
+- No SIMD support (Wasm SIMD planned, see below)
 
 ---
 
