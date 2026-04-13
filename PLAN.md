@@ -40,7 +40,28 @@ All debug-only failures pass in release builds on both compilers.
 1. Upstream submission — squash 1026 commits into reviewable patch series
 2. Clang support for full Firefox — blocked by NSS `ppc-gcm.s` assembly (GAS-style semicolons)
 3. glslopt C11 threads patch for glibc 2.41+ ([Bug 2030493](https://bugzilla.mozilla.org/show_bug.cgi?id=2030493))
-4. Wasm SIMD support — PPC64 has AltiVec/VSX but no Wasm SIMD backend mapping yet (JetStream `transformers-bert-wasm` skips with "SIMD not supported")
+4. Wasm SIMD support (see details below)
+
+### Wasm SIMD Implementation Plan
+
+**Status:** 19 crash stubs in Lowering + CodeGenerator. No instruction encodings for VMX/AltiVec/VSX vectors in the assembler. `moz.configure` blocks `--enable-wasm-simd` for PPC64.
+
+**Target:** PPC64LE only (no BE support needed). On LE, register lane order matches Wasm SIMD's LE convention — standard VSX loads/stores produce correct results without byte-swap.
+
+**CPU support:** Both POWER8 and POWER9, with runtime detection (`CPUInfo::HasPOWER9()`). POWER9-specific fast paths for lane extract/insert (`vextublx`/`vinsblx`), popcount (`vpopctb`), count trailing zeros (`vctzb`/`vctzw`). POWER8 gets fallback sequences (scalar roundtrip for lane ops, lookup table or bit manipulation for popcount/ctz).
+
+**AltiVec/VSX fitness:** Strong. `vperm` directly implements `I8x16Shuffle`; full integer SIMD (i8x16 through i64x2); full float SIMD (f32x4, f64x2) via VSX. Main gaps: no i64x2 multiply (needs emulation), bitmask extraction needs multi-instruction sequence.
+
+**Work breakdown (~4,000-6,000 lines):**
+
+| File | Effort | Description |
+|------|--------|-------------|
+| `moz.configure` | ~5 lines | Add `ppc64` to SIMD-allowed CPUs, add `SupportsWasmSimd()` |
+| `Architecture-ppc64.h` | Significant | Add `Simd128` to FloatRegisters::Kind, expand SetType to 96+ bits, define ReturnSimd128Reg/ScratchSimd128Reg, update NonVolatileMask (VR20-31 are callee-saved) |
+| `Assembler-ppc64.h/.cpp` | ~200-500 lines | VMX/VSX instruction encodings (vaddu*, vmul*, vperm, vsel, vcmp*, vand/vor/vxor, lvx/stvx, lxv/stxv) |
+| `MacroAssembler-ppc64.h/.cpp` | ~1000-2000 lines | SIMD helpers, wasmLoad/StoreSimd, PushRegsInMask/PopRegsInMask for 128-bit |
+| `Lowering-ppc64.cpp` | ~400-600 lines | Replace 11 stubs with per-SimdOp register constraints |
+| `CodeGenerator-ppc64.cpp` | ~1500-2500 lines | Replace 19 stubs with ~230 SimdOp case implementations |
 
 **Known browser crash:**
 
