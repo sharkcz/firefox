@@ -190,6 +190,43 @@ The invalidation epilogue was only 36 bytes after the last OSI point — INSIDE 
   `nohup bash -c "MOZCONFIG=obj-ff-ppc64/.mozconfig ./mach build -j4 > /tmp/build.log 2>&1" &`
 - Mozconfig: `obj-ff-ppc64/.mozconfig` (release, GCC, lld, no tests, no debug)
 
+### Lessons Learned — PPC64 Long-Branch and Stanza Bugs (2026-04-13)
+
+**Root cause:** PPC64's `ma_b()`, `call(Label*)`, and `jump(Label*)` had no long-range path for already-bound labels. When a label was bound but beyond the instruction's displacement range, the code either wrote raw buffer offsets into load64 stanzas (never relocated to absolute addresses) or fell through to the unbound-label trap path (never resolved). This caused browser crashes (Wasm), infinite loops (Ion OSI), and stale code offsets across all JIT tiers.
+
+**Why other backends don't have this bug:**
+
+| Backend | How bound out-of-range is handled |
+|---------|-----------------------------------|
+| x86/x64 | N/A — `rel32` covers all JIT code (process-wide 2GB limit) |
+| ARM64 | Trusts 128MB process limit for `B`/`BL`; conditional branches use `LabelIsOutOfRange` + invert-and-skip |
+| LA64/MIPS64 | **Always** emit long form for bound labels (`ma_liPatchable + addLongJump`), never attempt short |
+| RISC-V64 | `isNear()` / `BranchShort()` return-value check, fallback to `auipc+jalr` |
+| PPC64 (was buggy) | Only handled unbound labels with trap stanzas; bound out-of-range silently produced wrong code |
+
+**Why jit-tests didn't catch it:**
+1. Shell tests compile single functions — labels within one function are always in range
+2. Wasm test modules are small (<100 functions); browser loads 3000+ function modules (Google Maps)
+3. OSI invalidation overlap requires Ion invalidation under type pressure — rare in synthetic tests
+4. The bug is data-dependent: only manifests when code size exceeds ~32KB (conditional) or ~64MB (unconditional)
+
+**Audit pattern for future porting work:** Every `label->bound()` path must have both short AND long forms:
+```
+if (label->bound()) {
+    if (inRange(offset)) { /* short branch */ return; }
+    // MUST have long-range path here:
+    // 1. Emit load64 stanza with INVALID_OFFSET placeholder
+    // 2. Call addLongJump(stanza, target) to register for relocation
+    // 3. Emit mtctr + bctr (or bctrl for calls)
+}
+// Unbound: emit trap stanza for later resolution by bind()
+```
+
+**PPC64-specific size assumptions to audit:**
+- `PatchWrite_NearCallSize = 40 bytes` (10 instructions) — any padding or spacing that assumes smaller call sizes (e.g., `sizeof(void*)` = 8) will be insufficient
+- `ensureOsiSpace` pads 40 bytes between OSI points — but the invalidation epilogue also needs 40 bytes of clearance
+- Conditional branches (BC-form) have only 16-bit displacement (±32KB); unconditional branches (B-form) have 26-bit (±32MB)
+
 ### Key Fixes (2026-04-09 — 2026-04-10)
 
 | Commit | Fix | Impact |
