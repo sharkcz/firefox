@@ -24,11 +24,11 @@
 |-------|--------|-----------------|
 | Release (GCC) | **PASSED ALL** | **PASSED ALL** |
 | Release (Clang) | **PASSED ALL** | — |
-| Debug+opt (GCC) | 2 failures | 30 failures |
+| Debug+opt (GCC) | 2 failures | **2 failures** |
 
-Release jit-tests: zero failures on both POWER8 and POWER9, both compilers (GCC 16, clang 22), zero warnings.
-Release jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing web-platform files).
-Debug+opt: 2 shared failures (oomTest: bug1532265, bug1994989). 28 extra P8-only failures in Wasm spec tests (`ctz`-related — POWER8 ctz32 fallback produces wrong results in debug Wasm code, under investigation).
+Release: zero failures on both POWER8 and POWER9, both compilers (GCC 16, clang 22), zero warnings.
+Debug+opt: 2 shared failures (oomTest: bug1532265, bug1994989) — pre-existing, not PPC64-specific.
+jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing web-platform files).
 
 **POWER8/POWER9 support:** Runtime detection via `getauxval(AT_HWCAP2)`. POWER9 uses native `cnttzd/w`, `xxbrd`, `mtvsrws`, `mcrxrx`, `modsw/moduw/modsd/modud`. POWER8 has fallback sequences for all. Test with `MOZ_PPC64_FORCE_POWER8=1`.
 
@@ -77,10 +77,7 @@ Debug+opt: 2 shared failures (oomTest: bug1532265, bug1994989). 28 extra P8-only
 **Instrumentation methodology (reusable):** Add bounds check in `PatchWrite_NearCall` to detect when `dest` falls inside the stanza; add offset logging in `Ion.cpp` invalidation loop.
 
 ### Known debug-only issues (not blocking)
-- 2 oomTest crashes (bug1532265, bug1994989) — assembler buffer OOM
-- 2-3 Bug 2 bailout loop (compare-select-i32-i64) — intermittent
-- 4 wasm GC cast (cast-abstract.js) — SIGSEGV in GC downcasts
-- 40 extra POWER8-only failures in debug Wasm spec tests — under investigation
+- 2 oomTest crashes (bug1532265, bug1994989) — assembler buffer OOM, shared P8/P9
 
 **Build notes:**
 - Use `-j4` for full Firefox builds (64GB RAM). `-j8` causes OOM.
