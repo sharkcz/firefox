@@ -840,8 +840,16 @@ void MacroAssembler::flexibleDivMod32(Register lhs, Register rhs,
     as_divw(divOutput, lhs, rhs);
   }
   as_extsw(divOutput, divOutput);
-  as_mullw(remOutput, divOutput, rhs);
-  as_subf(remOutput, remOutput, lhs);
+  if (HasPOWER9()) {
+    if (isUnsigned) {
+      as_moduw(remOutput, lhs, rhs);
+    } else {
+      as_modsw(remOutput, lhs, rhs);
+    }
+  } else {
+    as_mullw(remOutput, divOutput, rhs);
+    as_subf(remOutput, remOutput, lhs);
+  }
   as_extsw(remOutput, remOutput);
   bind(&done);
 }
@@ -1178,15 +1186,23 @@ void MacroAssembler::flexibleRemainder32(Register lhs, Register rhs,
     jump(&done);
     bind(&notMinOverflow);
   }
-  UseScratchRegisterScope temps(asMasm());
-  Register scratch = temps.Acquire();
-  if (isUnsigned) {
-    as_divwu(scratch, lhs, rhs);
+  if (HasPOWER9()) {
+    if (isUnsigned) {
+      as_moduw(dest, lhs, rhs);
+    } else {
+      as_modsw(dest, lhs, rhs);
+    }
   } else {
-    as_divw(scratch, lhs, rhs);
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    if (isUnsigned) {
+      as_divwu(scratch, lhs, rhs);
+    } else {
+      as_divw(scratch, lhs, rhs);
+    }
+    as_mullw(scratch, scratch, rhs);
+    as_subf(dest, scratch, lhs);
   }
-  as_mullw(scratch, scratch, rhs);
-  as_subf(dest, scratch, lhs);
   as_extsw(dest, dest);
   bind(&done);
 }
@@ -1227,15 +1243,23 @@ void MacroAssembler::flexibleRemainderPtr(Register lhs, Register rhs,
     jump(&done);
     bind(&notMinOverflow);
   }
-  UseScratchRegisterScope temps(asMasm());
-  Register scratch = temps.Acquire();
-  if (isUnsigned) {
-    as_divdu(scratch, lhs, rhs);
+  if (HasPOWER9()) {
+    if (isUnsigned) {
+      as_modud(dest, lhs, rhs);
+    } else {
+      as_modsd(dest, lhs, rhs);
+    }
   } else {
-    as_divd(scratch, lhs, rhs);
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    if (isUnsigned) {
+      as_divdu(scratch, lhs, rhs);
+    } else {
+      as_divd(scratch, lhs, rhs);
+    }
+    as_mulld(scratch, scratch, rhs);
+    as_subf(dest, scratch, lhs);
   }
-  as_mulld(scratch, scratch, rhs);
-  as_subf(dest, scratch, lhs);
   bind(&done);
 }
 

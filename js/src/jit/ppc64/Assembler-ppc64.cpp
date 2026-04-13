@@ -410,7 +410,20 @@ uint16_t Assembler::computeConditionCode(Condition op, CRegisterID cr) {
 
   if (op & ConditionOnlyXER) {
     MOZ_ASSERT(op == Overflow || op == NotOverflow);
-    as_mcrxrx(cr);
+    if (HasPOWER9()) {
+      as_mcrxrx(cr);
+    } else {
+      // POWER8: read XER, place OV into the GT position of the target
+      // CR field. Overflow condition (0x1c = GreaterThan) tests GT bit,
+      // which mcrxrx populates with OV32. For 64-bit ops OV == OV32.
+      // XER layout in GPR low 32 bits (IBM): bit 0=SO, 1=OV, 2=CA.
+      // Target: GT position = IBM bit 4*cr+1.
+      xs_mfxer(r0);
+      int gtBit = 4 * (int)cr + 1;  // GT position in CR field
+      int sh = (1 - gtBit) & 31;    // rotate OV from bit 1 to gtBit
+      as_rlwinm(r0, r0, sh, gtBit, gtBit);  // isolate OV at GT only
+      as_mtcrf(1 << (7 - (int)cr), r0);
+    }
     newop = (uint32_t)op & 255;
   }
 
@@ -871,6 +884,11 @@ DEF_ALU2(divw)
 DEF_ALU2(divwo)
 DEF_ALU2(divwu)
 DEF_ALU2(divwuo)
+// POWER9 modulo (XO-form, same encoding pattern as div).
+DEF_XFORM(modsd)
+DEF_XFORM(modsw)
+DEF_XFORM(modud)
+DEF_XFORM(moduw)
 DEF_ALU2(mulld)
 DEF_ALU2(mulhd)
 DEF_ALU2(mulhdu)

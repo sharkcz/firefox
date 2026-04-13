@@ -428,6 +428,11 @@ enum PPCOpcodes {
   PPC_divwo = 0x7C0007D6,
   PPC_divwu = 0x7C000396,
   PPC_divwuo = 0x7C000796,
+  // POWER9 (ISA 3.0) modulo instructions.
+  PPC_modsd = 0x7C000612,
+  PPC_modsw = 0x7C000616,
+  PPC_modud = 0x7C000212,
+  PPC_moduw = 0x7C000216,
   PPC_eieio = 0x7C0006AC,
   PPC_eqv = 0x7C000238,
   PPC_extsb = 0x7C000774,
@@ -1243,6 +1248,11 @@ class Assembler : public AssemblerShared {
   BufferOffset as_divwu_rc(Register rd, Register ra, Register rb);
   BufferOffset as_divwuo(Register rd, Register ra, Register rb);
   BufferOffset as_divwuo_rc(Register rd, Register ra, Register rb);
+  // POWER9 modulo.
+  BufferOffset as_modsd(Register rd, Register ra, Register rb);
+  BufferOffset as_modsw(Register rd, Register ra, Register rb);
+  BufferOffset as_modud(Register rd, Register ra, Register rb);
+  BufferOffset as_moduw(Register rd, Register ra, Register rb);
 
   BufferOffset as_eqv(Register rd, Register ra, Register rb);
   BufferOffset as_eqv_rc(Register rd, Register ra, Register rb);

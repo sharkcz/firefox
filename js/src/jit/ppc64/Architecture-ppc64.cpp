@@ -64,9 +64,34 @@ uint32_t FloatRegister::getRegisterDumpOffsetInBytes() {
   return encoding() * sizeof(double);
 }
 
-bool CPUFlagsHaveBeenComputed() { return true; }
+static bool sPOWER9Detected = false;
+static bool sCPUFlagsComputed = false;
 
-uint32_t GetPPC64Flags() { return 0; }
+void ComputePPC64Flags() {
+  if (sCPUFlagsComputed) {
+    return;
+  }
+  sCPUFlagsComputed = true;
+#ifndef JS_SIMULATOR
+  unsigned long hwcap2 = getauxval(AT_HWCAP2);
+  // PPC_FEATURE2_ARCH_3_00 = 0x00800000 (ISA 3.0 / POWER9)
+  sPOWER9Detected = (hwcap2 & 0x00800000) != 0;
+  // Allow forcing POWER8 mode for testing: MOZ_PPC64_FORCE_POWER8=1
+  const char* forceP8 = getenv("MOZ_PPC64_FORCE_POWER8");
+  if (forceP8 && forceP8[0] == '1') {
+    sPOWER9Detected = false;
+  }
+#endif
+}
+
+bool HasPOWER9() {
+  MOZ_ASSERT(sCPUFlagsComputed);
+  return sPOWER9Detected;
+}
+
+bool CPUFlagsHaveBeenComputed() { return sCPUFlagsComputed; }
+
+uint32_t GetPPC64Flags() { return sPOWER9Detected ? 1 : 0; }
 
 #ifndef JS_SIMULATOR
 // Cache line sizes, detected once at startup from ELF auxiliary vector.

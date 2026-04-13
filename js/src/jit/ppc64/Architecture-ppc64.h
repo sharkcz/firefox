@@ -471,6 +471,8 @@ inline bool hasUnaliasedDouble() { return false; }
 inline bool hasMultiAlias() { return false; }
 
 uint32_t GetPPC64Flags();
+void ComputePPC64Flags();
+bool HasPOWER9();
 
 }  // namespace jit
 }  // namespace js

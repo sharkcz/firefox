@@ -243,11 +243,13 @@ void CodeGeneratorPPC64::emitBigIntPtrDiv(LBigIntPtrDiv* ins, Register dividend,
 
 void CodeGeneratorPPC64::emitBigIntPtrMod(LBigIntPtrMod* ins, Register dividend,
                                           Register divisor, Register output) {
-  // PPC64 has no mod instruction. Synthesize: output = dividend -
-  // (dividend/divisor)*divisor
-  masm.as_divd(output, dividend, divisor);
-  masm.as_mulld(output, output, divisor);
-  masm.as_subf(output, output, dividend);  // subf: output = dividend - output
+  if (HasPOWER9()) {
+    masm.as_modsd(output, dividend, divisor);
+  } else {
+    masm.as_divd(output, dividend, divisor);
+    masm.as_mulld(output, output, divisor);
+    masm.as_subf(output, output, dividend);
+  }
 }
 
 // ===============================================================
@@ -775,10 +777,13 @@ void CodeGenerator::visitModI(LModI* ins) {
     masm.bind(&notMinOverflow);
   }
 
-  // Synthesize: dest = lhs - (lhs/rhs)*rhs
-  masm.as_divw(temp, lhs, rhs);
-  masm.as_mullw(temp, temp, rhs);
-  masm.as_subf(dest, temp, lhs);  // dest = lhs - temp
+  if (HasPOWER9()) {
+    masm.as_modsw(dest, lhs, rhs);
+  } else {
+    masm.as_divw(temp, lhs, rhs);
+    masm.as_mullw(temp, temp, rhs);
+    masm.as_subf(dest, temp, lhs);
+  }
   masm.as_extsw(dest, dest);
 
   // If X%Y == 0 and X < 0, the result is -0, and we need to bail out.
@@ -896,9 +901,13 @@ void CodeGenerator::visitUDivOrMod(LUDivOrMod* ins) {
   masm.move32To64ZeroExtend(rhs, Register64(rhs));
 
   // Compute unsigned modulo first (needed for both div and mod paths).
-  masm.as_divwu(temp, lhs, rhs);
-  masm.as_mullw(temp, temp, rhs);
-  masm.as_subf(output, temp, lhs);  // output = lhs - temp = remainder
+  if (HasPOWER9()) {
+    masm.as_moduw(output, lhs, rhs);
+  } else {
+    masm.as_divwu(temp, lhs, rhs);
+    masm.as_mullw(temp, temp, rhs);
+    masm.as_subf(output, temp, lhs);
+  }
 
   // If this is a division, check remainder and compute quotient.
   if (ins->mir()->isDiv()) {
@@ -948,11 +957,12 @@ void CodeGenerator::visitDivOrModI64(LDivOrModI64* lir) {
 
   if (lir->mir()->isDiv()) {
     masm.as_divd(output, lhs, rhs);
+  } else if (HasPOWER9()) {
+    masm.as_modsd(output, lhs, rhs);
   } else {
-    // Mod: output = lhs - (lhs/rhs)*rhs
     masm.as_divd(output, lhs, rhs);
     masm.as_mulld(output, output, rhs);
-    masm.as_subf(output, output, lhs);  // output = lhs - output
+    masm.as_subf(output, output, lhs);
   }
 
   masm.bind(&done);
@@ -973,11 +983,12 @@ void CodeGenerator::visitUDivOrModI64(LUDivOrModI64* lir) {
 
   if (lir->mir()->isDiv()) {
     masm.as_divdu(output, lhs, rhs);
+  } else if (HasPOWER9()) {
+    masm.as_modud(output, lhs, rhs);
   } else {
-    // Mod: output = lhs - (lhs/rhs)*rhs
     masm.as_divdu(output, lhs, rhs);
     masm.as_mulld(output, output, rhs);
-    masm.as_subf(output, output, lhs);  // output = lhs - output
+    masm.as_subf(output, output, lhs);
   }
 }
 

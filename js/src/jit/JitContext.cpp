@@ -121,6 +121,10 @@ bool jit::InitializeJit() {
   RVFlags::Init();
 #endif
 
+#ifdef JS_CODEGEN_PPC64
+  ComputePPC64Flags();
+#endif
+
 #ifndef JS_CODEGEN_NONE
   MOZ_ASSERT(js::jit::CPUFlagsHaveBeenComputed());
 #endif

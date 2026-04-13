@@ -1406,7 +1406,12 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     } u;
     u.f = f;
     movePtr(ImmWord(u.u), scratch);
-    as_mtvsrws(dest, scratch);
+    if (HasPOWER9()) {
+      as_mtvsrws(dest, scratch);
+    } else {
+      x_sldi(scratch, scratch, 32);
+      as_mtvsrd(dest, scratch);
+    }
     as_xscvspdpn(dest, dest);
   }
 

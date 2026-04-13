@@ -67,12 +67,19 @@ void MacroAssembler::moveFloat32ToGPR(FloatRegister src, Register dest) {
 }
 
 void MacroAssembler::moveGPRToFloat32(Register src, FloatRegister dest) {
-  // mtvsrws splats the 32-bit word to both halves of the VSR, placing
-  // raw single-precision bits in bits 0:31. Then xscvspdpn converts
-  // single-precision (bits 0:31) to double-precision format in the FPR,
-  // matching PPC's convention that FPRs always hold double-format values
-  // (same as lfs would produce).
-  as_mtvsrws(dest, src);
+  // Place raw single-precision bits in VSR bits 0:31, then convert
+  // to double-precision format (matching PPC's FPR convention, like lfs).
+  if (HasPOWER9()) {
+    // mtvsrws splats the 32-bit word to both halves of the VSR.
+    as_mtvsrws(dest, src);
+  } else {
+    // POWER8: shift GPR left 32 bits to place float bits in upper word,
+    // then move to VSR. xscvspdpn reads from bits 0:31.
+    UseScratchRegisterScope temps(*this);
+    Register tmp = temps.Acquire();
+    x_sldi(tmp, src, 32);
+    as_mtvsrd(dest, tmp);
+  }
   as_xscvspdpn(dest, dest);
 }
 
@@ -401,11 +408,29 @@ void MacroAssembler::byteSwap32(Register reg) {
 }
 
 void MacroAssembler::byteSwap64(Register64 reg64) {
-  // Use addi to make stack space, stwbrx pairs, or synthesize.
-  // PPC64 ISA 3.0+ has xxbrd.
-  as_mtvsrd(ScratchDoubleReg, reg64.reg);
-  as_xxbrd(ScratchDoubleReg, ScratchDoubleReg);
-  as_mfvsrd(reg64.reg, ScratchDoubleReg);
+  if (HasPOWER9()) {
+    as_mtvsrd(ScratchDoubleReg, reg64.reg);
+    as_xxbrd(ScratchDoubleReg, ScratchDoubleReg);
+    as_mfvsrd(reg64.reg, ScratchDoubleReg);
+  } else {
+    // POWER8: byte-swap via stack using stwbrx (word byte-reverse store).
+    // stwbrx RS,RA,RB stores RS byte-reversed at RA+RB.
+    // For 64-bit swap: store high word reversed at addr+0, low word at addr+4.
+    Register r = reg64.reg;
+    UseScratchRegisterScope temps(*this);
+    Register tmp = temps.Acquire();
+    as_stdu(StackPointer, StackPointer, -16);
+    // Store low 32 bits byte-reversed at SP+12.
+    as_addi(tmp, StackPointer, 12);
+    as_stwbrx(r, r0, tmp);     // r0 as RA = 0, so addr = tmp
+    // Store high 32 bits byte-reversed at SP+8.
+    x_srdi(r, r, 32);
+    as_addi(tmp, StackPointer, 8);
+    as_stwbrx(r, r0, tmp);     // addr = tmp
+    // Load reversed 64-bit value from SP+8.
+    as_ld(r, StackPointer, 8);
+    as_addi(StackPointer, StackPointer, 16);
+  }
 }
 
 // ===============================================================
@@ -748,33 +773,47 @@ void MacroAssembler::quotient64(Register lhs, Register rhs, Register dest,
 
 void MacroAssembler::remainder32(Register lhs, Register rhs, Register dest,
                                  bool isUnsigned) {
-  // PPC64 has no hardware modulus. Synthesize: dest = lhs - (lhs/rhs)*rhs
-  UseScratchRegisterScope temps(asMasm());
-  Register scratch = temps.Acquire();
-  if (isUnsigned) {
-    as_divwu(scratch, lhs, rhs);
-    as_mullw(scratch, scratch, rhs);
+  if (HasPOWER9()) {
+    if (isUnsigned) {
+      as_moduw(dest, lhs, rhs);
+    } else {
+      as_modsw(dest, lhs, rhs);
+    }
   } else {
-    as_divw(scratch, lhs, rhs);
-    as_mullw(scratch, scratch, rhs);
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    if (isUnsigned) {
+      as_divwu(scratch, lhs, rhs);
+      as_mullw(scratch, scratch, rhs);
+    } else {
+      as_divw(scratch, lhs, rhs);
+      as_mullw(scratch, scratch, rhs);
+    }
+    as_subf(dest, scratch, lhs);
   }
-  // subf rd, ra, rb computes rd = rb - ra
-  as_subf(dest, scratch, lhs);
   as_extsw(dest, dest);
 }
 
 void MacroAssembler::remainder64(Register lhs, Register rhs, Register dest,
                                  bool isUnsigned) {
-  UseScratchRegisterScope temps(asMasm());
-  Register scratch = temps.Acquire();
-  if (isUnsigned) {
-    as_divdu(scratch, lhs, rhs);
-    as_mulld(scratch, scratch, rhs);
+  if (HasPOWER9()) {
+    if (isUnsigned) {
+      as_modud(dest, lhs, rhs);
+    } else {
+      as_modsd(dest, lhs, rhs);
+    }
   } else {
-    as_divd(scratch, lhs, rhs);
-    as_mulld(scratch, scratch, rhs);
+    UseScratchRegisterScope temps(asMasm());
+    Register scratch = temps.Acquire();
+    if (isUnsigned) {
+      as_divdu(scratch, lhs, rhs);
+      as_mulld(scratch, scratch, rhs);
+    } else {
+      as_divd(scratch, lhs, rhs);
+      as_mulld(scratch, scratch, rhs);
+    }
+    as_subf(dest, scratch, lhs);
   }
-  as_subf(dest, scratch, lhs);
 }
 
 void MacroAssembler::neg64(Register64 reg) { as_neg(reg.reg, reg.reg); }
@@ -1206,7 +1245,31 @@ void MacroAssembler::clz64(Register64 src, Register64 dest) {
 }
 
 void MacroAssembler::ctz64(Register64 src, Register64 dest) {
-  as_cnttzd(dest.reg, src.reg);
+  if (HasPOWER9()) {
+    as_cnttzd(dest.reg, src.reg);
+  } else {
+    // POWER8: ctz(x) = 63 - clz(x & -x) for x != 0, 64 for x == 0.
+    // clz(x & -x) isolates the lowest set bit; clz of that gives
+    // 63 - trailingZeros. So ctz = 63 - clz(x & -x).
+    // For x == 0: x & -x = 0, clz(0) = 64, 63 - 64 = -1 which is wrong.
+    // Use: rbit via neg+and, then clz, then xori to flip.
+    // Actually simplest: negate, AND, clz gives position from MSB.
+    // ctz(x) = 63 - clz(x & -x) when x != 0; ctz(0) = 64.
+    UseScratchRegisterScope temps(*this);
+    Register tmp = temps.Acquire();
+    as_neg(tmp, src.reg);
+    as_and_(tmp, src.reg, tmp);    // tmp = x & -x (isolate lowest bit)
+    as_cntlzd(tmp, tmp);           // tmp = clz(isolated bit)
+    // For x != 0: clz gives (63 - ctz), so ctz = 63 - clz.
+    // For x == 0: clz = 64, and 63 - 64 = -1, but we want 64.
+    // Use subfic: dest = 63 - tmp. If tmp == 64, dest = -1.
+    as_subfic(dest.reg, tmp, 63);
+    // Fix zero case: if src == 0, dest should be 64.
+    // cmpi + isel: if src == 0, dest = 64.
+    as_cmpdi(src.reg, 0);
+    xs_li(tmp, 64);
+    as_isel(dest.reg, tmp, dest.reg, 2);  // CR0[eq] → select 64 if src==0
+  }
 }
 
 void MacroAssembler::popcnt64(Register64 input, Register64 output,
@@ -1219,7 +1282,21 @@ void MacroAssembler::clz32(Register src, Register dest, bool knownNotZero) {
 }
 
 void MacroAssembler::ctz32(Register src, Register dest, bool knownNotZero) {
-  as_cnttzw(dest, src);
+  if (HasPOWER9()) {
+    as_cnttzw(dest, src);
+  } else {
+    UseScratchRegisterScope temps(*this);
+    Register tmp = temps.Acquire();
+    as_neg(tmp, src);
+    as_and_(tmp, src, tmp);
+    as_cntlzw(tmp, tmp);
+    as_subfic(dest, tmp, 31);
+    if (!knownNotZero) {
+      as_cmpwi(src, 0);
+      xs_li(tmp, 32);
+      as_isel(dest, tmp, dest, 2);  // CR0[eq] → 32 if src==0
+    }
+  }
 }
 
 void MacroAssembler::popcnt32(Register input, Register output, Register tmp) {
