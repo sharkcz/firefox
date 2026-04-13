@@ -183,7 +183,12 @@ void CodeGeneratorPPC64::emitTableSwitchDispatch(MTableSwitch* mir,
 }
 
 void CodeGeneratorPPC64::generateInvalidateEpilogue() {
-  for (size_t i = 0; i < sizeof(void*); i += Assembler::NopSize()) {
+  // Pad with enough nops so that PatchWrite_NearCall on the last OSI point
+  // cannot overlap the invalidation epilogue. The patch area is
+  // PatchWrite_NearCallSize (40) bytes; the last OSI point could be right
+  // before this epilogue.
+  for (size_t i = 0; i < Assembler::PatchWrite_NearCallSize();
+       i += Assembler::NopSize()) {
     masm.nop();
   }
 
