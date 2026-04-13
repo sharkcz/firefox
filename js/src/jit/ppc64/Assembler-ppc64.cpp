@@ -1744,7 +1744,7 @@ void Assembler::PatchDataWithValueCheck(CodeLocationLabel label,
 
 /* static */
 void Assembler::ToggleCall(CodeLocationLabel inst_, bool enabled) {
-  Instruction* i0 = (Instruction*)inst_.raw();
+  DebugOnly<Instruction*> i0 = (Instruction*)inst_.raw();
   Instruction* i2 = (Instruction*)(inst_.raw() + 2 * sizeof(uint32_t));
   Instruction* i8 = (Instruction*)(inst_.raw() + 8 * sizeof(uint32_t));
   Instruction* i9 = (Instruction*)(inst_.raw() + 9 * sizeof(uint32_t));

@@ -1268,7 +1268,7 @@ void MacroAssembler::ctz64(Register64 src, Register64 dest) {
     // cmpi + isel: if src == 0, dest = 64.
     as_cmpdi(src.reg, 0);
     xs_li(tmp, 64);
-    as_isel(dest.reg, tmp, dest.reg, 2);  // CR0[eq] → select 64 if src==0
+    as_isel(dest.reg, tmp, dest.reg, Equal);  // CR0[eq] → select 64 if src==0
   }
 }
 
@@ -1294,7 +1294,7 @@ void MacroAssembler::ctz32(Register src, Register dest, bool knownNotZero) {
     if (!knownNotZero) {
       as_cmpwi(src, 0);
       xs_li(tmp, 32);
-      as_isel(dest, tmp, dest, 2);  // CR0[eq] → 32 if src==0
+      as_isel(dest, tmp, dest, Equal);  // CR0[eq] → 32 if src==0
     }
   }
 }
