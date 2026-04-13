@@ -37,10 +37,10 @@ All debug-only failures pass in release builds on both compilers.
 **Scratch pool refactoring (2026-04-11):** Eliminated 3 debug-only crashes by replacing `ma_cmp(ImmTag)` scratch acquisition with `branchTestTag()` helper using xoris+cmplwi. Applied to all 18 Address/BaseIndex overloads, 9 ValueOperand overloads, and testObjectSet/testUndefinedSet/testNullSet. Audit confirmed no remaining scratch pool exhaustion patterns that cause crashes.
 
 **Remaining work:**
-1. Fix Wasm tiering crash root cause (Bug 16 — workaround in place: tiering disabled, but Google Maps hangs because baseline-only Wasm is too slow)
-2. Upstream submission — squash 1026 commits into reviewable patch series
-4. Clang support for full Firefox — blocked by NSS `ppc-gcm.s` assembly (GAS-style semicolons)
-5. glslopt C11 threads patch for glibc 2.41+ ([Bug 2030493](https://bugzilla.mozilla.org/show_bug.cgi?id=2030493))
+1. Upstream submission — squash 1026 commits into reviewable patch series
+2. Clang support for full Firefox — blocked by NSS `ppc-gcm.s` assembly (GAS-style semicolons)
+3. glslopt C11 threads patch for glibc 2.41+ ([Bug 2030493](https://bugzilla.mozilla.org/show_bug.cgi?id=2030493))
+4. Wasm SIMD support — PPC64 has AltiVec/VSX but no Wasm SIMD backend mapping yet (JetStream `transformers-bert-wasm` skips with "SIMD not supported")
 
 **Known browser crash:**
 
