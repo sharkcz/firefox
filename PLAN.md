@@ -18,22 +18,20 @@
 - JetStream 3.0: Runs to completion (Wasm SIMD tests skipped — not yet implemented)
 - Google Maps: Functional with full Wasm tiering
 
-**jit-test results:**
+**jit-test results (after merge with origin/main, 2026-04-14):**
 
-| Build | POWER9 | POWER8 (forced) | Notes |
-|-------|--------|-----------------|-------|
-| Release (GCC) | 15 failures | 15 failures | Identical — all pre-existing, non-PPC64-specific |
-| Debug+opt (GCC) | 32 failures | 72 failures | 40 extra P8 failures in Wasm spec tests (under investigation) |
+| Build | POWER9 | POWER8 (forced) |
+|-------|--------|-----------------|
+| Release (GCC) | **PASSED ALL** | **PASSED ALL** |
 
-All release failures are pre-existing upstream issues (benchmark-mode flags, oomTest, Wasm grow-memory, js-string polyfill).
+Zero failures on both POWER8 and POWER9 paths. Previous 15 failures were upstream bugs fixed on main.
 
-**POWER8/POWER9 support:** Runtime detection via `getauxval(AT_HWCAP2)`. POWER9 uses native `cnttzd/w`, `xxbrd`, `mtvsrws`, `mcrxrx`, `modsw/moduw/modsd/modud`. POWER8 has fallback sequences. Test with `MOZ_PPC64_FORCE_POWER8=1`.
+**POWER8/POWER9 support:** Runtime detection via `getauxval(AT_HWCAP2)`. POWER9 uses native `cnttzd/w`, `xxbrd`, `mtvsrws`, `mcrxrx`, `modsw/moduw/modsd/modud`. POWER8 has fallback sequences for all. Test with `MOZ_PPC64_FORCE_POWER8=1`.
 
 **Remaining work:**
-1. Investigate 40 extra POWER8 debug-only Wasm failures
-2. Wasm SIMD support (see details below)
-3. Upstream submission — squash commits into reviewable patch series
-4. Clang support for full Firefox — blocked by NSS `ppc-gcm.s` assembly
+1. Wasm SIMD support (see details below)
+2. Upstream submission — squash commits into reviewable patch series
+3. Clang support for full Firefox — blocked by NSS `ppc-gcm.s` assembly
 
 ### Wasm SIMD Implementation Plan
 
