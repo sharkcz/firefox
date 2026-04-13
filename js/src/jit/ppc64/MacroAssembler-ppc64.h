@@ -394,6 +394,21 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
         writeInst(NopInst);
         return;
       }
+      // Long jump to bound label: emit load64 stanza + mtctr + bctr.
+      BufferOffset bo = writeInst(NopInst);
+      writeInst(NopInst);
+      writeInst(NopInst);
+      writeInst(NopInst);
+      writeInst(NopInst);
+      writeInst(NopInst);
+      writeInst(NopInst);
+      writeInst(NopInst);
+      WriteLoad64Instructions((Instruction*)editSrc(bo), SecondScratchReg,
+                              LabelBase::INVALID_OFFSET);
+      xs_mtctr(SecondScratchReg);
+      as_bctr();
+      addLongJump(bo, BufferOffset(label->offset()));
+      return;
     }
     BufferOffset bo = xs_trap_tagged(BTag);
     writeInst(label->used() ? label->offset() : LabelBase::INVALID_OFFSET);
@@ -474,9 +489,10 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       writeInst(NopInst);
       writeInst(NopInst);
       WriteLoad64Instructions((Instruction*)editSrc(boLoad), SecondScratchReg,
-                              (uint64_t)(uintptr_t)label->offset());
+                              LabelBase::INVALID_OFFSET);
       xs_mtctr(SecondScratchReg);
       as_bctr();
+      addLongJump(boLoad, BufferOffset(label->offset()));
       return;
     }
     // Forward reference: emit BCTag stanza.

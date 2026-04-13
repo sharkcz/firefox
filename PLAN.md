@@ -37,16 +37,18 @@ All debug-only failures pass in release builds on both compilers.
 **Scratch pool refactoring (2026-04-11):** Eliminated 3 debug-only crashes by replacing `ma_cmp(ImmTag)` scratch acquisition with `branchTestTag()` helper using xoris+cmplwi. Applied to all 18 Address/BaseIndex overloads, 9 ValueOperand overloads, and testObjectSet/testUndefinedSet/testNullSet. Audit confirmed no remaining scratch pool exhaustion patterns that cause crashes.
 
 **Remaining work:**
-1. Fix irregexp crash (see Bug 16 below)
+1. Fix Wasm tiering crash root cause (Bug 16 — workaround in place: tiering disabled, but Google Maps hangs because baseline-only Wasm is too slow)
 2. Upstream submission — squash 1026 commits into reviewable patch series
-3. Clang support for full Firefox — blocked by NSS `ppc-gcm.s` assembly (GAS-style semicolons)
-4. glslopt C11 threads patch for glibc 2.41+ ([Bug 2030493](https://bugzilla.mozilla.org/show_bug.cgi?id=2030493))
+4. Clang support for full Firefox — blocked by NSS `ppc-gcm.s` assembly (GAS-style semicolons)
+5. glslopt C11 threads patch for glibc 2.41+ ([Bug 2030493](https://bugzilla.mozilla.org/show_bug.cgi?id=2030493))
 
 **Known browser crash:**
 
-#### Bug 16: irregexp native code crash on complex regex (jsbenchmark.com) [OPEN]
+#### Bug 16: Wasm tiering crash on content-heavy pages [WORKAROUND IN PLACE]
 
-**Symptom:** Content process SIGSEGV at `PC=0x188`, `CTR=0x188`, `r12=0x188`. Crash is inside irregexp-compiled native regex code called from `js::irregexp::ExecuteRaw<unsigned char>`. The value `0x188` is a small code-internal offset, not a valid function pointer.
+**Symptom:** Content process SIGSEGV at small addresses (PC=0x188, 0xec30, 0x300c). Backtraces initially appeared to show irregexp or IC stub code, but these were **stale stack frames** — the crash corrupted the call stack, causing the unwinder to pick up frames from prior function calls.
+
+**Actual root cause: Wasm tier-1→tier-2 dispatch loads corrupt function pointer from tiering jump table.**
 
 **Root cause (hypothesis):** The irregexp code generator uses `PatchDataWithValueCheck` to patch label offsets and backtrack code base addresses into load64 literal pool stanzas. On PPC64, each load64 stanza is 8 instructions (mflr/bcl/mflr/mtlr/ld/b/.quad). The patching writes to `inst+6..inst+7` (the `.quad` data).
 
@@ -107,7 +109,63 @@ The "survived" cases are not truly functional — they hang because the page is 
 - Literal pool patching: assertion in `UpdateLoad64Value` doesn't fire.
 - The IC stub crash (`ld r4,[r3+40]; ld r4,[r4]; callJit(r4)`) loads r4 from an object, but r4 in the core dump differs from CTR — the function pointer was 0x300c when called but r4 was modified by the time the dump was taken, suggesting the fault address is genuinely 0x300c (not stale cache).
 
-**Still under investigation.** The crash is browser-specific (not SM shell), happens with DOM-heavy pages, involves small values in function pointer positions. Could be IC stub data layout issue, CacheIR compiler codegen issue specific to native getters/setters, or a write barrier missing for stub data fields.
+**Critical finding (2026-04-13): NOT an irregexp or Ion bug.**
+
+Disabling ALL JIT tiers (`ion=false`, `baselinejit=false`, `native_regexp=false`) — confirmed prefs took effect in `prefs.js` — the crash STILL occurs. The new crash is at `PC=CTR=r12=0xec30` (different from the original 0x188 but same pattern: small value as function pointer).
+
+The crashing code is in a **JIT trampoline** (always-generated, not controlled by those prefs):
+```
+ld r19, 80(r18)        ; load from object
+ld r11, 22624(r19)     ; load function pointer from dispatch table
+mtctr r11              ; r11 = 0xec30 (garbage)
+bctr                   ; CRASH
+```
+
+The dispatch table entry at offset 22624 (0x5860) contains a bad value. The code memory at the crash site was in the JIT executable pool (`0x332be6190000-0x332be6f80000`), confirming this is trampoline code.
+
+**This means the bug is in the trampoline/stub infrastructure** — code generated in `Trampoline-ppc64.cpp` or the VM entry/exit stubs. These are always active regardless of JIT tier prefs. The crash involves loading a corrupted function pointer from a dispatch table, suggesting either:
+1. A wrong offset in the trampoline's table lookup (off-by-N in struct layout)
+2. A GC-related pointer invalidation in stub data
+3. A PPC64-specific ABI mismatch in how trampolines set up calls
+
+**Root cause identified (2026-04-13): Wasm tiering jump table dispatch.**
+
+Disabling Wasm (`javascript.options.wasm=false`) — Google Maps SURVIVES. The crash is in the **Wasm tiering prologue**: `Instance->jumpTable_[funcIndex]` loads a garbage value.
+
+The crashing code is the Wasm tier-1→tier-2 dispatch prologue:
+```
+ld r19, 80(r18)        ; r19 = Instance->jumpTable_  (r18 = InstanceReg)
+ld r11, 22624(r19)     ; r11 = jumpTable_[2828]  (func #2828)
+mtctr r11              ; garbage value 0xec30
+bctr                   ; CRASH
+```
+
+Key files: `wasm/WasmFrameIter.cpp:1066-1069` (tiering prologue codegen), `wasm/WasmCode.h` (JumpTables class), `wasm/WasmInstance.h` (Instance::offsetOfJumpTable).
+
+**Confirmed (2026-04-13):** `wasm_optimizingjit=false` (baseline-only, no tiering) — Google Maps SURVIVES initially. But JetStream 3.0 crashes even with tiering disabled — the bug is BROADER than tiering.
+
+**Root cause found (JetStream crash):** A load64 literal pool stanza in Wasm-generated code contains `0x1ae0` (a small code offset) instead of an absolute function pointer. The stanza was **never patched/relocated** to an absolute address. This is the same class of bug across all crashes:
+- 0x188 (Google Maps) — unpatched code offset in literal pool
+- 0xec30 (Google Maps, all-JIT-disabled) — unpatched value from Wasm dispatch table 
+- 0x1ae0 (JetStream) — unpatched literal pool value `0x0000000000001ae0`
+
+**The core bug is in PPC64's long-branch resolution for Wasm code.** When a branch exceeds 26-bit range, `bind()` at line 1419-1422 of `Assembler-ppc64.cpp` detects a pre-existing load64 stanza (bcl marker) and calls `addLongJump` to create a CodeLabel for later patching. The CodeLabel should be collected into `linkData.internalLinks` and processed by `StaticallyLink` → `Bind()`, which calls `UpdateLoad64Value(inst, base + target)`. But the stanza retains its raw buffer offset (e.g., 0x1ae0) — meaning the CodeLabel is lost or `Bind()` was called with base=0.
+
+**Two separate Wasm bugs confirmed:**
+1. **Tiering dispatch** (jump table entry → garbage) — workaround: `PlatformCanTier` returns false
+2. **Baseline codegen** (load64 stanza unpatched in large Wasm modules) — JetStream crash at 0x1ae0
+
+**Workaround:** Disable Wasm entirely (`javascript.options.wasm=false`) for a working browser. Both bugs need fixing for Wasm support.
+
+**Next:** Trace the CodeLabel lifecycle for a Wasm long branch: from `addLongJump` in `bind()` → `codeLabels_` → `CompiledCode::swap` → `linkData.internalLinks` → `StaticallyLink` → `Bind`. Find where the label is dropped or the base address is wrong.
+
+#### Bug 17: JIT infinite loop on Speedometer TodoMVC-jQuery [OPEN]
+
+**Symptom:** Content process spins at 100% CPU in JIT-generated code during Speedometer 3.1 TodoMVC-jQuery test. Not a crash — an infinite loop in Ion/Baseline compiled code.
+
+**PC at hang:** `0x295b4011c840` (JIT code region). No libxul frames on the stack — pure JIT loop.
+
+**To investigate:** Attach GDB, disassemble the loop, identify which JS operation generates the bad loop. May be a branch condition inversion or missing loop exit in the PPC64 codegen.
 
 **Known debug-only issues (not blocking upstream):**
 - 2 oomTest crashes (bug1532265, bug1994989) — assembler buffer OOM interaction
@@ -115,6 +173,14 @@ The "survived" cases are not truly functional — they hang because the page is 
 - 4 wasm GC cast (cast-abstract.js) — SIGSEGV in GC type downcasts
 
 **Test machine:** `tle@192.168.1.247` — Fedora 44, ppc64le, POWER9, 32 cores, 64GB RAM, GCC 16.0.1, clang 22.1.1
+
+**Build notes:**
+- Full Firefox build with GCC is extremely memory-hungry. `-j8` and above cause OOM on 64GB RAM (GCC linking large TUs like libxul can use several GB per process).
+- **Use `-j4` for full builds** (`./mach build -j4`). Safe ceiling for 64GB.
+- `./mach build binaries` only works if a prior full build completed successfully. After a clobber or interrupted build, must do a full `./mach build`.
+- Always use `nohup` + redirect to `/tmp/build.log` for long builds so they survive SSH drops:
+  `nohup bash -c "MOZCONFIG=obj-ff-ppc64/.mozconfig ./mach build -j4 > /tmp/build.log 2>&1" &`
+- Mozconfig: `obj-ff-ppc64/.mozconfig` (release, GCC, lld, no tests, no debug)
 
 ### Key Fixes (2026-04-09 — 2026-04-10)
 

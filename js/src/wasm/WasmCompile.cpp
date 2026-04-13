@@ -859,6 +859,13 @@ static bool PlatformCanTier(bool lazyTiering) {
   bool synchronousTiering =
       lazyTiering && JS::Prefs::wasm_lazy_tiering_synchronous();
 
+#ifdef JS_CODEGEN_PPC64
+  // PPC64: Wasm tiering dispatch crashes — the tiering jump table loads
+  // corrupt function pointers during tier-1 to tier-2 transition.
+  // Root cause still under investigation. Disable tiering for now.
+  return false;
+#endif
+
   return (synchronousTiering || CanUseExtraThreads()) &&
          jit::CanFlushExecutionContextForAllThreads();
 }

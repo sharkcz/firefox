@@ -541,6 +541,22 @@ CodeOffset MacroAssembler::call(Label* label) {
       as_b(JOffImm26(callOffset), RelativeBranch, LinkB);
       return CodeOffset(currentOffset());
     }
+    // Long call to bound label: emit load64 stanza + mtctr + bctrl.
+    // The target address will be patched by processCodeLabels/Bind.
+    BufferOffset bo = writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
+    writeInst(NopInst);
+    WriteLoad64Instructions((Instruction*)editSrc(bo), SecondScratchReg,
+                            LabelBase::INVALID_OFFSET);
+    xs_mtctr(SecondScratchReg);
+    as_bctr(LinkB);
+    addLongJump(bo, BufferOffset(label->offset()));
+    return CodeOffset(currentOffset());
   }
   // Emit a CallTag stanza: trap + chain + 8 nops (10 instructions total).
   BufferOffset bo = xs_trap_tagged(CallTag);
