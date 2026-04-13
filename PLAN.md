@@ -151,13 +151,9 @@ Key files: `wasm/WasmFrameIter.cpp:1066-1069` (tiering prologue codegen), `wasm/
 
 **The core bug is in PPC64's long-branch resolution for Wasm code.** When a branch exceeds 26-bit range, `bind()` at line 1419-1422 of `Assembler-ppc64.cpp` detects a pre-existing load64 stanza (bcl marker) and calls `addLongJump` to create a CodeLabel for later patching. The CodeLabel should be collected into `linkData.internalLinks` and processed by `StaticallyLink` → `Bind()`, which calls `UpdateLoad64Value(inst, base + target)`. But the stanza retains its raw buffer offset (e.g., 0x1ae0) — meaning the CodeLabel is lost or `Bind()` was called with base=0.
 
-**Two separate Wasm bugs confirmed:**
-1. **Tiering dispatch** (jump table entry → garbage) — workaround: `PlatformCanTier` returns false
-2. **Baseline codegen** (load64 stanza unpatched in large Wasm modules) — JetStream crash at 0x1ae0
+**Resolution (2026-04-13):** Both bugs traced to the same root cause — missing `addLongJump` in PPC64's `ma_b()` for bound out-of-range labels. The fix in `ma_b()`, `call(Label*)`, and `jump(Label*)` resolved both the baseline codegen crash AND the tiering dispatch crash (tier-2 code had unpatched long branches, causing cascading corruption in the tiering jump table).
 
-**Workaround:** Disable Wasm entirely (`javascript.options.wasm=false`) for a working browser. Both bugs need fixing for Wasm support.
-
-**Next:** Trace the CodeLabel lifecycle for a Wasm long branch: from `addLongJump` in `bind()` → `codeLabels_` → `CompiledCode::swap` → `linkData.internalLinks` → `StaticallyLink` → `Bind`. Find where the label is dropped or the base address is wrong.
+Wasm tiering re-enabled. Google Maps, JetStream 3.0, and Speedometer 3.1 all work.
 
 #### Bug 17: JIT infinite loop on Speedometer TodoMVC-jQuery [FIXED]
 
