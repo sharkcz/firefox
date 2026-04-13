@@ -541,6 +541,17 @@ Enables cross-development and testing on x86_64/ARM64 hosts.
 
 ## Remote Build/Test Environment
 
+### PPC64BE Build box
+
+- **Host:** `tle@192.168.122.255 via tle@192.168.1.247`
+- **Architecture:** ppc64be (POWER9+, ISA v3.0B, ELFv2 ABI)
+- **OS:** Debian Sid , Linux (64-bit, 65536-byte pages)
+- **RAM:** 8 GiB
+- **CPU:** 16 cores
+- **Shell:** bash
+- **Source path:** `/home/tle/Work/firefox`
+- **No VCS on remote** — source is rsynced from local Mac. No git/hg/jj.
+
 ### PPC64LE Build Box
 
 - **Host:** `tle@192.168.1.247`
@@ -554,7 +565,7 @@ Enables cross-development and testing on x86_64/ARM64 hosts.
 - **Source path:** `/home/tle/Work/firefox`
 - **No VCS on remote** — source is rsynced from local Mac. No git/hg/jj.
 
-**Build directories:**
+### Build directories:
 
 | Directory | Config | Compiler | Wasm? | Use for |
 |-----------|--------|----------|-------|---------|
