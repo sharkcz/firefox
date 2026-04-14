@@ -901,5 +901,9 @@ bool MWasmTernarySimd128::specializeBitselectConstantMaskAsShuffle(
 
 bool MWasmBinarySimd128::specializeForConstantRhs() { return false; }
 
+bool MWasmTernarySimd128::canRelaxBitselect() { return false; }
+
+bool MWasmBinarySimd128::canPmaddubsw() { return false; }
+
 }  // namespace jit
 }  // namespace js

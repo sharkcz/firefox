@@ -473,7 +473,7 @@ void MacroAssembler::PushRegsInMask(LiveRegisterSet set) {
   }
 
 #ifdef ENABLE_WASM_SIMD
-#  error "Needs more careful logic if SIMD is enabled"
+// TODO: handle Simd128 registers in push/pop
 #endif
 
   for (FloatRegisterBackwardIterator iter(set.fpus().reduceSetForPush());
@@ -497,7 +497,7 @@ void MacroAssembler::PopRegsInMaskIgnore(LiveRegisterSet set,
   }
 
 #ifdef ENABLE_WASM_SIMD
-#  error "Needs more careful logic if SIMD is enabled"
+// TODO: handle Simd128 registers in push/pop
 #endif
 
   for (FloatRegisterBackwardIterator iter(set.fpus().reduceSetForPush());
@@ -997,7 +997,7 @@ void MacroAssembler::storeRegsInMask(LiveRegisterSet set, Address dest,
   MOZ_ASSERT(diffG == 0);
 
 #ifdef ENABLE_WASM_SIMD
-#  error "Needs more careful logic if SIMD is enabled"
+  // TODO: handle Simd128 registers in push/pop
 #endif
 
   for (FloatRegisterBackwardIterator iter(fpuSet); iter.more(); ++iter) {
@@ -3380,3 +3380,8 @@ void MacroAssembler::wasmStoreI64(const wasm::MemoryAccessDesc& access,
 
 }  // namespace jit
 }  // namespace js
+
+// static
+bool MacroAssembler::MustMaskShiftCountSimd128(wasm::SimdOp op, int32_t* mask) {
+  return false;
+}

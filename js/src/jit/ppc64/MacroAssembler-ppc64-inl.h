@@ -3060,6 +3060,1085 @@ inline void MacroAssembler::cmp32Set(Assembler::Condition cond, Address lhs,
   ma_cmp_set(dest, c);
 }
 
+// ===============================================================
+// SIMD load/store (128-bit)
+
+FaultingCodeOffset MacroAssembler::loadUnalignedSimd128(const Address& src,
+                                                        FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI loadUnalignedSimd128(Address)");
+}
+
+FaultingCodeOffset MacroAssembler::loadUnalignedSimd128(const BaseIndex& src,
+                                                        FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI loadUnalignedSimd128(BaseIndex)");
+}
+
+FaultingCodeOffset MacroAssembler::storeUnalignedSimd128(
+    FloatRegister src, const Address& dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI storeUnalignedSimd128(Address)");
+}
+
+FaultingCodeOffset MacroAssembler::storeUnalignedSimd128(
+    FloatRegister src, const BaseIndex& dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI storeUnalignedSimd128(BaseIndex)");
+}
+
+// ===============================================================
+// SIMD stubs (174 methods) — all MOZ_CRASH until implemented
+
+void MacroAssembler::moveSimd128(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI moveSimd128");
+}
+
+void MacroAssembler::loadConstantSimd128(const SimdConstant& v, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI loadConstantSimd128");
+}
+
+void MacroAssembler::splatX16(Register src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI splatX16");
+}
+
+void MacroAssembler::splatX8(Register src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI splatX8");
+}
+
+void MacroAssembler::splatX4(Register src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI splatX4");
+}
+
+void MacroAssembler::splatX4(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI splatX4");
+}
+
+void MacroAssembler::splatX2(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI splatX2");
+}
+
+void MacroAssembler::unsignedExtractLaneInt8x16(uint32_t lane, FloatRegister src,
+                                         Register dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedExtractLaneInt8x16");
+}
+
+void MacroAssembler::unsignedExtractLaneInt16x8(uint32_t lane, FloatRegister src,
+                                         Register dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedExtractLaneInt16x8");
+}
+
+void MacroAssembler::extractLaneFloat32x4(uint32_t lane, FloatRegister src,
+                                   FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI extractLaneFloat32x4");
+}
+
+void MacroAssembler::extractLaneFloat64x2(uint32_t lane, FloatRegister src,
+                                   FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI extractLaneFloat64x2");
+}
+
+void MacroAssembler::replaceLaneInt8x16(unsigned lane, Register rhs,
+                                 FloatRegister lhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI replaceLaneInt8x16");
+}
+
+void MacroAssembler::replaceLaneInt16x8(unsigned lane, Register rhs,
+                                 FloatRegister lhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI replaceLaneInt16x8");
+}
+
+void MacroAssembler::replaceLaneInt32x4(unsigned lane, Register rhs,
+                                 FloatRegister lhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI replaceLaneInt32x4");
+}
+
+void MacroAssembler::replaceLaneFloat32x4(unsigned lane, FloatRegister rhs,
+                                   FloatRegister lhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI replaceLaneFloat32x4");
+}
+
+void MacroAssembler::replaceLaneFloat64x2(unsigned lane, FloatRegister rhs,
+                                   FloatRegister lhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI replaceLaneFloat64x2");
+}
+
+void MacroAssembler::shuffleInt8x16(const uint8_t lanes[16], FloatRegister rhs,
+                             FloatRegister lhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI shuffleInt8x16");
+}
+
+void MacroAssembler::shuffleInt8x16(const uint8_t lanes[16], FloatRegister lhs,
+                             FloatRegister rhs, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI shuffleInt8x16");
+}
+
+void MacroAssembler::blendInt16x8(const uint16_t lanes[8], FloatRegister lhs,
+                           FloatRegister rhs, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI blendInt16x8");
+}
+
+void MacroAssembler::laneSelectSimd128(FloatRegister mask, FloatRegister lhs,
+                                FloatRegister rhs, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI laneSelectSimd128");
+}
+
+void MacroAssembler::interleaveHighInt8x16(FloatRegister lhs, FloatRegister rhs,
+                                    FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI interleaveHighInt8x16");
+}
+
+void MacroAssembler::interleaveHighInt16x8(FloatRegister lhs, FloatRegister rhs,
+                                    FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI interleaveHighInt16x8");
+}
+
+void MacroAssembler::interleaveHighInt32x4(FloatRegister lhs, FloatRegister rhs,
+                                    FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI interleaveHighInt32x4");
+}
+
+void MacroAssembler::interleaveHighInt64x2(FloatRegister lhs, FloatRegister rhs,
+                                    FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI interleaveHighInt64x2");
+}
+
+void MacroAssembler::interleaveLowInt8x16(FloatRegister lhs, FloatRegister rhs,
+                                   FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI interleaveLowInt8x16");
+}
+
+void MacroAssembler::interleaveLowInt16x8(FloatRegister lhs, FloatRegister rhs,
+                                   FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI interleaveLowInt16x8");
+}
+
+void MacroAssembler::interleaveLowInt32x4(FloatRegister lhs, FloatRegister rhs,
+                                   FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI interleaveLowInt32x4");
+}
+
+void MacroAssembler::interleaveLowInt64x2(FloatRegister lhs, FloatRegister rhs,
+                                   FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI interleaveLowInt64x2");
+}
+
+void MacroAssembler::concatAndRightShiftSimd128(FloatRegister lhs, FloatRegister rhs,
+                                         FloatRegister dest, uint32_t shift) {
+  MOZ_CRASH("PPC64 SIMD: NYI concatAndRightShiftSimd128");
+}
+
+void MacroAssembler::leftShiftSimd128(Imm32 count, FloatRegister src,
+                               FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI leftShiftSimd128");
+}
+
+void MacroAssembler::rightShiftSimd128(Imm32 count, FloatRegister src,
+                                FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI rightShiftSimd128");
+}
+
+void MacroAssembler::zeroExtend8x16To16x8(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI zeroExtend8x16To16x8");
+}
+
+void MacroAssembler::zeroExtend8x16To32x4(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI zeroExtend8x16To32x4");
+}
+
+void MacroAssembler::zeroExtend8x16To64x2(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI zeroExtend8x16To64x2");
+}
+
+void MacroAssembler::zeroExtend16x8To32x4(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI zeroExtend16x8To32x4");
+}
+
+void MacroAssembler::zeroExtend16x8To64x2(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI zeroExtend16x8To64x2");
+}
+
+void MacroAssembler::zeroExtend32x4To64x2(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI zeroExtend32x4To64x2");
+}
+
+void MacroAssembler::reverseInt16x8(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI reverseInt16x8");
+}
+
+void MacroAssembler::reverseInt32x4(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI reverseInt32x4");
+}
+
+void MacroAssembler::reverseInt64x2(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI reverseInt64x2");
+}
+
+void MacroAssembler::swizzleInt8x16Relaxed(FloatRegister lhs, FloatRegister rhs,
+                                    FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI swizzleInt8x16Relaxed");
+}
+
+void MacroAssembler::extMulLowInt8x16(FloatRegister lhs, FloatRegister rhs,
+                               FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI extMulLowInt8x16");
+}
+
+void MacroAssembler::extMulHighInt8x16(FloatRegister lhs, FloatRegister rhs,
+                                FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI extMulHighInt8x16");
+}
+
+void MacroAssembler::unsignedExtMulLowInt8x16(FloatRegister lhs, FloatRegister rhs,
+                                       FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedExtMulLowInt8x16");
+}
+
+void MacroAssembler::unsignedExtMulHighInt8x16(FloatRegister lhs, FloatRegister rhs,
+                                        FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedExtMulHighInt8x16");
+}
+
+void MacroAssembler::extMulLowInt16x8(FloatRegister lhs, FloatRegister rhs,
+                               FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI extMulLowInt16x8");
+}
+
+void MacroAssembler::extMulHighInt16x8(FloatRegister lhs, FloatRegister rhs,
+                                FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI extMulHighInt16x8");
+}
+
+void MacroAssembler::unsignedExtMulLowInt16x8(FloatRegister lhs, FloatRegister rhs,
+                                       FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedExtMulLowInt16x8");
+}
+
+void MacroAssembler::unsignedExtMulHighInt16x8(FloatRegister lhs, FloatRegister rhs,
+                                        FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedExtMulHighInt16x8");
+}
+
+void MacroAssembler::extMulLowInt32x4(FloatRegister lhs, FloatRegister rhs,
+                               FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI extMulLowInt32x4");
+}
+
+void MacroAssembler::extMulHighInt32x4(FloatRegister lhs, FloatRegister rhs,
+                                FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI extMulHighInt32x4");
+}
+
+void MacroAssembler::unsignedExtMulLowInt32x4(FloatRegister lhs, FloatRegister rhs,
+                                       FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedExtMulLowInt32x4");
+}
+
+void MacroAssembler::unsignedExtMulHighInt32x4(FloatRegister lhs, FloatRegister rhs,
+                                        FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedExtMulHighInt32x4");
+}
+
+void MacroAssembler::q15MulrSatInt16x8(FloatRegister lhs, FloatRegister rhs,
+                                FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI q15MulrSatInt16x8");
+}
+
+void MacroAssembler::negInt8x16(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI negInt8x16");
+}
+
+void MacroAssembler::negInt16x8(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI negInt16x8");
+}
+
+void MacroAssembler::negInt32x4(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI negInt32x4");
+}
+
+void MacroAssembler::negInt64x2(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI negInt64x2");
+}
+
+void MacroAssembler::unsignedAddSatInt8x16(FloatRegister lhs, FloatRegister rhs,
+                                    FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedAddSatInt8x16");
+}
+
+void MacroAssembler::unsignedAddSatInt16x8(FloatRegister lhs, FloatRegister rhs,
+                                    FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedAddSatInt16x8");
+}
+
+void MacroAssembler::unsignedSubSatInt8x16(FloatRegister lhs, FloatRegister rhs,
+                                    FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedSubSatInt8x16");
+}
+
+void MacroAssembler::unsignedSubSatInt16x8(FloatRegister lhs, FloatRegister rhs,
+                                    FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedSubSatInt16x8");
+}
+
+void MacroAssembler::unsignedMinInt8x16(FloatRegister lhs, FloatRegister rhs,
+                                 FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedMinInt8x16");
+}
+
+void MacroAssembler::unsignedMinInt16x8(FloatRegister lhs, FloatRegister rhs,
+                                 FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedMinInt16x8");
+}
+
+void MacroAssembler::unsignedMinInt32x4(FloatRegister lhs, FloatRegister rhs,
+                                 FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedMinInt32x4");
+}
+
+void MacroAssembler::unsignedMaxInt8x16(FloatRegister lhs, FloatRegister rhs,
+                                 FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedMaxInt8x16");
+}
+
+void MacroAssembler::unsignedMaxInt16x8(FloatRegister lhs, FloatRegister rhs,
+                                 FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedMaxInt16x8");
+}
+
+void MacroAssembler::unsignedMaxInt32x4(FloatRegister lhs, FloatRegister rhs,
+                                 FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedMaxInt32x4");
+}
+
+void MacroAssembler::unsignedAverageInt8x16(FloatRegister lhs, FloatRegister rhs,
+                                     FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedAverageInt8x16");
+}
+
+void MacroAssembler::unsignedAverageInt16x8(FloatRegister lhs, FloatRegister rhs,
+                                     FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedAverageInt16x8");
+}
+
+void MacroAssembler::absInt8x16(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI absInt8x16");
+}
+
+void MacroAssembler::absInt16x8(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI absInt16x8");
+}
+
+void MacroAssembler::absInt32x4(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI absInt32x4");
+}
+
+void MacroAssembler::absInt64x2(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI absInt64x2");
+}
+
+void MacroAssembler::leftShiftInt8x16(Imm32 count, FloatRegister src,
+                               FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI leftShiftInt8x16");
+}
+
+void MacroAssembler::leftShiftInt16x8(Imm32 count, FloatRegister src,
+                               FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI leftShiftInt16x8");
+}
+
+void MacroAssembler::leftShiftInt32x4(Imm32 count, FloatRegister src,
+                               FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI leftShiftInt32x4");
+}
+
+void MacroAssembler::leftShiftInt64x2(Imm32 count, FloatRegister src,
+                               FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI leftShiftInt64x2");
+}
+
+void MacroAssembler::rightShiftInt8x16(Imm32 count, FloatRegister src,
+                                FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI rightShiftInt8x16");
+}
+
+void MacroAssembler::unsignedRightShiftInt8x16(Imm32 count, FloatRegister src,
+                                        FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedRightShiftInt8x16");
+}
+
+void MacroAssembler::rightShiftInt16x8(Imm32 count, FloatRegister src,
+                                FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI rightShiftInt16x8");
+}
+
+void MacroAssembler::unsignedRightShiftInt16x8(Imm32 count, FloatRegister src,
+                                        FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedRightShiftInt16x8");
+}
+
+void MacroAssembler::rightShiftInt32x4(Imm32 count, FloatRegister src,
+                                FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI rightShiftInt32x4");
+}
+
+void MacroAssembler::unsignedRightShiftInt32x4(Imm32 count, FloatRegister src,
+                                        FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedRightShiftInt32x4");
+}
+
+void MacroAssembler::rightShiftInt64x2(Imm32 count, FloatRegister src,
+                                FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI rightShiftInt64x2");
+}
+
+void MacroAssembler::unsignedRightShiftInt64x2(Imm32 count, FloatRegister src,
+                                        FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedRightShiftInt64x2");
+}
+
+void MacroAssembler::bitwiseAndSimd128(FloatRegister rhs, FloatRegister lhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI bitwiseAndSimd128");
+}
+
+void MacroAssembler::bitwiseAndSimd128(FloatRegister lhs, FloatRegister rhs,
+                                FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI bitwiseAndSimd128");
+}
+
+void MacroAssembler::bitwiseOrSimd128(FloatRegister rhs, FloatRegister lhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI bitwiseOrSimd128");
+}
+
+void MacroAssembler::bitwiseOrSimd128(FloatRegister lhs, FloatRegister rhs,
+                               FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI bitwiseOrSimd128");
+}
+
+void MacroAssembler::bitwiseXorSimd128(FloatRegister rhs, FloatRegister lhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI bitwiseXorSimd128");
+}
+
+void MacroAssembler::bitwiseXorSimd128(FloatRegister lhs, FloatRegister rhs,
+                                FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI bitwiseXorSimd128");
+}
+
+void MacroAssembler::bitwiseNotSimd128(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI bitwiseNotSimd128");
+}
+
+void MacroAssembler::bitwiseNotAndSimd128(FloatRegister rhs, FloatRegister lhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI bitwiseNotAndSimd128");
+}
+
+void MacroAssembler::anyTrueSimd128(FloatRegister src, Register dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI anyTrueSimd128");
+}
+
+void MacroAssembler::allTrueInt8x16(FloatRegister src, Register dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI allTrueInt8x16");
+}
+
+void MacroAssembler::allTrueInt16x8(FloatRegister src, Register dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI allTrueInt16x8");
+}
+
+void MacroAssembler::allTrueInt32x4(FloatRegister src, Register dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI allTrueInt32x4");
+}
+
+void MacroAssembler::allTrueInt64x2(FloatRegister src, Register dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI allTrueInt64x2");
+}
+
+void MacroAssembler::compareInt8x16(Assembler::Condition cond, FloatRegister rhs,
+                             FloatRegister lhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI compareInt8x16");
+}
+
+void MacroAssembler::compareInt8x16(Assembler::Condition cond, FloatRegister lhs,
+                             FloatRegister rhs, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI compareInt8x16");
+}
+
+void MacroAssembler::compareInt16x8(Assembler::Condition cond, FloatRegister rhs,
+                             FloatRegister lhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI compareInt16x8");
+}
+
+void MacroAssembler::compareInt16x8(Assembler::Condition cond, FloatRegister lhs,
+                             FloatRegister rhs, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI compareInt16x8");
+}
+
+void MacroAssembler::compareInt32x4(Assembler::Condition cond, FloatRegister rhs,
+                             FloatRegister lhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI compareInt32x4");
+}
+
+void MacroAssembler::compareInt32x4(Assembler::Condition cond, FloatRegister lhs,
+                             FloatRegister rhs, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI compareInt32x4");
+}
+
+void MacroAssembler::compareFloat32x4(Assembler::Condition cond, FloatRegister rhs,
+                               FloatRegister lhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI compareFloat32x4");
+}
+
+void MacroAssembler::compareFloat32x4(Assembler::Condition cond, FloatRegister lhs,
+                               FloatRegister rhs, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI compareFloat32x4");
+}
+
+void MacroAssembler::compareFloat64x2(Assembler::Condition cond, FloatRegister rhs,
+                               FloatRegister lhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI compareFloat64x2");
+}
+
+void MacroAssembler::compareFloat64x2(Assembler::Condition cond, FloatRegister lhs,
+                               FloatRegister rhs, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI compareFloat64x2");
+}
+
+void MacroAssembler::negFloat32x4(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI negFloat32x4");
+}
+
+void MacroAssembler::negFloat64x2(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI negFloat64x2");
+}
+
+void MacroAssembler::absFloat32x4(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI absFloat32x4");
+}
+
+void MacroAssembler::absFloat64x2(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI absFloat64x2");
+}
+
+void MacroAssembler::extAddPairwiseInt8x16(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI extAddPairwiseInt8x16");
+}
+
+void MacroAssembler::unsignedExtAddPairwiseInt8x16(FloatRegister src,
+                                            FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedExtAddPairwiseInt8x16");
+}
+
+void MacroAssembler::extAddPairwiseInt16x8(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI extAddPairwiseInt16x8");
+}
+
+void MacroAssembler::unsignedExtAddPairwiseInt16x8(FloatRegister src,
+                                            FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedExtAddPairwiseInt16x8");
+}
+
+void MacroAssembler::sqrtFloat32x4(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI sqrtFloat32x4");
+}
+
+void MacroAssembler::sqrtFloat64x2(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI sqrtFloat64x2");
+}
+
+void MacroAssembler::convertInt32x4ToFloat32x4(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI convertInt32x4ToFloat32x4");
+}
+
+void MacroAssembler::unsignedConvertInt32x4ToFloat32x4(FloatRegister src,
+                                                FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedConvertInt32x4ToFloat32x4");
+}
+
+void MacroAssembler::convertInt32x4ToFloat64x2(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI convertInt32x4ToFloat64x2");
+}
+
+void MacroAssembler::unsignedConvertInt32x4ToFloat64x2(FloatRegister src,
+                                                FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedConvertInt32x4ToFloat64x2");
+}
+
+void MacroAssembler::truncSatFloat32x4ToInt32x4(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI truncSatFloat32x4ToInt32x4");
+}
+
+void MacroAssembler::truncSatFloat64x2ToInt32x4(FloatRegister src, FloatRegister dest,
+                                         FloatRegister temp) {
+  MOZ_CRASH("PPC64 SIMD: NYI truncSatFloat64x2ToInt32x4");
+}
+
+void MacroAssembler::unsignedTruncSatFloat64x2ToInt32x4(FloatRegister src,
+                                                 FloatRegister dest,
+                                                 FloatRegister temp) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedTruncSatFloat64x2ToInt32x4");
+}
+
+void MacroAssembler::truncFloat32x4ToInt32x4Relaxed(FloatRegister src,
+                                             FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI truncFloat32x4ToInt32x4Relaxed");
+}
+
+void MacroAssembler::unsignedTruncFloat32x4ToInt32x4Relaxed(FloatRegister src,
+                                                     FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedTruncFloat32x4ToInt32x4Relaxed");
+}
+
+void MacroAssembler::truncFloat64x2ToInt32x4Relaxed(FloatRegister src,
+                                             FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI truncFloat64x2ToInt32x4Relaxed");
+}
+
+void MacroAssembler::unsignedTruncFloat64x2ToInt32x4Relaxed(FloatRegister src,
+                                                     FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedTruncFloat64x2ToInt32x4Relaxed");
+}
+
+void MacroAssembler::convertFloat64x2ToFloat32x4(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI convertFloat64x2ToFloat32x4");
+}
+
+void MacroAssembler::convertFloat32x4ToFloat64x2(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI convertFloat32x4ToFloat64x2");
+}
+
+void MacroAssembler::unsignedNarrowInt16x8(FloatRegister lhs, FloatRegister rhs,
+                                    FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedNarrowInt16x8");
+}
+
+void MacroAssembler::unsignedNarrowInt32x4(FloatRegister lhs, FloatRegister rhs,
+                                    FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedNarrowInt32x4");
+}
+
+void MacroAssembler::widenLowInt8x16(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI widenLowInt8x16");
+}
+
+void MacroAssembler::widenHighInt8x16(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI widenHighInt8x16");
+}
+
+void MacroAssembler::unsignedWidenLowInt8x16(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedWidenLowInt8x16");
+}
+
+void MacroAssembler::unsignedWidenHighInt8x16(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedWidenHighInt8x16");
+}
+
+void MacroAssembler::widenLowInt16x8(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI widenLowInt16x8");
+}
+
+void MacroAssembler::widenHighInt16x8(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI widenHighInt16x8");
+}
+
+void MacroAssembler::unsignedWidenLowInt16x8(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedWidenLowInt16x8");
+}
+
+void MacroAssembler::unsignedWidenHighInt16x8(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedWidenHighInt16x8");
+}
+
+void MacroAssembler::widenLowInt32x4(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI widenLowInt32x4");
+}
+
+void MacroAssembler::unsignedWidenLowInt32x4(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedWidenLowInt32x4");
+}
+
+void MacroAssembler::widenHighInt32x4(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI widenHighInt32x4");
+}
+
+void MacroAssembler::unsignedWidenHighInt32x4(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedWidenHighInt32x4");
+}
+
+void MacroAssembler::pseudoMinFloat32x4(FloatRegister rhsOrRhsDest,
+                                 FloatRegister lhsOrLhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI pseudoMinFloat32x4");
+}
+
+void MacroAssembler::pseudoMinFloat32x4(FloatRegister lhs, FloatRegister rhs,
+                                 FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI pseudoMinFloat32x4");
+}
+
+void MacroAssembler::pseudoMinFloat64x2(FloatRegister rhsOrRhsDest,
+                                 FloatRegister lhsOrLhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI pseudoMinFloat64x2");
+}
+
+void MacroAssembler::pseudoMinFloat64x2(FloatRegister lhs, FloatRegister rhs,
+                                 FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI pseudoMinFloat64x2");
+}
+
+void MacroAssembler::pseudoMaxFloat32x4(FloatRegister rhsOrRhsDest,
+                                 FloatRegister lhsOrLhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI pseudoMaxFloat32x4");
+}
+
+void MacroAssembler::pseudoMaxFloat32x4(FloatRegister lhs, FloatRegister rhs,
+                                 FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI pseudoMaxFloat32x4");
+}
+
+void MacroAssembler::pseudoMaxFloat64x2(FloatRegister rhsOrRhsDest,
+                                 FloatRegister lhsOrLhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI pseudoMaxFloat64x2");
+}
+
+void MacroAssembler::pseudoMaxFloat64x2(FloatRegister lhs, FloatRegister rhs,
+                                 FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI pseudoMaxFloat64x2");
+}
+
+void MacroAssembler::dotInt8x16Int7x16(FloatRegister lhs, FloatRegister rhs,
+                                FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI dotInt8x16Int7x16");
+}
+
+void MacroAssembler::ceilFloat32x4(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI ceilFloat32x4");
+}
+
+void MacroAssembler::ceilFloat64x2(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI ceilFloat64x2");
+}
+
+void MacroAssembler::floorFloat32x4(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI floorFloat32x4");
+}
+
+void MacroAssembler::floorFloat64x2(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI floorFloat64x2");
+}
+
+void MacroAssembler::truncFloat32x4(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI truncFloat32x4");
+}
+
+void MacroAssembler::truncFloat64x2(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI truncFloat64x2");
+}
+
+void MacroAssembler::nearestFloat32x4(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI nearestFloat32x4");
+}
+
+void MacroAssembler::nearestFloat64x2(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI nearestFloat64x2");
+}
+
+void MacroAssembler::fnmaFloat32x4(FloatRegister src1, FloatRegister src2,
+                            FloatRegister srcDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI fnmaFloat32x4");
+}
+
+void MacroAssembler::fnmaFloat64x2(FloatRegister src1, FloatRegister src2,
+                            FloatRegister srcDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI fnmaFloat64x2");
+}
+
+void MacroAssembler::minFloat32x4Relaxed(FloatRegister src, FloatRegister srcDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI minFloat32x4Relaxed");
+}
+
+void MacroAssembler::minFloat32x4Relaxed(FloatRegister lhs, FloatRegister rhs,
+                                  FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI minFloat32x4Relaxed");
+}
+
+void MacroAssembler::maxFloat32x4Relaxed(FloatRegister src, FloatRegister srcDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI maxFloat32x4Relaxed");
+}
+
+void MacroAssembler::maxFloat32x4Relaxed(FloatRegister lhs, FloatRegister rhs,
+                                  FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI maxFloat32x4Relaxed");
+}
+
+void MacroAssembler::minFloat64x2Relaxed(FloatRegister src, FloatRegister srcDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI minFloat64x2Relaxed");
+}
+
+void MacroAssembler::minFloat64x2Relaxed(FloatRegister lhs, FloatRegister rhs,
+                                  FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI minFloat64x2Relaxed");
+}
+
+void MacroAssembler::maxFloat64x2Relaxed(FloatRegister src, FloatRegister srcDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI maxFloat64x2Relaxed");
+}
+
+void MacroAssembler::maxFloat64x2Relaxed(FloatRegister lhs, FloatRegister rhs,
+                                  FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI maxFloat64x2Relaxed");
+}
+
+void MacroAssembler::q15MulrInt16x8Relaxed(FloatRegister lhs, FloatRegister rhs,
+                                    FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI q15MulrInt16x8Relaxed");
+}
+
+
+
+
+// x86_shared SIMD overloads with temp registers — PPC64 stubs
+void MacroAssembler::popcntInt8x16(FloatRegister src, FloatRegister dest,
+                                    FloatRegister temp) {
+  MOZ_CRASH("PPC64 SIMD: NYI popcntInt8x16(temp)");
+}
+
+void MacroAssembler::unsignedTruncSatFloat32x4ToInt32x4(FloatRegister src,
+                                                         FloatRegister dest,
+                                                         FloatRegister temp) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedTruncSatFloat32x4ToInt32x4(temp)");
+}
+
+void MacroAssembler::dotInt8x16Int7x16ThenAdd(FloatRegister lhs, FloatRegister rhs,
+                                               FloatRegister dest,
+                                               FloatRegister temp) {
+  // Use the arm64-style overload
+  MOZ_CRASH("PPC64 SIMD: NYI dotInt8x16Int7x16ThenAdd(temp)");
+}
+
+// Additional SIMD stubs (arm64-only and x86/x64 patterns)
+
+void MacroAssembler::blendInt8x16(const uint8_t lanes[16], FloatRegister lhs,
+                           FloatRegister rhs, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI blendInt8x16");
+}
+
+void MacroAssembler::permuteInt16x8(const uint16_t lanes[8], FloatRegister src,
+                             FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI permuteInt16x8");
+}
+
+void MacroAssembler::rotateRightSimd128(FloatRegister src, FloatRegister dest,
+                                 uint32_t shift) {
+  MOZ_CRASH("PPC64 SIMD: NYI rotateRightSimd128");
+}
+
+void MacroAssembler::mulInt64x2(FloatRegister lhs, FloatRegister rhs,
+                         FloatRegister dest, FloatRegister temp1,
+                         FloatRegister temp2) {
+  MOZ_CRASH("PPC64 SIMD: NYI mulInt64x2");
+}
+
+void MacroAssembler::bitwiseAndNotSimd128(FloatRegister lhs, FloatRegister rhs,
+                                   FloatRegister lhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI bitwiseAndNotSimd128");
+}
+
+void MacroAssembler::bitwiseSelectSimd128(FloatRegister onTrue, FloatRegister onFalse,
+                                   FloatRegister maskDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI bitwiseSelectSimd128");
+}
+
+void MacroAssembler::popcntInt8x16(FloatRegister src, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI popcntInt8x16");
+}
+
+void MacroAssembler::bitmaskInt8x16(FloatRegister src, Register dest,
+                             FloatRegister temp) {
+  MOZ_CRASH("PPC64 SIMD: NYI bitmaskInt8x16");
+}
+
+void MacroAssembler::bitmaskInt16x8(FloatRegister src, Register dest,
+                             FloatRegister temp) {
+  MOZ_CRASH("PPC64 SIMD: NYI bitmaskInt16x8");
+}
+
+void MacroAssembler::bitmaskInt32x4(FloatRegister src, Register dest,
+                             FloatRegister temp) {
+  MOZ_CRASH("PPC64 SIMD: NYI bitmaskInt32x4");
+}
+
+void MacroAssembler::bitmaskInt64x2(FloatRegister src, Register dest,
+                             FloatRegister temp) {
+  MOZ_CRASH("PPC64 SIMD: NYI bitmaskInt64x2");
+}
+
+void MacroAssembler::compareInt64x2(Assembler::Condition cond, FloatRegister rhs,
+                             FloatRegister lhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI compareInt64x2");
+}
+
+void MacroAssembler::compareInt64x2(Assembler::Condition cond, FloatRegister lhs,
+                             FloatRegister rhs, FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI compareInt64x2");
+}
+
+void MacroAssembler::minFloat32x4(FloatRegister rhs, FloatRegister lhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI minFloat32x4");
+}
+
+void MacroAssembler::minFloat32x4(FloatRegister lhs, FloatRegister rhs,
+                           FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI minFloat32x4");
+}
+
+void MacroAssembler::minFloat64x2(FloatRegister rhs, FloatRegister lhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI minFloat64x2");
+}
+
+void MacroAssembler::minFloat64x2(FloatRegister lhs, FloatRegister rhs,
+                           FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI minFloat64x2");
+}
+
+void MacroAssembler::maxFloat32x4(FloatRegister rhs, FloatRegister lhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI maxFloat32x4");
+}
+
+void MacroAssembler::maxFloat32x4(FloatRegister lhs, FloatRegister rhs,
+                           FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI maxFloat32x4");
+}
+
+void MacroAssembler::maxFloat64x2(FloatRegister rhs, FloatRegister lhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI maxFloat64x2");
+}
+
+void MacroAssembler::maxFloat64x2(FloatRegister lhs, FloatRegister rhs,
+                           FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI maxFloat64x2");
+}
+
+void MacroAssembler::unsignedTruncSatFloat32x4ToInt32x4(FloatRegister src,
+                                                 FloatRegister dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI unsignedTruncSatFloat32x4ToInt32x4");
+}
+
+
+void MacroAssembler::extractLaneInt64x2(uint32_t lane, FloatRegister src,
+                                 Register64 dest) {
+  MOZ_CRASH("PPC64 SIMD: NYI extractLaneInt64x2");
+}
+
+void MacroAssembler::replaceLaneInt64x2(unsigned lane, Register64 rhs,
+                                 FloatRegister lhsDest) {
+  MOZ_CRASH("PPC64 SIMD: NYI replaceLaneInt64x2");
+}
+
+
+// x86_shared 3-arg overloads — linker stubs
+
+void MacroAssembler::addFloat32x4(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::addFloat64x2(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::addInt16x8(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::addInt8x16(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::divFloat32x4(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::dotInt8x16Int7x16ThenAdd(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::extractLaneInt16x8(uint32_t lane, FloatRegister src, Register dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::extractLaneInt32x4(uint32_t lane, FloatRegister src, Register dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::extractLaneInt8x16(uint32_t lane, FloatRegister src, Register dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::maxInt16x8(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::maxInt32x4(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::maxInt8x16(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::minInt8x16(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::mulInt32x4(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::narrowInt16x8(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::splatX2(Register64 src, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::subInt32x4(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::swizzleInt8x16(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+
+// More x86_shared 3-arg SIMD stubs
+
+void MacroAssembler::addInt32x4(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::addInt64x2(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::addSatInt16x8(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::addSatInt8x16(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::divFloat64x2(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::minInt16x8(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::minInt32x4(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::mulFloat32x4(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::mulFloat64x2(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::mulInt16x8(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::narrowInt32x4(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::subFloat32x4(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::subFloat64x2(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::subInt16x8(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::subInt64x2(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::subInt8x16(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::subSatInt16x8(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::subSatInt8x16(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::widenDotInt16x8(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+
+
+// Shift and FMA stubs
+
+void MacroAssembler::leftShiftInt8x16(FloatRegister lhs, Register rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::leftShiftInt16x8(FloatRegister lhs, Register rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::leftShiftInt32x4(FloatRegister lhs, Register rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::leftShiftInt64x2(FloatRegister lhs, Register rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::rightShiftInt8x16(FloatRegister lhs, Register rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::rightShiftInt16x8(FloatRegister lhs, Register rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::rightShiftInt32x4(FloatRegister lhs, Register rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::rightShiftInt64x2(FloatRegister lhs, Register rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::unsignedRightShiftInt8x16(FloatRegister lhs, Register rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::unsignedRightShiftInt16x8(FloatRegister lhs, Register rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::unsignedRightShiftInt32x4(FloatRegister lhs, Register rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::unsignedRightShiftInt64x2(FloatRegister lhs, Register rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::fmaFloat32x4(FloatRegister src1, FloatRegister src2, FloatRegister srcDest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
+void MacroAssembler::fmaFloat64x2(FloatRegister src1, FloatRegister src2, FloatRegister srcDest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+
 }  // namespace jit
 }  // namespace js
 

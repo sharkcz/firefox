@@ -97,7 +97,8 @@ static constexpr Register64 ReturnReg64(ReturnReg);
 static constexpr FloatRegister ReturnFloat32Reg{FloatRegisters::f1,
                                                 FloatRegisters::Single};
 static constexpr FloatRegister ReturnDoubleReg = f1;
-static constexpr FloatRegister ReturnSimd128Reg = InvalidFloatReg;
+static constexpr FloatRegister ReturnSimd128Reg{FloatRegisters::f1,
+                                                FloatRegisters::Simd128};
 
 // r16 is non-volatile and non-allocatable, used as a saved scratch.
 static constexpr Register SavedScratchRegister = r16;
@@ -107,7 +108,8 @@ static constexpr Register SecondScratchReg = r12;
 static constexpr FloatRegister ScratchFloat32Reg{FloatRegisters::f0,
                                                  FloatRegisters::Single};
 static constexpr FloatRegister ScratchDoubleReg = f0;
-static constexpr FloatRegister ScratchSimd128Reg = InvalidFloatReg;
+static constexpr FloatRegister ScratchSimd128Reg{FloatRegisters::f0,
+                                                 FloatRegisters::Simd128};
 
 struct ScratchFloat32Scope : public AutoFloatRegisterScope {
   explicit ScratchFloat32Scope(MacroAssembler& masm)
@@ -117,6 +119,11 @@ struct ScratchFloat32Scope : public AutoFloatRegisterScope {
 struct ScratchDoubleScope : public AutoFloatRegisterScope {
   explicit ScratchDoubleScope(MacroAssembler& masm)
       : AutoFloatRegisterScope(masm, ScratchDoubleReg) {}
+};
+
+struct ScratchSimd128Scope : public AutoFloatRegisterScope {
+  explicit ScratchSimd128Scope(MacroAssembler& masm)
+      : AutoFloatRegisterScope(masm, ScratchSimd128Reg) {}
 };
 
 class Assembler;
@@ -1574,6 +1581,7 @@ class Assembler : public AssemblerShared {
 
   // --- Static capability queries.
   static bool SupportsFloatingPoint() { return true; }
+  static bool SupportsWasmSimd() { return true; }
   static bool SupportsUnalignedAccesses() { return true; }
   static bool SupportsFastUnalignedFPAccesses() { return false; }
   static bool SupportsFloat64To16() { return false; }

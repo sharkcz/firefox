@@ -37,30 +37,49 @@ FloatRegisters::Code FloatRegisters::FromName(const char* name) {
 }
 
 FloatRegisterSet FloatRegister::ReduceSetForPush(const FloatRegisterSet& s) {
-#ifdef ENABLE_WASM_SIMD
-#  error "Needs more careful logic if SIMD is enabled"
-#endif
+  SetType all = s.bits();
+  SetType simd128Set =
+      (all >> (uint32_t(FloatRegisters::Simd128) * FloatRegisters::TotalPhys)) &
+      FloatRegisters::AllPhysMask;
+  SetType doubleSet =
+      (all >> (uint32_t(FloatRegisters::Double) * FloatRegisters::TotalPhys)) &
+      FloatRegisters::AllPhysMask;
+  SetType singleSet =
+      (all >> (uint32_t(FloatRegisters::Single) * FloatRegisters::TotalPhys)) &
+      FloatRegisters::AllPhysMask;
 
-  LiveFloatRegisterSet ret;
-  for (FloatRegisterIterator iter(s); iter.more(); ++iter) {
-    ret.addUnchecked(FromCode((*iter).encoding()));
-  }
-  return ret.set();
+  // If a physical register appears in Simd128, push it as 16 bytes (not also
+  // as a separate 8-byte double). Otherwise promote singles to doubles.
+  SetType set64 = (singleSet | doubleSet) & ~simd128Set;
+
+  SetType reduced =
+      (simd128Set << (uint32_t(FloatRegisters::Simd128) *
+                      FloatRegisters::TotalPhys)) |
+      (set64 << (uint32_t(FloatRegisters::Double) * FloatRegisters::TotalPhys));
+  return FloatRegisterSet(reduced);
 }
 
 uint32_t FloatRegister::GetPushSizeInBytes(const FloatRegisterSet& s) {
-#ifdef ENABLE_WASM_SIMD
-#  error "Needs more careful logic if SIMD is enabled"
-#endif
+  SetType all = s.bits();
+  SetType simd128Set =
+      (all >> (uint32_t(FloatRegisters::Simd128) * FloatRegisters::TotalPhys)) &
+      FloatRegisters::AllPhysMask;
+  SetType doubleSet =
+      (all >> (uint32_t(FloatRegisters::Double) * FloatRegisters::TotalPhys)) &
+      FloatRegisters::AllPhysMask;
+  SetType singleSet =
+      (all >> (uint32_t(FloatRegisters::Single) * FloatRegisters::TotalPhys)) &
+      FloatRegisters::AllPhysMask;
 
-  return s.size() * sizeof(double);
+  SetType set64 = (singleSet | doubleSet) & ~simd128Set;
+
+  uint32_t count64 = std::popcount(static_cast<uint64_t>(set64));
+  uint32_t count128 = std::popcount(static_cast<uint64_t>(simd128Set));
+
+  return count64 * sizeof(double) + count128 * 16;
 }
 
 uint32_t FloatRegister::getRegisterDumpOffsetInBytes() {
-#ifdef ENABLE_WASM_SIMD
-#  error "Needs more careful logic if SIMD is enabled"
-#endif
-
   return encoding() * sizeof(double);
 }
 

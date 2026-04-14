@@ -204,9 +204,10 @@ class FloatRegisters {
   // Eight bits: (invalid << 7) | (kind << 5) | encoding
   typedef uint8_t Code;
   typedef FPRegisterID Encoding;
-  typedef uint64_t SetType;
+  // 3 kinds × 32 regs = 96 bits needed. Use __uint128_t.
+  typedef __uint128_t SetType;
 
-  enum Kind : uint8_t { Double, Single, NumTypes };
+  enum Kind : uint8_t { Double, Single, Simd128, NumTypes };
 
   static constexpr Code Invalid = 0x80;
 
@@ -236,16 +237,20 @@ class FloatRegisters {
                                       << (uint32_t(Single) * TotalPhys);
   static const SetType SpreadDouble = SetType(1)
                                       << (uint32_t(Double) * TotalPhys);
-  static const SetType Spread = SpreadSingle | SpreadDouble;
+  static const SetType SpreadSimd128 = SetType(1)
+                                       << (uint32_t(Simd128) * TotalPhys);
+  static const SetType Spread = SpreadSingle | SpreadDouble | SpreadSimd128;
 
   static const SetType AllPhysMask = ((SetType(1) << TotalPhys) - 1);
   static const SetType AllMask = AllPhysMask * Spread;
   static const SetType AllSingleMask = AllPhysMask * SpreadSingle;
   static const SetType AllDoubleMask = AllPhysMask * SpreadDouble;
+  static const SetType AllSimd128Mask = AllPhysMask * SpreadSimd128;
   static const SetType NoneMask = SetType(0);
 
-  // ELFv2: f14-f31 are non-volatile (callee-saved).
-  static const SetType NonVolatileMask =
+  // ELFv2: f14-f31 are non-volatile (callee-saved) for scalar FP.
+  // The upper 64 bits of VSR 0-31 are volatile, so Simd128 view is all-volatile.
+  static const SetType NonVolatilePhysMask =
       SetType((1U << FloatRegisters::f14) | (1U << FloatRegisters::f15) |
               (1U << FloatRegisters::f16) | (1U << FloatRegisters::f17) |
               (1U << FloatRegisters::f18) | (1U << FloatRegisters::f19) |
@@ -254,14 +259,17 @@ class FloatRegisters {
               (1U << FloatRegisters::f24) | (1U << FloatRegisters::f25) |
               (1U << FloatRegisters::f26) | (1U << FloatRegisters::f27) |
               (1U << FloatRegisters::f28) | (1U << FloatRegisters::f29) |
-              (1U << FloatRegisters::f30) | (1U << FloatRegisters::f31)) *
-      Spread;
+              (1U << FloatRegisters::f30) | (1U << FloatRegisters::f31));
+  static const SetType NonVolatileMask =
+      NonVolatilePhysMask * (SpreadSingle | SpreadDouble);
+  // Note: Simd128 intentionally excluded — ELFv2 ABI does not preserve
+  // the upper 64 bits of VSR 0-31.
 
   static const SetType VolatileMask = AllMask & ~NonVolatileMask;
 
   static const SetType WrapperMask = VolatileMask;
 
-  // f0 is the scratch register.
+  // f0 is the scratch register (all three views: single, double, simd128).
   static const SetType NonAllocatableMask =
       (SetType(1) << FloatRegisters::f0) * Spread;
 
@@ -270,6 +278,9 @@ class FloatRegisters {
   union RegisterContent {
     float s;
     double d;
+    // TODO: add uint8_t v128[16] when SIMD register save/restore is
+    // implemented. For now, keeping size at 8 to not break SpillSlotSize
+    // and register dump offset calculations.
   };
 
   static constexpr Encoding encoding(Code c) { return Encoding(c & 31); }
@@ -282,9 +293,10 @@ class FloatRegisters {
   }
 };
 
-static const uint32_t SpillSlotSize =
-    std::max(sizeof(Registers::RegisterContent),
-             sizeof(FloatRegisters::RegisterContent));
+// SpillSlotSize stays at 8 (double) for most spills. SIMD 128-bit spills
+// use 2 consecutive slots. Matching this with ARM64 would require
+// extensive stack frame changes.
+static const uint32_t SpillSlotSize = sizeof(double);
 
 // PPC64 ELFv2 ABI: the callee saves LR at [caller_SP+16], CR at
 // [caller_SP+8], and may save TOC at [caller_SP+24]. Reserve 32 bytes
@@ -318,18 +330,29 @@ struct FloatRegister {
   typedef Codes::SetType SetType;
 
   static uint32_t SetSize(SetType x) {
-    x |= x >> FloatRegisters::TotalPhys;
-    x &= FloatRegisters::AllPhysMask;
-    return std::popcount(x);
+    // Fold all 3 kinds (Single, Double, Simd128) down to physical mask.
+    SetType phys = (x & FloatRegisters::AllPhysMask) |
+                   ((x >> FloatRegisters::TotalPhys) & FloatRegisters::AllPhysMask) |
+                   ((x >> (2 * FloatRegisters::TotalPhys)) & FloatRegisters::AllPhysMask);
+    return std::popcount(static_cast<uint64_t>(phys));
   }
 
+  // __uint128_t helpers for FirstBit/LastBit.
   static uint32_t FirstBit(SetType x) {
     MOZ_ASSERT(x);
-    return std::countr_zero(x);
+    uint64_t lo = static_cast<uint64_t>(x);
+    if (lo) {
+      return std::countr_zero(lo);
+    }
+    return 64 + std::countr_zero(static_cast<uint64_t>(x >> 64));
   }
   static uint32_t LastBit(SetType x) {
     MOZ_ASSERT(x);
-    return std::bit_width(x) - 1;
+    uint64_t hi = static_cast<uint64_t>(x >> 64);
+    if (hi) {
+      return 64 + (std::bit_width(hi) - 1);
+    }
+    return std::bit_width(static_cast<uint64_t>(x)) - 1;
   }
 
  private:
@@ -361,7 +384,7 @@ struct FloatRegister {
   }
   bool isSimd128() const {
     MOZ_ASSERT(!invalid_);
-    return false;
+    return kind_ == FloatRegisters::Simd128;
   }
   bool isInvalid() const { return invalid_; }
 
@@ -373,15 +396,21 @@ struct FloatRegister {
     MOZ_ASSERT(!invalid_);
     return FloatRegister(Encoding(encoding_), FloatRegisters::Double);
   }
-  FloatRegister asSimd128() const { MOZ_CRASH("No SIMD support on PPC64"); }
+  FloatRegister asSimd128() const {
+    MOZ_ASSERT(!invalid_);
+    return FloatRegister(Encoding(encoding_), FloatRegisters::Simd128);
+  }
 
   constexpr uint32_t size() const {
     MOZ_ASSERT(!invalid_);
     if (kind_ == FloatRegisters::Double) {
       return sizeof(double);
     }
-    MOZ_ASSERT(kind_ == FloatRegisters::Single);
-    return sizeof(float);
+    if (kind_ == FloatRegisters::Single) {
+      return sizeof(float);
+    }
+    MOZ_ASSERT(kind_ == FloatRegisters::Simd128);
+    return 16;
   }
 
   constexpr Code code() const {
@@ -459,6 +488,12 @@ template <>
 inline FloatRegister::SetType
 FloatRegister::LiveAsIndexableSet<RegTypeName::Float64>(SetType set) {
   return set & FloatRegisters::AllDoubleMask;
+}
+
+template <>
+inline FloatRegister::SetType
+FloatRegister::LiveAsIndexableSet<RegTypeName::Vector128>(SetType set) {
+  return set & FloatRegisters::AllSimd128Mask;
 }
 
 template <>

@@ -109,7 +109,7 @@ void MoveEmitterPPC64::completeCycle(const MoveOperand& from,
 
 void MoveEmitterPPC64::emit(const MoveResolver& moves) {
   if (moves.numCycles()) {
-    static_assert(SpillSlotSize == 8);
+    static_assert(SpillSlotSize == 16 || SpillSlotSize == 8);
     masm.reserveStack(moves.numCycles() * SpillSlotSize);
     pushedAtCycle_ = masm.framePushed();
   }
