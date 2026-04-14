@@ -57,6 +57,23 @@ ABIArg ABIArgGenerator::next(MIRType type) {
       }
       break;
     }
+    case MIRType::Simd128: {
+      // Pass v128 in FP registers (Simd128 kind). On PPC64 ELFv2, SIMD
+      // values use the same VSR register file as FP args.
+      if (floatRegIndex_ == NumFloatArgRegs) {
+        current_ = ABIArg(stackOffset_);
+        stackOffset_ += 16;
+        break;
+      }
+      current_ = ABIArg(FloatRegister(
+          FloatRegisters::Encoding(FloatRegisters::f1 + floatRegIndex_),
+          FloatRegisters::Simd128));
+      floatRegIndex_++;
+      if (intRegIndex_ < NumIntArgRegs) {
+        intRegIndex_++;
+      }
+      break;
+    }
     default:
       MOZ_CRASH("Unexpected argument type");
   }

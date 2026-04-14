@@ -3218,6 +3218,10 @@ void MacroAssemblerPPC64Compat::wasmLoadImpl(
     case Scalar::Float32:
       as_lfsx(output.fpu(), memoryBase, ptr);
       break;
+    case Scalar::Simd128:
+      asMasm().loadUnalignedSimd128(BaseIndex(memoryBase, ptr, TimesOne),
+                                    output.fpu());
+      break;
     default:
       MOZ_CRASH("unexpected array type");
   }
@@ -3262,6 +3266,10 @@ void MacroAssemblerPPC64Compat::wasmStoreImpl(
       break;
     case Scalar::Float32:
       as_stfsx(value.fpu(), memoryBase, ptr);
+      break;
+    case Scalar::Simd128:
+      asMasm().storeUnalignedSimd128(value.fpu(),
+                                     BaseIndex(memoryBase, ptr, TimesOne));
       break;
     default:
       MOZ_CRASH("unexpected array type");
