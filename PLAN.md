@@ -46,7 +46,7 @@ jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing we
 
 ### Wasm SIMD Implementation Plan
 
-**Status (2026-04-14):** Tiers 0–7 implemented. Core SIMD operations working: load/store/move, splat/extract/replace, bitwise, integer add/sub/mul/min/max/abs/neg/sat/avg/q15, comparisons, shifts, float arithmetic/rounding, int↔float conversions, widen/narrow. Remaining: shuffle/swizzle (Tier 8), extended multiply/pairwise/dot/reduce/bitmask (Tier 9), relaxed SIMD (Tier 10).
+**Status (2026-04-14):** ALL TIERS (0–10) IMPLEMENTED. All ~280 MacroAssembler methods, all 18 CodeGenerator visit methods, and all 11 Lowering visit methods are implemented. No `MOZ_CRASH("PPC64: NYI")` stubs remain in the Lowering/CodeGenerator pipeline. Only `default:` cases in switch statements remain for defense-in-depth.
 
 **Critical fixes applied during Tier 0:**
 - `Safepoints.cpp`: Added PPC64 `__uint128_t` serialization for 128-bit `FloatRegisters::SetType` (was hitting `MOZ_CRASH` during Ion compilation)
@@ -66,7 +66,7 @@ jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing we
 
 - **Baseline min/max returns wrong values:** The 5-arg `minFloat32x4`/`maxFloat32x4`/`minFloat64x2`/`maxFloat64x2` overloads (with temp1/temp2) called by the Rabaldr baseline compiler produce incorrect results (e.g., `fmin(3,2)` returns 11). The 3-arg overloads (used by Ion) are correct. Root cause suspected: the 5-arg implementations may not be linking/compiling correctly, or the baseline compiler is calling into stale/wrong code. The NaN fixup logic in these overloads uses `as_xvmindp(dest,lhs,rhs)` + `as_xvadddp(temp1,lhs,rhs)` + `as_xvcmpeqdp(temp2,temp1,temp1)` + `as_xxsel(dest,temp1,dest,temp2)` — the sequence itself is correct but needs verification on hardware. This is a **P0 bug** that must be fixed before shipping.
 
-**Test status (release build, 2026-04-14):** 17 unique wasm/simd test files still failing (82 variant failures). All failures are due to missing Tier 8-10 operations (shuffle, swizzle, extended multiply, bitmask, etc.). Non-SIMD tests: 2 consistent Ion bailout failures (pre-existing) + occasional intermittent.
+**Test status (release build, 2026-04-14):** 17 unique wasm/simd test files still failing (80 variant failures). All tiers implemented — remaining failures are due to: (1) the baseline min/max P0 bug, (2) arch-specific tests that skip/fail by design (pmaddubsw-x64, volatile-high-bits-arm64), (3) tests hitting edge cases in NaN handling or other subtle semantics. Non-SIMD tests: 2 consistent Ion bailout failures (pre-existing) + occasional intermittent.
 
 **Target:** PPC64LE only. On LE, register lane order matches Wasm SIMD's LE convention — standard VSX loads/stores produce correct results without byte-swap.
 
@@ -74,15 +74,24 @@ jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing we
 
 **AltiVec/VSX fitness:** Strong but requires VMX↔VSX register bridging. VSX instructions (float arith, bitwise, compare) work directly with FPR-based SIMD registers. VMX instructions (integer arith, shifts, widen/narrow) require copy to VR space (+3 instructions per op). Native FMA available (`xvmaddmsp`/`xvmaddmdp`). Main gaps: no i64x2 multiply (scalar GPR fallback), bitmask extraction needs multi-instruction sequence, min/max NaN semantics differ from Wasm (PPC returns non-NaN, Wasm wants NaN propagation — requires fixup with temp registers).
 
-**Scope:** 3 files, ~280 stubs total:
+**Implementation scope (completed):**
 
-| File | Stubs | Role |
-|------|------:|------|
-| `MacroAssembler-ppc64-inl.h` | ~170 | Emit VMX/VSX instructions |
+| File | Methods | Role |
+|------|--------:|------|
+| `MacroAssembler-ppc64-inl.h` | ~280 | Emit VMX/VSX instructions |
 | `CodeGenerator-ppc64.cpp` | 18 | Dispatch `simdOp()` → masm calls |
 | `Lowering-ppc64.cpp` | 11 | MIR→LIR, register allocation |
+| `Assembler-ppc64.h/.cpp` | ~80 | VMX/VSX instruction encodings |
+| `Safepoints.cpp` | 1 | 128-bit SetType serialization |
+| `Architecture-ppc64.h/.cpp` | — | RegisterContent v128, dump offsets |
 
-#### Tier 0: Plumbing (load/store/move/constant)
+**Remaining work:**
+1. Fix the baseline min/max P0 bug (5-arg overloads produce wrong results)
+2. Debug the 17 failing wasm/simd test files to identify and fix remaining issues
+3. Run wasm spec tests (`wasm/spec/spec/simd_*`) to verify correctness
+4. Performance optimization: reduce VMX copy-through-VR overhead for hot paths
+
+#### Tier 0: Plumbing (load/store/move/constant) [DONE]
 
 Everything else depends on these. 0 tests pass without them.
 
@@ -95,7 +104,7 @@ Everything else depends on these. 0 tests pass without them.
 | `storeUnalignedSimd128(BaseIndex)` | same + index calc | |
 | `loadConstantSimd128` | load from constant pool | `lxvd2x` from rodata |
 
-#### Tier 1: Splat + Extract + Replace Lane
+#### Tier 1: Splat + Extract + Replace Lane [DONE]
 
 Unlocks: `js-api.js`, `select.js`, partial `ad-hack` tests.
 
@@ -121,7 +130,7 @@ Unlocks: `js-api.js`, `select.js`, partial `ad-hack` tests.
 | `replaceLaneFloat32x4` | `xscvdpspn`+`xxinsertw` |
 | `replaceLaneFloat64x2` | `xxpermdi` |
 
-#### Tier 2: Bitwise + Integer Add/Sub
+#### Tier 2: Bitwise + Integer Add/Sub [DONE]
 
 Unlocks: `ad-hack-simple-binops*`, more `ad-hack` variants.
 
@@ -142,7 +151,7 @@ Unlocks: `ad-hack-simple-binops*`, more `ad-hack` variants.
 | subSatInt8x16, subSatInt16x8 | `vsubsbs`, `vsubshs` |
 | unsignedSubSatInt8x16/16x8 | `vsububs`, `vsubuhs` |
 
-#### Tier 3: Integer Mul, Min/Max, Abs/Neg
+#### Tier 3: Integer Mul, Min/Max, Abs/Neg [DONE]
 
 Unlocks: remaining `ad-hack*`, `ad-hack-extra`.
 
@@ -160,7 +169,7 @@ Unlocks: remaining `ad-hack*`, `ad-hack-extra`.
 | unsignedAverageInt8x16/16x8 | `vavgub`, `vavguh` |
 | q15MulrSatInt16x8 | Synthetic: multiply high + adjust |
 
-#### Tier 4: Comparisons
+#### Tier 4: Comparisons [DONE]
 
 Unlocks: `cmp-bitselect.js`.
 
@@ -173,7 +182,7 @@ Unlocks: `cmp-bitselect.js`.
 | compareFloat32x4 | `xvcmpeqsp`, `xvcmpgtsp`, `xvcmpgesp` |
 | compareFloat64x2 | `xvcmpeqdp`, `xvcmpgtdp`, `xvcmpgedp` |
 
-#### Tier 5: Shifts
+#### Tier 5: Shifts [DONE]
 
 Unlocks: many compound operations, `ad-hack-simple-unops`.
 
@@ -187,7 +196,7 @@ Unlocks: many compound operations, `ad-hack-simple-unops`.
 | concatAndRightShiftSimd128 | Synthetic: concat + shift |
 | rotateRightSimd128 | Synthetic via shift pair |
 
-#### Tier 6: Float Arithmetic
+#### Tier 6: Float Arithmetic [DONE]
 
 Unlocks: float-heavy `ad-hack` variants.
 
@@ -209,7 +218,7 @@ Unlocks: float-heavy `ad-hack` variants.
 | truncFloat32x4/64x2 | `xvrspiz`, `xvrdpiz` |
 | nearestFloat32x4/64x2 | `xvrspic`, `xvrdpic` |
 
-#### Tier 7: Conversions + Widen/Narrow
+#### Tier 7: Conversions + Widen/Narrow [DONE]
 
 Unlocks: conversion tests in `ad-hack`.
 
@@ -233,7 +242,7 @@ Unlocks: conversion tests in `ad-hack`.
 | unsignedNarrowInt16x8/32x4 | `vpkshus`, `vpkswus` |
 | zeroExtend variants (6) | `vmrg*` + zero vector |
 
-#### Tier 8: Shuffle/Swizzle/Permute
+#### Tier 8: Shuffle/Swizzle/Permute [DONE]
 
 Unlocks: `ad-hack` shuffle variants, `baseline-bug1636235.js`.
 
@@ -247,7 +256,7 @@ Unlocks: `ad-hack` shuffle variants, `baseline-bug1636235.js`.
 | reverseInt16x8/32x4/64x2 | `vperm` with reverse pattern |
 | interleaveHigh/LowInt* (8) | `vmrghb/h/w`, `vmrglb/h/w`, `xxmrghd`, `xxmrgld` |
 
-#### Tier 9: Extended Multiply + Pairwise + Dot + Reduce
+#### Tier 9: Extended Multiply + Pairwise + Dot + Reduce [DONE]
 
 Unlocks: `ion-bug1688262.js`, `simd-partial-oob-store.js`.
 
@@ -268,7 +277,7 @@ Unlocks: `ion-bug1688262.js`, `simd-partial-oob-store.js`.
 | loadLaneSimd128 | Load scalar + insert into lane |
 | storeLaneSimd128 | Extract lane + store scalar |
 
-#### Tier 10: Relaxed SIMD
+#### Tier 10: Relaxed SIMD [DONE]
 
 Unlocks: `relaxed-fma.js`, `bug1946618.js`.
 
@@ -282,33 +291,40 @@ Unlocks: `relaxed-fma.js`, `bug1946618.js`.
 | swizzleInt8x16Relaxed | `vperm` (no OOB check needed) |
 | q15MulrInt16x8Relaxed | Same as saturating version |
 
-#### Lowering + CodeGenerator (parallel with MacroAssembler)
+#### Lowering + CodeGenerator [DONE]
 
-**Lowering (11 methods):** Each creates an LIR node with register constraints. Pattern: extract operands from MIR, pick temps based on `simdOp()`, call `define()`.
+**Lowering (11/11 methods):** All implemented. Each creates an LIR node with register constraints.
 
-| Method | LIR Node(s) |
-|--------|-------------|
-| `visitWasmTernarySimd128` | `LWasmTernarySimd128` |
-| `visitWasmBinarySimd128` | `LWasmBinarySimd128` |
-| `visitWasmBinarySimd128WithConstant` | `LWasmBinarySimd128WithConstant` |
-| `visitWasmShiftSimd128` | `LWasmConstantShiftSimd128` / `LWasmVariableShiftSimd128` |
-| `visitWasmShuffleSimd128` | `LWasmShuffleSimd128` |
-| `visitWasmReplaceLaneSimd128` | `LWasmReplaceLaneSimd128` / `LWasmReplaceInt64LaneSimd128` |
-| `visitWasmScalarToSimd128` | `LWasmScalarToSimd128` / `LWasmInt64ToSimd128` |
-| `visitWasmUnarySimd128` | `LWasmUnarySimd128` |
-| `visitWasmReduceSimd128` | `LWasmReduceSimd128` / `LWasmReduceSimd128ToInt64` |
-| `visitWasmLoadLaneSimd128` | `LWasmLoadLaneSimd128` |
-| `visitWasmStoreLaneSimd128` | `LWasmStoreLaneSimd128` |
+| Method | LIR Node(s) | Implemented |
+|--------|-------------|-------------|
+| `visitWasmTernarySimd128` | `LWasmTernarySimd128` | Tier 2 |
+| `visitWasmBinarySimd128` | `LWasmBinarySimd128` | Tier 2 |
+| `visitWasmBinarySimd128WithConstant` | `LWasmBinarySimd128WithConstant` | Final |
+| `visitWasmShiftSimd128` | `LWasmConstantShiftSimd128` / `LWasmVariableShiftSimd128` | Tier 5 |
+| `visitWasmShuffleSimd128` | `LWasmShuffleSimd128` | Tier 8 |
+| `visitWasmReplaceLaneSimd128` | `LWasmReplaceLaneSimd128` / `LWasmReplaceInt64LaneSimd128` | Tier 1 |
+| `visitWasmScalarToSimd128` | `LWasmScalarToSimd128` / `LWasmInt64ToSimd128` | Tier 1 |
+| `visitWasmUnarySimd128` | `LWasmUnarySimd128` | Tier 3 |
+| `visitWasmReduceSimd128` | `LWasmReduceSimd128` / `LWasmReduceSimd128ToInt64` | Tier 1 |
+| `visitWasmLoadLaneSimd128` | `LWasmLoadLaneSimd128` | Final |
+| `visitWasmStoreLaneSimd128` | `LWasmStoreLaneSimd128` | Final |
 
-**CodeGenerator (18 methods):** Each switches on `ins->simdOp()` and calls the corresponding `masm.*()` method.
+**CodeGenerator (18/18 methods):** All implemented. Each switches on `ins->simdOp()` or `ins->mir()->simdOp()` and calls the corresponding `masm.*()` method. Total ~50 SimdOp dispatch cases across all handlers.
 
-#### Implementation order
+#### Implementation history
 
-1. **Tier 0+1** first — proves end-to-end plumbing, gets `js-api.js` and `select.js` passing
-2. **Tier 2+3+4+5** — unlocks bulk of `ad-hack*` tests (largest test group)
-3. **Tier 6+7** — float ops + conversions
-4. **Tier 8+9** — shuffle/permute/reduce
-5. **Tier 10** — relaxed SIMD (smallest set, mostly reuses earlier work)
+| Commit | Tier | Operations |
+|--------|------|-----------|
+| `d2fea0ed` | 0 | Load/store/move/constant + foundation fixes |
+| `037c0b62` | 1 | Splat, extract lane, replace lane |
+| `1a70920f` | 2 | Bitwise ops + integer add/sub |
+| `001396ee` | 3 | Integer mul, min/max, abs/neg, avg, q15 |
+| `9a608576` | 4 | Integer and float comparisons |
+| `9ba1e18c` | 5 | Element and whole-vector shifts |
+| `9562ee9e` | 6+7 | Float arithmetic + conversions/widen/narrow |
+| `b81964fd` | 8+9 | Shuffle/swizzle/permute + extended ops |
+| `fa7ead1f` | 10 | Relaxed SIMD + FMA/FNMA |
+| `08fecf63` | — | Complete Lowering + CodeGenerator (loadLane, storeLane, binaryWithConstant, signReplication, reduceAndBranch, visitSimd128) |
 
 ### Resolved Browser Bugs (2026-04-13)
 
