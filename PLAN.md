@@ -93,14 +93,22 @@ All 39 wasm/simd tests **PASSED ALL** on ARM64 (Fedora 43, aarch64). ARM64 debug
 
 Non-SIMD tests: 2 consistent Ion bailout failures (PPC64-specific).
 
-**ion/bug1762343 and ion/bug1897792 — root cause analysis:**
-The bug is in Ion-GENERATED CODE (not runtime support). Values in range [-128, 127] work correctly; values outside this range produce 0. This strongly suggests an `int8_t` truncation somewhere in the PPC64 code generator. Key reproduction conditions:
-- Requires `--no-threads` (on-thread Ion compilation)
-- Requires a function reference captured as a local (changes register allocation)
-- `PushRegsInMask`/`PopRegsInMask` symmetry verified — save/restore is correct
-- Safepoint layout verified — offsets match push layout
-- NOT a SIMD issue — general Ion codegen path
-- Needs debug build with `IONFLAGS=codegen` to dump the generated instructions and identify the truncation
+**ion/bug1762343 and ion/bug1897792 — FIXED:**
+Root cause: `stxvx` on PPC64 LE stores the scalar double (VSR bits[0:63]) at bytes 8-15 of the target address, NOT bytes 0-7. The `RegisterContent` union has `double d` at offset 0 (bytes 0-7). When `PushRegsInMask` used `stxvx` (16-byte VSR store) to save FP registers during bailout, the double ended up at bytes 8-15 of each 16-byte slot. The bailout recovery read bytes 0-7 (which were 0), causing all FP values to appear as 0.
+
+Fix: Use `stfd`/`lfd` (8-byte double store/load) instead of `stxvx`/`lxvx` in `PushRegsInMask`, `PopRegsInMaskIgnore`, and `storeRegsInMask`. The 16-byte `RegisterContent` slot provides space, but only the first 8 bytes are used for the scalar double.
+
+**Lesson learned:** On PPC64 LE, `stxvx` and `stfd` store the scalar double at DIFFERENT byte positions within the same memory range. `stfd` stores at bytes 0-7 (standard LE). `stxvx` stores the full 128-bit VSR where the scalar part (BE doubleword 0) goes to bytes 8-15 (LE "high" half). This asymmetry means you CANNOT use `stxvx` to save a register and then read it back as a `double` at offset 0 — you get the wrong 8 bytes. Always use `stfd`/`lfd` for scalar FP save/restore, even when the register has a Simd128 alias.
+
+**Debugging approach that found the root cause:**
+1. Built the debug+opt SM shell (required merging upstream + wrapping SIMD-only defs in `#ifdef ENABLE_WASM_SIMD`)
+2. Used `IONFLAGS=regalloc` to verify register allocation was correct (identical to ARM64)
+3. Set GDB breakpoint at `js::jit::Bailout` — f1 had the correct value at entry
+4. Examined the bailout frame dump: `x/16bx (char*)sp + 16` showed the double at bytes 8-15 instead of 0-7
+5. Identified `stxvx` LE byte order as the culprit
+6. Switched to `stfd`/`lfd` — both bugs fixed
+
+The initial -128/127 threshold hypothesis was a RED HERRING — small values happened to work because 0 stored at bytes 0-7 interpreted as a double is 0.0, and int32 values in [-128,127] are loaded via a different path that doesn't go through FP registers.
 
 **Target:** PPC64LE only. On LE, register lane order matches Wasm SIMD's LE convention — standard VSX loads/stores produce correct results without byte-swap.
 
