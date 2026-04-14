@@ -615,10 +615,9 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 
 | Category | Variants | Tests | Notes |
 |----------|----------|-------|-------|
-| Bug 2 (bailout loop) | 2-3 | compare-select-i32-i64.js | Debug-only, intermittent |
 | wasm/gc/cast-abstract | 4 | wasm/gc/cast-abstract.js | Debug-only, SIGSEGV in GC downcast |
 | oomTest crashes | 2 | bug1532265.js, bug1994989.js | Debug-only, OOM interaction |
-| **Total** | **8-9** | **4 unique tests** | |
+| **Total** | **6** | **3 unique tests** | |
 
 **jstest results (debug+opt):** PASS except pre-existing non-PPC64 regressions (JSPI feature flag, Intl locale data, RegExp unicode data).
 
@@ -626,9 +625,9 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 
 ### Known Bugs (Open)
 
-#### Bug 2: Ion bailout loop with off-thread compilation [PARTIALLY FIXED]
+#### Bug 2: Ion bailout loop with off-thread compilation [FIXED]
 
-**Status:** visitAddI/SubI `extsw` fix applied (`4f34e6f4f78a`), FlushExecutionContext `isync` fix applied (`bcc1afea5889`). Fixes sunspider/check-access-binary-trees.js. Remaining failures in wasm tests (compare-select-i32-i64.js, conversion.js, conversions.wast.js, bug1762899.js) are all the same bailout loop pattern.
+**Status:** FIXED. Root cause was the same `stxvx` LE byte-order bug in `PushRegsInMask`/`PopRegsInMask` that caused Bug 1. The `stfd`/`lfd` fix (`767ec3ffe333` commit range) resolved bailout frame corruption. All 4 test files now PASSED ALL on debug+opt (2026-04-15): compare-select-i32-i64.js (8/8), conversion.js (8/8), conversions.wast.js (7/7), bug1762899.js (6/6). Earlier fixes: visitAddI/SubI `extsw` (`4f34e6f4f78a`), FlushExecutionContext `isync` (`bcc1afea5889`).
 
 **Symptom:** Ion compiles with `MBail` nodes (empty IC data from fallback stubs with entered-count=0), bails out ~10 times, recompiles with higher warmup, eventually crashes at a garbage PC (jump to corrupted function pointer via `mtctr r12; bctrl`).
 
@@ -661,7 +660,7 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 - ICache flush verified correct: `FlushICache` does `dcbst+sync+icbi+isync`; `FlushExecutionContext` does `isync` (local) or `membarrier` (all threads).
 - The bailout crash IS debug-only for the original 4 tests (they pass in release).
 
-**Tests affected (debug only, bailout loop):** compare-select-i32-i64.js (2-3 variants, intermittent). conversion.js, conversions.wast.js, bug1762899.js are now FIXED.
+**Tests affected:** ALL FIXED (2026-04-15). compare-select-i32-i64.js (8/8), conversion.js (8/8), conversions.wast.js (7/7), bug1762899.js (6/6) — all PASSED ALL on debug+opt build.
 
 ### Phase 3f: WASM Bug Fixes [DONE]
 
