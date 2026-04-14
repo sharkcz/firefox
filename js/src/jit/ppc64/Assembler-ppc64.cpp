@@ -1650,7 +1650,31 @@ DEF_VMX_VVV(vpkshus) DEF_VMX_VVV(vpkswus)
 DEF_VMX_VVV(vpkuhum) DEF_VMX_VVV(vpkuwum)
 DEF_VMX_VVV(vmrghb) DEF_VMX_VVV(vmrghh) DEF_VMX_VVV(vmrghw)
 DEF_VMX_VVV(vmrglb) DEF_VMX_VVV(vmrglh) DEF_VMX_VVV(vmrglw)
+DEF_VMX_VVV(vmulesb) DEF_VMX_VVV(vmulosb)
+DEF_VMX_VVV(vmuleub) DEF_VMX_VVV(vmuloub)
+DEF_VMX_VVV(vmulesh) DEF_VMX_VVV(vmulosh)
+DEF_VMX_VVV(vmuleuh) DEF_VMX_VVV(vmulouh)
+DEF_VMX_VVV(vmulesw) DEF_VMX_VVV(vmulosw)
+DEF_VMX_VVV(vmuleuw) DEF_VMX_VVV(vmulouw)
 #undef DEF_VMX_VVV
+
+// VMX unary (redefine macro for these)
+#define DEF_VMX_UNARY2(op) \
+  BufferOffset Assembler::as_##op(uint8_t vrt, uint8_t vrb) { \
+    MOZ_ASSERT(vrt < 32 && vrb < 32); \
+    spew(#op "\tvr%d,vr%d", vrt, vrb); \
+    return writeInst(PPC_##op | vrt << 21 | vrb << 11); \
+  }
+DEF_VMX_UNARY2(vpopcntb)
+#undef DEF_VMX_UNARY2
+
+// vperm VA-form: (4<<26) | VRT<<21 | VRA<<16 | VRB<<11 | VRC<<6 | XO
+BufferOffset Assembler::as_vperm(uint8_t vrt, uint8_t vra, uint8_t vrb,
+                                 uint8_t vrc) {
+  MOZ_ASSERT(vrt < 32 && vra < 32 && vrb < 32 && vrc < 32);
+  spew("vperm\tvr%d,vr%d,vr%d,vr%d", vrt, vra, vrb, vrc);
+  return writeInst(PPC_vperm | vrt << 21 | vra << 16 | vrb << 11 | vrc << 6);
+}
 
 // VA-form ternary VMX: (4<<26) | VRT<<21 | VRA<<16 | VRB<<11 | VRC<<6 | XO(6-bit)
 BufferOffset Assembler::as_vmladduhm(uint8_t vrt, uint8_t vra, uint8_t vrb,

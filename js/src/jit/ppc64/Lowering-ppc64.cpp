@@ -902,7 +902,12 @@ void LIRGenerator::visitWasmShiftSimd128(MWasmShiftSimd128* ins) {
   }
 }
 void LIRGenerator::visitWasmShuffleSimd128(MWasmShuffleSimd128* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(ins->type() == MIRType::Simd128);
+  auto* lir = new (alloc()) LWasmShuffleSimd128(
+      useRegisterAtStart(ins->lhs()), useRegisterAtStart(ins->rhs()),
+      ins->shuffle().shuffleOp.valueOr(SimdShuffleOp::SHUFFLE_BLEND_8x16),
+      ins->shuffle().control);
+  define(lir, ins);
 }
 void LIRGenerator::visitWasmReplaceLaneSimd128(MWasmReplaceLaneSimd128* ins) {
   MOZ_ASSERT(ins->type() == MIRType::Simd128);

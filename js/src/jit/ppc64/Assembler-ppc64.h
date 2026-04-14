@@ -642,6 +642,22 @@ enum PPCOpcodes {
   PPC_vminuw = 0x10000282,
   PPC_vmladduhm = 0x10000022,
   PPC_vmuluwm = 0x10000089,
+  PPC_vmulesb = 0x10000308,
+  PPC_vmuleub = 0x10000208,
+  PPC_vmulesh = 0x10000348,
+  PPC_vmuleuh = 0x10000248,
+  PPC_vmulesw = 0x10000388,
+  PPC_vmuleuw = 0x10000288,
+  PPC_vmulosb = 0x10000108,
+  PPC_vmuloub = 0x10000008,
+  PPC_vmulosh = 0x10000148,
+  PPC_vmulouh = 0x10000048,
+  PPC_vmulosw = 0x10000188,
+  PPC_vmulouw = 0x10000088,
+  PPC_vmsumshm = 0x10000028,
+  PPC_vmsumuhm = 0x10000026,
+  PPC_vperm = 0x1000002B,
+  PPC_vpopcntb = 0x10000703,
   PPC_vinsertb = 0x1000030D,
   PPC_vinsertd = 0x100003CD,
   PPC_vinserth = 0x1000034D,
@@ -1822,6 +1838,23 @@ class Assembler : public AssemblerShared {
   BufferOffset as_vmrglb(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmrglh(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmrglw(uint8_t vrt, uint8_t vra, uint8_t vrb);
+
+
+  // VMX extended multiply (VR0-31 only).
+  BufferOffset as_vmulesb(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmulosb(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmuleub(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmuloub(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmulesh(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmulosh(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmuleuh(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmulouh(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmulesw(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmulosw(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmuleuw(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmulouw(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vpopcntb(uint8_t vrt, uint8_t vrb);
+  BufferOffset as_vperm(uint8_t vrt, uint8_t vra, uint8_t vrb, uint8_t vrc);
 
   // VA-form ternary VMX instructions.
   BufferOffset as_vmladduhm(uint8_t vrt, uint8_t vra, uint8_t vrb,
