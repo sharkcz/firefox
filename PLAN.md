@@ -91,7 +91,16 @@ All 39 wasm/simd tests **PASSED ALL** on ARM64 (Fedora 43, aarch64). ARM64 debug
 
 **Total bugs fixed: 28 across 24 commits.**
 
-Non-SIMD tests: 2 consistent Ion bailout failures (PPC64-specific, from Simd128 register infrastructure).
+Non-SIMD tests: 2 consistent Ion bailout failures (PPC64-specific).
+
+**ion/bug1762343 and ion/bug1897792 — root cause analysis:**
+The bug is in Ion-GENERATED CODE (not runtime support). Values in range [-128, 127] work correctly; values outside this range produce 0. This strongly suggests an `int8_t` truncation somewhere in the PPC64 code generator. Key reproduction conditions:
+- Requires `--no-threads` (on-thread Ion compilation)
+- Requires a function reference captured as a local (changes register allocation)
+- `PushRegsInMask`/`PopRegsInMask` symmetry verified — save/restore is correct
+- Safepoint layout verified — offsets match push layout
+- NOT a SIMD issue — general Ion codegen path
+- Needs debug build with `IONFLAGS=codegen` to dump the generated instructions and identify the truncation
 
 **Target:** PPC64LE only. On LE, register lane order matches Wasm SIMD's LE convention — standard VSX loads/stores produce correct results without byte-swap.
 
