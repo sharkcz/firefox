@@ -1602,6 +1602,8 @@ DEF_VSX_BIN(xvmulsp) DEF_VSX_BIN(xvmuldp)
 DEF_VSX_BIN(xvdivsp) DEF_VSX_BIN(xvdivdp)
 DEF_VSX_BIN(xvminsp) DEF_VSX_BIN(xvmindp)
 DEF_VSX_BIN(xvmaxsp) DEF_VSX_BIN(xvmaxdp)
+DEF_VSX_BIN(xvmaddasp) DEF_VSX_BIN(xvmaddadp)
+DEF_VSX_BIN(xvnmsubasp) DEF_VSX_BIN(xvnmsubadp)
 #undef DEF_VSX_BIN
 
 // VSX unary (XX2-form): op | xt<<21 | xb<<11 | XO<<2

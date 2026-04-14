@@ -728,6 +728,8 @@ enum PPCOpcodes {
   PPC_xvcvuxwsp = 0xF00002A0,
   PPC_xvdivdp = 0xF00003C0,
   PPC_xvdivsp = 0xF00002C0,
+  PPC_xvmaddadp = 0xF0000308,
+  PPC_xvmaddasp = 0xF0000208,
   PPC_xvmaxdp = 0xF0000388,
   PPC_xvmaxsp = 0xF0000288,
   PPC_xvmindp = 0xF0000348,
@@ -735,6 +737,8 @@ enum PPCOpcodes {
   PPC_xvmuldp = 0xF0000380,
   PPC_xvmulsp = 0xF0000280,
   PPC_xvnegdp = 0xF00007E4,
+  PPC_xvnmsubadp = 0xF0000788,
+  PPC_xvnmsubasp = 0xF0000688,
   PPC_xvnegsp = 0xF00006E4,
   PPC_xvrdpic = 0xF0000334,
   PPC_xvrdpim = 0xF0000364,
@@ -1802,6 +1806,8 @@ class Assembler : public AssemblerShared {
   DECL_VSX_BIN(xvdivsp) DECL_VSX_BIN(xvdivdp)
   DECL_VSX_BIN(xvminsp) DECL_VSX_BIN(xvmindp)
   DECL_VSX_BIN(xvmaxsp) DECL_VSX_BIN(xvmaxdp)
+  DECL_VSX_BIN(xvmaddasp) DECL_VSX_BIN(xvmaddadp)
+  DECL_VSX_BIN(xvnmsubasp) DECL_VSX_BIN(xvnmsubadp)
 #undef DECL_VSX_BIN
 #define DECL_VSX_UN(op) \
   BufferOffset as_##op(FloatRegister xt, FloatRegister xb);

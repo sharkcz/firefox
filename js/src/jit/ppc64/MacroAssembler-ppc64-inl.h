@@ -3783,8 +3783,8 @@ void MacroAssembler::reverseInt64x2(FloatRegister src, FloatRegister dest) {
 }
 
 void MacroAssembler::swizzleInt8x16Relaxed(FloatRegister lhs, FloatRegister rhs,
-                                    FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI swizzleInt8x16Relaxed");
+                                           FloatRegister dest) {
+  swizzleInt8x16(lhs, rhs, dest);
 }
 
 void MacroAssembler::extMulLowInt8x16(FloatRegister lhs, FloatRegister rhs,
@@ -4406,23 +4406,23 @@ void MacroAssembler::unsignedTruncSatFloat64x2ToInt32x4(FloatRegister src,
 }
 
 void MacroAssembler::truncFloat32x4ToInt32x4Relaxed(FloatRegister src,
-                                             FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI truncFloat32x4ToInt32x4Relaxed");
+                                                          FloatRegister dest) {
+  truncSatFloat32x4ToInt32x4(src, dest);
 }
 
 void MacroAssembler::unsignedTruncFloat32x4ToInt32x4Relaxed(FloatRegister src,
-                                                     FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI unsignedTruncFloat32x4ToInt32x4Relaxed");
+                                                                  FloatRegister dest) {
+  unsignedTruncSatFloat32x4ToInt32x4(src, dest);
 }
 
 void MacroAssembler::truncFloat64x2ToInt32x4Relaxed(FloatRegister src,
-                                             FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI truncFloat64x2ToInt32x4Relaxed");
+                                                    FloatRegister dest) {
+  truncSatFloat64x2ToInt32x4(src, dest, ScratchSimd128Reg);
 }
 
 void MacroAssembler::unsignedTruncFloat64x2ToInt32x4Relaxed(FloatRegister src,
-                                                     FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI unsignedTruncFloat64x2ToInt32x4Relaxed");
+                                                            FloatRegister dest) {
+  unsignedTruncSatFloat64x2ToInt32x4(src, dest, ScratchSimd128Reg);
 }
 
 void MacroAssembler::convertFloat64x2ToFloat32x4(FloatRegister src,
@@ -4642,17 +4642,18 @@ void MacroAssembler::nearestFloat64x2(FloatRegister src, FloatRegister dest) {
 }
 
 void MacroAssembler::fnmaFloat32x4(FloatRegister src1, FloatRegister src2,
-                            FloatRegister srcDest) {
-  MOZ_CRASH("PPC64 SIMD: NYI fnmaFloat32x4");
+                                   FloatRegister srcDest) {
+  as_xvnmsubasp(srcDest, src1, src2);
 }
 
 void MacroAssembler::fnmaFloat64x2(FloatRegister src1, FloatRegister src2,
-                            FloatRegister srcDest) {
-  MOZ_CRASH("PPC64 SIMD: NYI fnmaFloat64x2");
+                                   FloatRegister srcDest) {
+  as_xvnmsubadp(srcDest, src1, src2);
 }
 
-void MacroAssembler::minFloat32x4Relaxed(FloatRegister src, FloatRegister srcDest) {
-  MOZ_CRASH("PPC64 SIMD: NYI minFloat32x4Relaxed");
+void MacroAssembler::minFloat32x4Relaxed(FloatRegister src,
+                                           FloatRegister srcDest) {
+  as_xvminsp(srcDest, srcDest, src);
 }
 
 void MacroAssembler::minFloat32x4Relaxed(FloatRegister lhs, FloatRegister rhs,
@@ -4660,8 +4661,9 @@ void MacroAssembler::minFloat32x4Relaxed(FloatRegister lhs, FloatRegister rhs,
   MOZ_CRASH("PPC64 SIMD: NYI minFloat32x4Relaxed");
 }
 
-void MacroAssembler::maxFloat32x4Relaxed(FloatRegister src, FloatRegister srcDest) {
-  MOZ_CRASH("PPC64 SIMD: NYI maxFloat32x4Relaxed");
+void MacroAssembler::maxFloat32x4Relaxed(FloatRegister src,
+                                           FloatRegister srcDest) {
+  as_xvmaxsp(srcDest, srcDest, src);
 }
 
 void MacroAssembler::maxFloat32x4Relaxed(FloatRegister lhs, FloatRegister rhs,
@@ -4669,8 +4671,9 @@ void MacroAssembler::maxFloat32x4Relaxed(FloatRegister lhs, FloatRegister rhs,
   MOZ_CRASH("PPC64 SIMD: NYI maxFloat32x4Relaxed");
 }
 
-void MacroAssembler::minFloat64x2Relaxed(FloatRegister src, FloatRegister srcDest) {
-  MOZ_CRASH("PPC64 SIMD: NYI minFloat64x2Relaxed");
+void MacroAssembler::minFloat64x2Relaxed(FloatRegister src,
+                                           FloatRegister srcDest) {
+  as_xvmindp(srcDest, srcDest, src);
 }
 
 void MacroAssembler::minFloat64x2Relaxed(FloatRegister lhs, FloatRegister rhs,
@@ -4678,8 +4681,9 @@ void MacroAssembler::minFloat64x2Relaxed(FloatRegister lhs, FloatRegister rhs,
   MOZ_CRASH("PPC64 SIMD: NYI minFloat64x2Relaxed");
 }
 
-void MacroAssembler::maxFloat64x2Relaxed(FloatRegister src, FloatRegister srcDest) {
-  MOZ_CRASH("PPC64 SIMD: NYI maxFloat64x2Relaxed");
+void MacroAssembler::maxFloat64x2Relaxed(FloatRegister src,
+                                           FloatRegister srcDest) {
+  as_xvmaxdp(srcDest, srcDest, src);
 }
 
 void MacroAssembler::maxFloat64x2Relaxed(FloatRegister lhs, FloatRegister rhs,
@@ -4687,9 +4691,10 @@ void MacroAssembler::maxFloat64x2Relaxed(FloatRegister lhs, FloatRegister rhs,
   MOZ_CRASH("PPC64 SIMD: NYI maxFloat64x2Relaxed");
 }
 
-void MacroAssembler::q15MulrInt16x8Relaxed(FloatRegister lhs, FloatRegister rhs,
-                                    FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI q15MulrInt16x8Relaxed");
+void MacroAssembler::q15MulrInt16x8Relaxed(FloatRegister lhs,
+                                             FloatRegister rhs,
+                                             FloatRegister dest) {
+  q15MulrSatInt16x8(lhs, rhs, dest);
 }
 
 
@@ -5580,9 +5585,15 @@ void MacroAssembler::unsignedRightShiftInt64x2(FloatRegister lhs, Register rhs,
   EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsrd), lhs, scratch, dest);
 }
 
-void MacroAssembler::fmaFloat32x4(FloatRegister src1, FloatRegister src2, FloatRegister srcDest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+void MacroAssembler::fmaFloat32x4(FloatRegister src1, FloatRegister src2,
+                                  FloatRegister srcDest) {
+  as_xvmaddasp(srcDest, src1, src2);
+}
 
-void MacroAssembler::fmaFloat64x2(FloatRegister src1, FloatRegister src2, FloatRegister srcDest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+void MacroAssembler::fmaFloat64x2(FloatRegister src1, FloatRegister src2,
+                                  FloatRegister srcDest) {
+  as_xvmaddadp(srcDest, src1, src2);
+}
 
 }  // namespace jit
 }  // namespace js

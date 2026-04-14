@@ -2380,6 +2380,27 @@ void CodeGenerator::visitWasmTernarySimd128(LWasmTernarySimd128* ins) {
       // relaxed laneSelect(v0, v1, mask=v2): same as bitselect
       masm.as_xxsel(dest, v0, v1, v2);
       break;
+    case wasm::SimdOp::I32x4RelaxedDotI8x16I7x16AddS:
+      masm.dotInt8x16Int7x16ThenAdd(v0, v1, v2,
+                                    ScratchSimd128Reg);
+      if (dest != v2) masm.moveSimd128(v2, dest);
+      break;
+    case wasm::SimdOp::F32x4RelaxedMadd:
+      masm.fmaFloat32x4(v0, v1, v2);
+      if (dest != v2) masm.moveSimd128(v2, dest);
+      break;
+    case wasm::SimdOp::F64x2RelaxedMadd:
+      masm.fmaFloat64x2(v0, v1, v2);
+      if (dest != v2) masm.moveSimd128(v2, dest);
+      break;
+    case wasm::SimdOp::F32x4RelaxedNmadd:
+      masm.fnmaFloat32x4(v0, v1, v2);
+      if (dest != v2) masm.moveSimd128(v2, dest);
+      break;
+    case wasm::SimdOp::F64x2RelaxedNmadd:
+      masm.fnmaFloat64x2(v0, v1, v2);
+      if (dest != v2) masm.moveSimd128(v2, dest);
+      break;
     default:
       MOZ_CRASH("PPC64: NYI SIMD ternary op");
   }
@@ -2763,6 +2784,29 @@ void CodeGenerator::visitWasmBinarySimd128(LWasmBinarySimd128* ins) {
     case wasm::SimdOp::I32x4DotI16x8S:
       masm.dotInt8x16Int7x16(lhs, rhs, dest);
       break;
+    // Relaxed binary ops
+    case wasm::SimdOp::F32x4RelaxedMin:
+      masm.minFloat32x4Relaxed(rhs, lhs);
+      if (dest != lhs) masm.moveSimd128(lhs, dest);
+      break;
+    case wasm::SimdOp::F32x4RelaxedMax:
+      masm.maxFloat32x4Relaxed(rhs, lhs);
+      if (dest != lhs) masm.moveSimd128(lhs, dest);
+      break;
+    case wasm::SimdOp::F64x2RelaxedMin:
+      masm.minFloat64x2Relaxed(rhs, lhs);
+      if (dest != lhs) masm.moveSimd128(lhs, dest);
+      break;
+    case wasm::SimdOp::F64x2RelaxedMax:
+      masm.maxFloat64x2Relaxed(rhs, lhs);
+      if (dest != lhs) masm.moveSimd128(lhs, dest);
+      break;
+    case wasm::SimdOp::I8x16RelaxedSwizzle:
+      masm.swizzleInt8x16Relaxed(lhs, rhs, dest);
+      break;
+    case wasm::SimdOp::I16x8RelaxedQ15MulrS:
+      masm.q15MulrInt16x8Relaxed(lhs, rhs, dest);
+      break;
     // Swizzle
     case wasm::SimdOp::I8x16Swizzle:
       masm.swizzleInt8x16(lhs, rhs, dest);
@@ -3101,6 +3145,19 @@ void CodeGenerator::visitWasmUnarySimd128(LWasmUnarySimd128* ins) {
       break;
     case wasm::SimdOp::I32x4ExtaddPairwiseI16x8U:
       masm.unsignedExtAddPairwiseInt16x8(src, dest);
+      break;
+    // Relaxed truncation
+    case wasm::SimdOp::I32x4RelaxedTruncF32x4S:
+      masm.truncFloat32x4ToInt32x4Relaxed(src, dest);
+      break;
+    case wasm::SimdOp::I32x4RelaxedTruncF32x4U:
+      masm.unsignedTruncFloat32x4ToInt32x4Relaxed(src, dest);
+      break;
+    case wasm::SimdOp::I32x4RelaxedTruncF64x2SZero:
+      masm.truncFloat64x2ToInt32x4Relaxed(src, dest);
+      break;
+    case wasm::SimdOp::I32x4RelaxedTruncF64x2UZero:
+      masm.unsignedTruncFloat64x2ToInt32x4Relaxed(src, dest);
       break;
     // Popcnt
     case wasm::SimdOp::I8x16Popcnt:
