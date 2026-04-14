@@ -46,7 +46,7 @@ jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing we
 
 ### Wasm SIMD Implementation Plan
 
-**Status (2026-04-14):** Foundation commit landed (`767ec3ffe333`). Tier 0 (load/store/move/constant) implemented. Simd128 register infrastructure complete — `SupportsWasmSimd()` returns true, `wasmSimdEnabled()` confirmed on hardware. ~164 MacroAssembler ops, 18 CodeGenerator methods, and 11 Lowering methods remain as `MOZ_CRASH("PPC64: NYI")` stubs.
+**Status (2026-04-14):** Tiers 0–7 implemented. Core SIMD operations working: load/store/move, splat/extract/replace, bitwise, integer add/sub/mul/min/max/abs/neg/sat/avg/q15, comparisons, shifts, float arithmetic/rounding, int↔float conversions, widen/narrow. Remaining: shuffle/swizzle (Tier 8), extended multiply/pairwise/dot/reduce/bitmask (Tier 9), relaxed SIMD (Tier 10).
 
 **Critical fixes applied during Tier 0:**
 - `Safepoints.cpp`: Added PPC64 `__uint128_t` serialization for 128-bit `FloatRegisters::SetType` (was hitting `MOZ_CRASH` during Ion compilation)
@@ -54,18 +54,25 @@ jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing we
 - `getRegisterDumpOffsetInBytes`: Changed to `encoding() * sizeof(RegisterContent)` (was `sizeof(double)`, causing bailout register reads at wrong offsets)
 - `PushRegsInMask`/`PopRegsInMask`/`storeRegsInMask`: Handle Simd128-kind registers with 16-byte load/store (was using 8-byte `storeDouble` for all FP registers, causing stack corruption when `reduceSetForPush` promotes to Simd128)
 
-**Known regressions (2, both pre-existing from foundation commit):**
+**Architecture lessons learned during implementation:**
+- **VMX vs VSX register space:** VMX instructions (`vaddubm`, `vcmpequb`, etc.) can ONLY address VR0-31 (= VSR32-63), but our FloatRegisters are FPRs mapped to VSR0-31. All VMX operations require copy-through-VR: `xxlor_vsr(VSR32, src, src)` → VMX op on VR0 → `xxlor_vsr(dest, VSR32, VSR32)`. This adds 3 instructions per VMX op. VSX instructions (`xxland`, `xvaddsp`, `xvcmpeqsp`, etc.) work directly with VSR0-31.
+- **ScratchSimd128Reg clobbering:** `ScratchSimd128Scope scratch(*this)` and `ScratchSimd128Reg` are the SAME register (f0). Using both in one function silently clobbers data. This caused wrong results in `minFloat`/`maxFloat` NaN fixup code. Rule: **never use `ScratchSimd128Reg` directly when a `ScratchSimd128Scope` is active**, and never use both as if they were independent registers.
+- **PPC64 LE VMX element order swap:** VMX "high"/"low" naming refers to BE element order. On LE: `vupkhsb` ("unpack high signed byte") unpacks the *low* Wasm lanes; `vupklsb` ("unpack low") unpacks the *high* Wasm lanes. Same swap applies to `vpkshss`/`vpkswss` (narrow) operand order.
+
+**Known bugs:**
 - `ion/bug1762343.js` (only with `--fast-warmup --no-threads`) — Float32 bailout returns 0
 - `ion/bug1897792.js` — FP array computation returns 0
-Both are Ion bailout edge cases that only reproduce under specific flags. Likely related to a subtle register dump ordering issue in the bailout path. Not blocking SIMD work.
+  Both are Ion bailout edge cases from the foundation commit. Likely related to register dump ordering in the bailout path.
 
-**Test baseline (release build, 2026-04-14):** 21/39 wasm/simd tests pass (14 are arch-specific skips for x64/x86/arm64). 7 genuinely pass: `validation.js`, `ion-analysis.js`, `ion-bug1641973.js`, `ion-bug1688713.js`, `disabled.js`, `ad-hack-preamble.js`, `ad-hack-binop-preamble.js`. 17 tests crash (SIGSEGV from `MOZ_CRASH` stubs — need Tier 1+ ops).
+- **Baseline min/max returns wrong values:** The 5-arg `minFloat32x4`/`maxFloat32x4`/`minFloat64x2`/`maxFloat64x2` overloads (with temp1/temp2) called by the Rabaldr baseline compiler produce incorrect results (e.g., `fmin(3,2)` returns 11). The 3-arg overloads (used by Ion) are correct. Root cause suspected: the 5-arg implementations may not be linking/compiling correctly, or the baseline compiler is calling into stale/wrong code. The NaN fixup logic in these overloads uses `as_xvmindp(dest,lhs,rhs)` + `as_xvadddp(temp1,lhs,rhs)` + `as_xvcmpeqdp(temp2,temp1,temp1)` + `as_xxsel(dest,temp1,dest,temp2)` — the sequence itself is correct but needs verification on hardware. This is a **P0 bug** that must be fixed before shipping.
+
+**Test status (release build, 2026-04-14):** 17 unique wasm/simd test files still failing (82 variant failures). All failures are due to missing Tier 8-10 operations (shuffle, swizzle, extended multiply, bitmask, etc.). Non-SIMD tests: 2 consistent Ion bailout failures (pre-existing) + occasional intermittent.
 
 **Target:** PPC64LE only. On LE, register lane order matches Wasm SIMD's LE convention — standard VSX loads/stores produce correct results without byte-swap.
 
 **CPU support:** Both POWER8 and POWER9, with runtime detection (`CPUInfo::HasPOWER9()`). POWER9-specific fast paths for lane extract/insert (`vextublx`/`vinsblx`), count trailing zeros (`vctzb`/`vctzw`). POWER8 gets fallback sequences (scalar roundtrip for lane ops, bit manipulation for ctz).
 
-**AltiVec/VSX fitness:** Strong. `vperm` directly implements `I8x16Shuffle`; full integer SIMD (i8x16 through i64x2); full float SIMD (f32x4, f64x2) via VSX; native FMA (`xvmaddmsp`/`xvmaddmdp`). Main gaps: no i64x2 multiply (needs emulation), bitmask extraction needs multi-instruction sequence.
+**AltiVec/VSX fitness:** Strong but requires VMX↔VSX register bridging. VSX instructions (float arith, bitwise, compare) work directly with FPR-based SIMD registers. VMX instructions (integer arith, shifts, widen/narrow) require copy to VR space (+3 instructions per op). Native FMA available (`xvmaddmsp`/`xvmaddmdp`). Main gaps: no i64x2 multiply (scalar GPR fallback), bitmask extraction needs multi-instruction sequence, min/max NaN semantics differ from Wasm (PPC returns non-NaN, Wasm wants NaN propagation — requires fixup with temp registers).
 
 **Scope:** 3 files, ~280 stubs total:
 
