@@ -23,7 +23,7 @@
 | Build | POWER9 | POWER8 (forced) |
 |-------|--------|-----------------|
 | Release (GCC) | **PASSED ALL** | **PASSED ALL** |
-| Release (Clang) | **PASSED ALL** | — |
+| Release (Clang) | **PASSED ALL** | **PASSED ALL** |
 | Debug+opt (GCC) | 2 failures | **2 failures** |
 | Debug+opt (Clang) | 2 failures | **2 failures** |
 
