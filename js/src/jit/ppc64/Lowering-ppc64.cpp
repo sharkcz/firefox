@@ -862,7 +862,44 @@ void LIRGenerator::visitWasmBinarySimd128WithConstant(
   MOZ_CRASH("PPC64: NYI");
 }
 void LIRGenerator::visitWasmShiftSimd128(MWasmShiftSimd128* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(ins->type() == MIRType::Simd128);
+  MOZ_ASSERT(ins->rhs()->type() == MIRType::Int32);
+
+  if (ins->rhs()->isConstant()) {
+    int32_t shiftCountMask;
+    switch (ins->simdOp()) {
+      case wasm::SimdOp::I8x16Shl:
+      case wasm::SimdOp::I8x16ShrU:
+      case wasm::SimdOp::I8x16ShrS:
+        shiftCountMask = 7;
+        break;
+      case wasm::SimdOp::I16x8Shl:
+      case wasm::SimdOp::I16x8ShrU:
+      case wasm::SimdOp::I16x8ShrS:
+        shiftCountMask = 15;
+        break;
+      case wasm::SimdOp::I32x4Shl:
+      case wasm::SimdOp::I32x4ShrU:
+      case wasm::SimdOp::I32x4ShrS:
+        shiftCountMask = 31;
+        break;
+      case wasm::SimdOp::I64x2Shl:
+      case wasm::SimdOp::I64x2ShrU:
+      case wasm::SimdOp::I64x2ShrS:
+        shiftCountMask = 63;
+        break;
+      default:
+        MOZ_CRASH("Unexpected shift operation");
+    }
+    int32_t shiftCount = ins->rhs()->toConstant()->toInt32() & shiftCountMask;
+    auto* lir = new (alloc())
+        LWasmConstantShiftSimd128(useRegisterAtStart(ins->lhs()), shiftCount);
+    define(lir, ins);
+  } else {
+    auto* lir = new (alloc()) LWasmVariableShiftSimd128(
+        useRegisterAtStart(ins->lhs()), useRegisterAtStart(ins->rhs()));
+    define(lir, ins);
+  }
 }
 void LIRGenerator::visitWasmShuffleSimd128(MWasmShuffleSimd128* ins) {
   MOZ_CRASH("PPC64: NYI");

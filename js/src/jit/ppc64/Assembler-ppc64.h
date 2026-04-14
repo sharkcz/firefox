@@ -640,9 +640,25 @@ enum PPCOpcodes {
   PPC_vinsertd = 0x100003CD,
   PPC_vinserth = 0x1000034D,
   PPC_vinsertw = 0x1000038D,
+  PPC_vsl = 0x100001C4,
+  PPC_vslb = 0x10000104,
+  PPC_vsld = 0x100005C4,
   PPC_vsldoi = 0x1000002C,
+  PPC_vslh = 0x10000144,
+  PPC_vslo = 0x1000040C,
+  PPC_vslw = 0x10000184,
   PPC_vspltb = 0x1000020C,
   PPC_vsplth = 0x1000024C,
+  PPC_vsr = 0x100002C4,
+  PPC_vsrab = 0x10000304,
+  PPC_vsrad = 0x100003C4,
+  PPC_vsrah = 0x10000344,
+  PPC_vsraw = 0x10000384,
+  PPC_vsrb = 0x10000204,
+  PPC_vsrd = 0x100006C4,
+  PPC_vsrh = 0x10000244,
+  PPC_vsro = 0x1000044C,
+  PPC_vsrw = 0x10000284,
   PPC_vsububm = 0x10000400,
   PPC_vsubuhm = 0x10000440,
   PPC_vsubuwm = 0x10000480,
@@ -1661,6 +1677,24 @@ class Assembler : public AssemblerShared {
   BufferOffset as_vavgub(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vavguh(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmuluwm(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  // VMX shift (VR0-31 only).
+  BufferOffset as_vslb(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vslh(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vslw(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vsld(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vsrb(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vsrh(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vsrw(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vsrd(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vsrab(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vsrah(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vsraw(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vsrad(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vsl(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vslo(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vsr(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vsro(uint8_t vrt, uint8_t vra, uint8_t vrb);
+
   // VMX integer compare (VR0-31 only).
   BufferOffset as_vcmpequb(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vcmpequh(uint8_t vrt, uint8_t vra, uint8_t vrb);
