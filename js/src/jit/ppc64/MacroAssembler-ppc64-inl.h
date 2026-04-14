@@ -3065,33 +3065,138 @@ inline void MacroAssembler::cmp32Set(Assembler::Condition cond, Address lhs,
 
 FaultingCodeOffset MacroAssembler::loadUnalignedSimd128(const Address& src,
                                                         FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI loadUnalignedSimd128(Address)");
+  UseScratchRegisterScope temps(asMasm());
+  if (HasPOWER9()) {
+    // POWER9: lxvx (X-form, indexed) loads 128 bits in correct LE order.
+    Register scratch = temps.Acquire();
+    if (src.offset == 0) {
+      // RA=0 means "use 0 as base" in indexed forms, so use r0 encoding.
+      return FaultingCodeOffset(
+          as_lxvx(dest, r0, src.base).getOffset());
+    }
+    movePtr(ImmWord(src.offset), scratch);
+    return FaultingCodeOffset(
+        as_lxvx(dest, src.base, scratch).getOffset());
+  }
+  // POWER8: lxvd2x loads with doubleword swap on LE. Fix with xxpermdi.
+  Register scratch = temps.Acquire();
+  FaultingCodeOffset fco;
+  if (src.offset == 0) {
+    fco = FaultingCodeOffset(
+        as_lxvd2x(dest, r0, src.base).getOffset());
+  } else {
+    movePtr(ImmWord(src.offset), scratch);
+    fco = FaultingCodeOffset(
+        as_lxvd2x(dest, src.base, scratch).getOffset());
+  }
+  as_xxpermdi(dest, dest, dest, 2);
+  return fco;
 }
 
 FaultingCodeOffset MacroAssembler::loadUnalignedSimd128(const BaseIndex& src,
                                                         FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI loadUnalignedSimd128(BaseIndex)");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  computeScaledAddress(src, scratch);
+  if (src.offset != 0) {
+    Register scratch2 = temps.Acquire();
+    movePtr(ImmWord(src.offset), scratch2);
+    as_add(scratch, scratch, scratch2);
+  }
+  if (HasPOWER9()) {
+    return FaultingCodeOffset(
+        as_lxvx(dest, r0, scratch).getOffset());
+  }
+  FaultingCodeOffset fco(as_lxvd2x(dest, r0, scratch).getOffset());
+  as_xxpermdi(dest, dest, dest, 2);
+  return fco;
 }
 
 FaultingCodeOffset MacroAssembler::storeUnalignedSimd128(
     FloatRegister src, const Address& dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI storeUnalignedSimd128(Address)");
+  UseScratchRegisterScope temps(asMasm());
+  if (HasPOWER9()) {
+    Register scratch = temps.Acquire();
+    if (dest.offset == 0) {
+      return FaultingCodeOffset(
+          as_stxvx(src, r0, dest.base).getOffset());
+    }
+    movePtr(ImmWord(dest.offset), scratch);
+    return FaultingCodeOffset(
+        as_stxvx(src, dest.base, scratch).getOffset());
+  }
+  // POWER8: stxvd2x stores with doubleword swap on LE.
+  // Swap before store, then swap back to restore the register.
+  ScratchSimd128Scope scratch128(*this);
+  as_xxpermdi(scratch128, src, src, 2);
+  Register scratch = temps.Acquire();
+  FaultingCodeOffset fco;
+  if (dest.offset == 0) {
+    fco = FaultingCodeOffset(
+        as_stxvd2x(scratch128, r0, dest.base).getOffset());
+  } else {
+    movePtr(ImmWord(dest.offset), scratch);
+    fco = FaultingCodeOffset(
+        as_stxvd2x(scratch128, dest.base, scratch).getOffset());
+  }
+  return fco;
 }
 
 FaultingCodeOffset MacroAssembler::storeUnalignedSimd128(
     FloatRegister src, const BaseIndex& dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI storeUnalignedSimd128(BaseIndex)");
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  computeScaledAddress(dest, scratch);
+  if (dest.offset != 0) {
+    Register scratch2 = temps.Acquire();
+    movePtr(ImmWord(dest.offset), scratch2);
+    as_add(scratch, scratch, scratch2);
+  }
+  if (HasPOWER9()) {
+    return FaultingCodeOffset(
+        as_stxvx(src, r0, scratch).getOffset());
+  }
+  ScratchSimd128Scope scratch128(*this);
+  as_xxpermdi(scratch128, src, src, 2);
+  return FaultingCodeOffset(
+      as_stxvd2x(scratch128, r0, scratch).getOffset());
 }
 
 // ===============================================================
-// SIMD stubs (174 methods) — all MOZ_CRASH until implemented
+// SIMD operations
 
 void MacroAssembler::moveSimd128(FloatRegister src, FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI moveSimd128");
+  if (src != dest) {
+    as_xxlor(dest, src, src);
+  }
 }
 
-void MacroAssembler::loadConstantSimd128(const SimdConstant& v, FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI loadConstantSimd128");
+void MacroAssembler::loadConstantSimd128(const SimdConstant& v,
+                                         FloatRegister dest) {
+  // Load 128-bit constant via two 64-bit GPR halves.
+  UseScratchRegisterScope temps(asMasm());
+  const int64_t* data =
+      reinterpret_cast<const int64_t*>(v.bytes());
+  if (HasPOWER9()) {
+    Register scratch1 = temps.Acquire();
+    Register scratch2 = temps.Acquire();
+    // mtvsrdd loads RA into high doubleword, RB into low doubleword.
+    // On LE, lane 0 is the low doubleword = data[0], lane 1 = data[1].
+    movePtr(ImmWord(data[1]), scratch1);
+    movePtr(ImmWord(data[0]), scratch2);
+    as_mtvsrdd(dest, scratch1, scratch2);
+  } else {
+    Register scratch = temps.Acquire();
+    // Load low doubleword into dest, high into scratch register,
+    // then merge with xxpermdi.
+    movePtr(ImmWord(data[0]), scratch);
+    as_mtvsrd(dest, scratch);
+    movePtr(ImmWord(data[1]), scratch);
+    as_mtvsrd(ScratchSimd128Reg, scratch);
+    // xxpermdi dm=0: dest = [high(xa), high(xb)] = [ScratchSimd128Reg[0], dest[0]]
+    // On LE, high doubleword = data[1], low doubleword = data[0].
+    as_xxpermdi(dest, ScratchSimd128Reg, dest, 0);
+  }
 }
 
 void MacroAssembler::splatX16(Register src, FloatRegister dest) {

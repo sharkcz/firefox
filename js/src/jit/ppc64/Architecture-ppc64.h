@@ -278,9 +278,7 @@ class FloatRegisters {
   union RegisterContent {
     float s;
     double d;
-    // TODO: add uint8_t v128[16] when SIMD register save/restore is
-    // implemented. For now, keeping size at 8 to not break SpillSlotSize
-    // and register dump offset calculations.
+    uint8_t v128[16];
   };
 
   static constexpr Encoding encoding(Code c) { return Encoding(c & 31); }

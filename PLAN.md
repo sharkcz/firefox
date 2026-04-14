@@ -46,24 +46,262 @@ jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing we
 
 ### Wasm SIMD Implementation Plan
 
-**Status:** 19 crash stubs in Lowering + CodeGenerator. No instruction encodings for VMX/AltiVec/VSX vectors in the assembler. `moz.configure` blocks `--enable-wasm-simd` for PPC64.
+**Status (2026-04-14):** Foundation commit landed (`767ec3ffe333`). Tier 0 (load/store/move/constant) implemented. Simd128 register infrastructure complete — `SupportsWasmSimd()` returns true, `wasmSimdEnabled()` confirmed on hardware. ~164 MacroAssembler ops, 18 CodeGenerator methods, and 11 Lowering methods remain as `MOZ_CRASH("PPC64: NYI")` stubs.
 
-**Target:** PPC64LE only (no BE support needed). On LE, register lane order matches Wasm SIMD's LE convention — standard VSX loads/stores produce correct results without byte-swap.
+**Critical fixes applied during Tier 0:**
+- `Safepoints.cpp`: Added PPC64 `__uint128_t` serialization for 128-bit `FloatRegisters::SetType` (was hitting `MOZ_CRASH` during Ion compilation)
+- `RegisterContent`: Added `uint8_t v128[16]` to match ARM64 (16-byte `FPUArray` entries required for correct bailout frame layout)
+- `getRegisterDumpOffsetInBytes`: Changed to `encoding() * sizeof(RegisterContent)` (was `sizeof(double)`, causing bailout register reads at wrong offsets)
+- `PushRegsInMask`/`PopRegsInMask`/`storeRegsInMask`: Handle Simd128-kind registers with 16-byte load/store (was using 8-byte `storeDouble` for all FP registers, causing stack corruption when `reduceSetForPush` promotes to Simd128)
 
-**CPU support:** Both POWER8 and POWER9, with runtime detection (`CPUInfo::HasPOWER9()`). POWER9-specific fast paths for lane extract/insert (`vextublx`/`vinsblx`), popcount (`vpopctb`), count trailing zeros (`vctzb`/`vctzw`). POWER8 gets fallback sequences (scalar roundtrip for lane ops, lookup table or bit manipulation for popcount/ctz).
+**Known regressions (2, both pre-existing from foundation commit):**
+- `ion/bug1762343.js` (only with `--fast-warmup --no-threads`) — Float32 bailout returns 0
+- `ion/bug1897792.js` — FP array computation returns 0
+Both are Ion bailout edge cases that only reproduce under specific flags. Likely related to a subtle register dump ordering issue in the bailout path. Not blocking SIMD work.
 
-**AltiVec/VSX fitness:** Strong. `vperm` directly implements `I8x16Shuffle`; full integer SIMD (i8x16 through i64x2); full float SIMD (f32x4, f64x2) via VSX. Main gaps: no i64x2 multiply (needs emulation), bitmask extraction needs multi-instruction sequence.
+**Test baseline (release build, 2026-04-14):** 21/39 wasm/simd tests pass (14 are arch-specific skips for x64/x86/arm64). 7 genuinely pass: `validation.js`, `ion-analysis.js`, `ion-bug1641973.js`, `ion-bug1688713.js`, `disabled.js`, `ad-hack-preamble.js`, `ad-hack-binop-preamble.js`. 17 tests crash (SIGSEGV from `MOZ_CRASH` stubs — need Tier 1+ ops).
 
-**Work breakdown (~4,000-6,000 lines):**
+**Target:** PPC64LE only. On LE, register lane order matches Wasm SIMD's LE convention — standard VSX loads/stores produce correct results without byte-swap.
 
-| File | Effort | Description |
-|------|--------|-------------|
-| `moz.configure` | ~5 lines | Add `ppc64` to SIMD-allowed CPUs, add `SupportsWasmSimd()` |
-| `Architecture-ppc64.h` | Significant | Add `Simd128` to FloatRegisters::Kind, expand SetType to 96+ bits, define ReturnSimd128Reg/ScratchSimd128Reg, update NonVolatileMask (VR20-31 are callee-saved) |
-| `Assembler-ppc64.h/.cpp` | ~200-500 lines | VMX/VSX instruction encodings (vaddu*, vmul*, vperm, vsel, vcmp*, vand/vor/vxor, lvx/stvx, lxv/stxv) |
-| `MacroAssembler-ppc64.h/.cpp` | ~1000-2000 lines | SIMD helpers, wasmLoad/StoreSimd, PushRegsInMask/PopRegsInMask for 128-bit |
-| `Lowering-ppc64.cpp` | ~400-600 lines | Replace 11 stubs with per-SimdOp register constraints |
-| `CodeGenerator-ppc64.cpp` | ~1500-2500 lines | Replace 19 stubs with ~230 SimdOp case implementations |
+**CPU support:** Both POWER8 and POWER9, with runtime detection (`CPUInfo::HasPOWER9()`). POWER9-specific fast paths for lane extract/insert (`vextublx`/`vinsblx`), count trailing zeros (`vctzb`/`vctzw`). POWER8 gets fallback sequences (scalar roundtrip for lane ops, bit manipulation for ctz).
+
+**AltiVec/VSX fitness:** Strong. `vperm` directly implements `I8x16Shuffle`; full integer SIMD (i8x16 through i64x2); full float SIMD (f32x4, f64x2) via VSX; native FMA (`xvmaddmsp`/`xvmaddmdp`). Main gaps: no i64x2 multiply (needs emulation), bitmask extraction needs multi-instruction sequence.
+
+**Scope:** 3 files, ~280 stubs total:
+
+| File | Stubs | Role |
+|------|------:|------|
+| `MacroAssembler-ppc64-inl.h` | ~170 | Emit VMX/VSX instructions |
+| `CodeGenerator-ppc64.cpp` | 18 | Dispatch `simdOp()` → masm calls |
+| `Lowering-ppc64.cpp` | 11 | MIR→LIR, register allocation |
+
+#### Tier 0: Plumbing (load/store/move/constant)
+
+Everything else depends on these. 0 tests pass without them.
+
+| Stub | PPC64 Instruction | Notes |
+|------|-------------------|-------|
+| `moveSimd128` | `xxlor vd,vs,vs` | VSX register copy |
+| `loadUnalignedSimd128(Address)` | `lxvd2x` (P8) or `lxv` (P9) | LE byte-swap needed on P8 |
+| `loadUnalignedSimd128(BaseIndex)` | same + index calc | |
+| `storeUnalignedSimd128(Address)` | `stxvd2x` (P8) or `stxv` (P9) | LE byte-swap on P8 |
+| `storeUnalignedSimd128(BaseIndex)` | same + index calc | |
+| `loadConstantSimd128` | load from constant pool | `lxvd2x` from rodata |
+
+#### Tier 1: Splat + Extract + Replace Lane
+
+Unlocks: `js-api.js`, `select.js`, partial `ad-hack` tests.
+
+| Stub | PPC64 Instruction |
+|------|-------------------|
+| `splatX16` (i8) | `vspltb` or `mtvsrws`+`vspltb` |
+| `splatX8` (i16) | `vsplth` |
+| `splatX4` (i32, from GPR) | `mtvsrws` (P9) or `mtvsrd`+`xxspltw` |
+| `splatX4` (f32) | `xscvdpspn`+`xxspltw` |
+| `splatX2` (i64/f64) | `mtvsrdd rd,rs,rs` (P9) or `mtvsrd`+`xxpermdi` |
+| `extractLaneInt8x16` (signed) | via `extractLaneInt32x4` + shift/extend |
+| `unsignedExtractLaneInt8x16` | same, zero-extend |
+| `extractLaneInt16x8` (signed) | via `extractLaneInt32x4` + shift/extend |
+| `unsignedExtractLaneInt16x8` | same, zero-extend |
+| `extractLaneInt32x4` | `xxsldwi`+`mfvsrwz` |
+| `extractLaneInt64x2` | `mfvsrd` or `xxpermdi`+`mfvsrd` |
+| `extractLaneFloat32x4` | `xxsldwi`+`xscvspdpn` |
+| `extractLaneFloat64x2` | `xxpermdi` |
+| `replaceLaneInt8x16` | `mtvsrd`+`vinsertb` (P9) |
+| `replaceLaneInt16x8` | `mtvsrd`+`vinserth` (P9) |
+| `replaceLaneInt32x4` | `mtvsrws`+`xxinsertw` |
+| `replaceLaneInt64x2` | `mtvsrd`+`xxpermdi` |
+| `replaceLaneFloat32x4` | `xscvdpspn`+`xxinsertw` |
+| `replaceLaneFloat64x2` | `xxpermdi` |
+
+#### Tier 2: Bitwise + Integer Add/Sub
+
+Unlocks: `ad-hack-simple-binops*`, more `ad-hack` variants.
+
+| Stub | PPC64 Instruction |
+|------|-------------------|
+| `bitwiseAndSimd128` | `xxland` |
+| `bitwiseOrSimd128` | `xxlor` |
+| `bitwiseXorSimd128` | `xxlxor` |
+| `bitwiseNotSimd128` | `xxlnor vd,vs,vs` |
+| `bitwiseAndNotSimd128` | `xxlandc` |
+| `bitwiseNotAndSimd128` | `xxlandc` (swapped operands) |
+| `bitwiseSelectSimd128` | `xxsel` |
+| `laneSelectSimd128` | `xxsel` |
+| addInt8x16..addInt64x2 (4) | `vaddubm`, `vadduhm`, `vadduwm`, `vaddudm` |
+| subInt8x16..subInt64x2 (4) | `vsububm`, `vsubuhm`, `vsubuwm`, `vsubudm` |
+| addSatInt8x16, addSatInt16x8 | `vaddsbs`, `vaddshs` |
+| unsignedAddSatInt8x16/16x8 | `vaddubs`, `vadduhs` |
+| subSatInt8x16, subSatInt16x8 | `vsubsbs`, `vsubshs` |
+| unsignedSubSatInt8x16/16x8 | `vsububs`, `vsubuhs` |
+
+#### Tier 3: Integer Mul, Min/Max, Abs/Neg
+
+Unlocks: remaining `ad-hack*`, `ad-hack-extra`.
+
+| Stub | PPC64 Instruction |
+|------|-------------------|
+| mulInt16x8 | `vmladduhm` (multiply-low-add, add 0) |
+| mulInt32x4 | `vmuluwm` (P8) |
+| mulInt64x2 | Synthetic: cross-mul + shift + add |
+| minInt8x16..minInt32x4 (3) | `vminsb`, `vminsh`, `vminsw` |
+| maxInt8x16..maxInt32x4 (3) | `vmaxsb`, `vmaxsh`, `vmaxsw` |
+| unsignedMinInt8x16..32x4 (3) | `vminub`, `vminuh`, `vminuw` |
+| unsignedMaxInt8x16..32x4 (3) | `vmaxub`, `vmaxuh`, `vmaxuw` |
+| absInt8x16..absInt64x2 (4) | Sub-from-zero + max; P9 has native for some |
+| negInt8x16..negInt64x2 (4) | `vnegb/h/w/d` (P9) or sub-from-zero |
+| unsignedAverageInt8x16/16x8 | `vavgub`, `vavguh` |
+| q15MulrSatInt16x8 | Synthetic: multiply high + adjust |
+
+#### Tier 4: Comparisons
+
+Unlocks: `cmp-bitselect.js`.
+
+| Stub | PPC64 Instruction |
+|------|-------------------|
+| compareInt8x16 (eq/lt/gt) | `vcmpequb`, `vcmpgtsb`, `vcmpgtub` |
+| compareInt16x8 | `vcmpequh`, `vcmpgtsh`, `vcmpgtuh` |
+| compareInt32x4 | `vcmpequw`, `vcmpgtsw`, `vcmpgtuw` |
+| compareInt64x2 | `vcmpequd`, `vcmpgtsd`, `vcmpgtud` |
+| compareFloat32x4 | `xvcmpeqsp`, `xvcmpgtsp`, `xvcmpgesp` |
+| compareFloat64x2 | `xvcmpeqdp`, `xvcmpgtdp`, `xvcmpgedp` |
+
+#### Tier 5: Shifts
+
+Unlocks: many compound operations, `ad-hack-simple-unops`.
+
+| Stub | PPC64 Instruction |
+|------|-------------------|
+| leftShiftInt8x16..64x2 (4) | `vslb`, `vslh`, `vslw`, `vsld` |
+| rightShiftInt8x16..64x2 (4) | `vsrab`, `vsrah`, `vsraw`, `vsrad` |
+| unsignedRightShiftInt8x16..64x2 (4) | `vsrb`, `vsrh`, `vsrw`, `vsrd` |
+| leftShiftSimd128 | `vslo`+`vsl` (128-bit shift) |
+| rightShiftSimd128 | `vsro`+`vsr` |
+| concatAndRightShiftSimd128 | Synthetic: concat + shift |
+| rotateRightSimd128 | Synthetic via shift pair |
+
+#### Tier 6: Float Arithmetic
+
+Unlocks: float-heavy `ad-hack` variants.
+
+| Stub | PPC64 Instruction |
+|------|-------------------|
+| addFloat32x4/64x2 | `xvaddsp`, `xvadddp` |
+| subFloat32x4/64x2 | `xvsubsp`, `xvsubdp` |
+| mulFloat32x4/64x2 | `xvmulsp`, `xvmuldp` |
+| divFloat32x4/64x2 | `xvdivsp`, `xvdivdp` |
+| sqrtFloat32x4/64x2 | `xvsqrtsp`, `xvsqrtdp` |
+| absFloat32x4/64x2 | `xvabssp`, `xvabsdp` |
+| negFloat32x4/64x2 | `xvnegsp`, `xvnegdp` |
+| minFloat32x4/64x2 | `xvminsp`, `xvmindp` (NaN semantics need care) |
+| maxFloat32x4/64x2 | `xvmaxsp`, `xvmaxdp` (NaN semantics need care) |
+| pseudoMinFloat32x4/64x2 | Synthetic: compare + select |
+| pseudoMaxFloat32x4/64x2 | Synthetic: compare + select |
+| ceilFloat32x4/64x2 | `xvrspip`, `xvrdpip` |
+| floorFloat32x4/64x2 | `xvrspim`, `xvrdpim` |
+| truncFloat32x4/64x2 | `xvrspiz`, `xvrdpiz` |
+| nearestFloat32x4/64x2 | `xvrspic`, `xvrdpic` |
+
+#### Tier 7: Conversions + Widen/Narrow
+
+Unlocks: conversion tests in `ad-hack`.
+
+| Stub | PPC64 Instruction |
+|------|-------------------|
+| convertInt32x4ToFloat32x4 | `xvcvsxwsp` |
+| unsignedConvertInt32x4ToFloat32x4 | `xvcvuxwsp` |
+| convertInt32x4ToFloat64x2 | `xvcvsxwdp` (widen low 2) |
+| unsignedConvertInt32x4ToFloat64x2 | `xvcvuxwdp` |
+| convertFloat32x4ToFloat64x2 | Synthetic: extract + convert |
+| convertFloat64x2ToFloat32x4 | Synthetic: narrow + merge |
+| truncSatFloat32x4ToInt32x4 | `xvcvspsxws` (clamp NaN→0) |
+| unsignedTruncSatFloat32x4ToInt32x4 | `xvcvspuxws` |
+| truncSatFloat64x2ToInt32x4 | Synthetic: convert + narrow |
+| unsignedTruncSatFloat64x2ToInt32x4 | Synthetic |
+| widenLow/HighInt8x16 (2) | `vupkhsb`, `vupklsb` |
+| widenLow/HighInt16x8 (2) | `vupkhsh`, `vupklsh` |
+| widenLow/HighInt32x4 (2) | `vupkhsw`, `vupklsw` |
+| unsignedWidenLow/High (6) | `vmrghb`+mask, `vmrglb`+mask, etc. |
+| narrowInt16x8, narrowInt32x4 | `vpkshss`, `vpkswss` |
+| unsignedNarrowInt16x8/32x4 | `vpkshus`, `vpkswus` |
+| zeroExtend variants (6) | `vmrg*` + zero vector |
+
+#### Tier 8: Shuffle/Swizzle/Permute
+
+Unlocks: `ad-hack` shuffle variants, `baseline-bug1636235.js`.
+
+| Stub | PPC64 Instruction |
+|------|-------------------|
+| shuffleInt8x16 | `vperm` (the VMX powerhouse) |
+| swizzleInt8x16 | `vperm` with OOB→0 handling |
+| blendInt8x16, blendInt16x8 | `xxsel` with mask |
+| permuteInt8x16 | `vperm` |
+| permuteInt16x8 | `vperm` |
+| reverseInt16x8/32x4/64x2 | `vperm` with reverse pattern |
+| interleaveHigh/LowInt* (8) | `vmrghb/h/w`, `vmrglb/h/w`, `xxmrghd`, `xxmrgld` |
+
+#### Tier 9: Extended Multiply + Pairwise + Dot + Reduce
+
+Unlocks: `ion-bug1688262.js`, `simd-partial-oob-store.js`.
+
+| Stub | PPC64 Instruction |
+|------|-------------------|
+| extMulLow/HighInt8x16 (2) | `vmulesb`/`vmulosb` |
+| extMulLow/HighInt16x8 (2) | `vmulesh`/`vmulosh` |
+| extMulLow/HighInt32x4 (2) | `vmulesw`/`vmulosw` |
+| unsigned extMul variants (6) | `vmuleub`, `vmuleuh`, `vmuleuw`, etc. |
+| extAddPairwiseInt8x16/16x8 | `vsum4sbs`/`vsum2sws` or synthetic |
+| unsignedExtAddPairwise (2) | `vsum4ubs` or synthetic |
+| dotInt8x16Int7x16 | Synthetic: multiply + add pairs |
+| dotInt8x16Int7x16ThenAdd | Synthetic: dot + accumulate |
+| anyTrueSimd128 | `vcmpequb.` + check CR6 |
+| allTrueInt8x16..64x2 (4) | `vcmpequ*.` + check CR6 |
+| bitmaskInt8x16..64x2 (4) | Synthetic: shift + pack bits to GPR |
+| popcntInt8x16 | `vpopcntb` (P8) |
+| loadLaneSimd128 | Load scalar + insert into lane |
+| storeLaneSimd128 | Extract lane + store scalar |
+
+#### Tier 10: Relaxed SIMD
+
+Unlocks: `relaxed-fma.js`, `bug1946618.js`.
+
+| Stub | PPC64 Instruction |
+|------|-------------------|
+| fmaFloat32x4/64x2 | `xvmaddmsp`, `xvmaddmdp` (native FMA) |
+| fnmaFloat32x4/64x2 | `xvnmsubmsp`, `xvnmsubmdp` |
+| minFloat32x4Relaxed / maxRelaxed | Same as min/max (PPC semantics match) |
+| truncFloat32x4ToInt32x4Relaxed | Same as non-relaxed (PPC saturates) |
+| unsignedTruncRelaxed variants | Same as non-relaxed |
+| swizzleInt8x16Relaxed | `vperm` (no OOB check needed) |
+| q15MulrInt16x8Relaxed | Same as saturating version |
+
+#### Lowering + CodeGenerator (parallel with MacroAssembler)
+
+**Lowering (11 methods):** Each creates an LIR node with register constraints. Pattern: extract operands from MIR, pick temps based on `simdOp()`, call `define()`.
+
+| Method | LIR Node(s) |
+|--------|-------------|
+| `visitWasmTernarySimd128` | `LWasmTernarySimd128` |
+| `visitWasmBinarySimd128` | `LWasmBinarySimd128` |
+| `visitWasmBinarySimd128WithConstant` | `LWasmBinarySimd128WithConstant` |
+| `visitWasmShiftSimd128` | `LWasmConstantShiftSimd128` / `LWasmVariableShiftSimd128` |
+| `visitWasmShuffleSimd128` | `LWasmShuffleSimd128` |
+| `visitWasmReplaceLaneSimd128` | `LWasmReplaceLaneSimd128` / `LWasmReplaceInt64LaneSimd128` |
+| `visitWasmScalarToSimd128` | `LWasmScalarToSimd128` / `LWasmInt64ToSimd128` |
+| `visitWasmUnarySimd128` | `LWasmUnarySimd128` |
+| `visitWasmReduceSimd128` | `LWasmReduceSimd128` / `LWasmReduceSimd128ToInt64` |
+| `visitWasmLoadLaneSimd128` | `LWasmLoadLaneSimd128` |
+| `visitWasmStoreLaneSimd128` | `LWasmStoreLaneSimd128` |
+
+**CodeGenerator (18 methods):** Each switches on `ins->simdOp()` and calls the corresponding `masm.*()` method.
+
+#### Implementation order
+
+1. **Tier 0+1** first — proves end-to-end plumbing, gets `js-api.js` and `select.js` passing
+2. **Tier 2+3+4+5** — unlocks bulk of `ad-hack*` tests (largest test group)
+3. **Tier 6+7** — float ops + conversions
+4. **Tier 8+9** — shuffle/permute/reduce
+5. **Tier 10** — relaxed SIMD (smallest set, mostly reuses earlier work)
 
 ### Resolved Browser Bugs (2026-04-13)
 

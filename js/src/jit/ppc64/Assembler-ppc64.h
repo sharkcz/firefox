@@ -593,11 +593,18 @@ enum PPCOpcodes {
   PPC_xor_ = 0x7C000278,
   PPC_xori = 0x68000000,
   PPC_xoris = 0x6C000000,
+  PPC_lxvd2x = 0x7C000698,
+  PPC_lxvx = 0x7C000218,
+  PPC_mtvsrdd = 0x7C000366,
+  PPC_stxvd2x = 0x7C000798,
+  PPC_stxvx = 0x7C000318,
   PPC_xscvdpsp = 0xF0000424,
   PPC_xscvdpspn = 0xF000042C,
   PPC_xscvspdp = 0xF0000524,
   PPC_xscvspdpn = 0xF000052C,
   PPC_xxbrd = 0xF017076C,
+  PPC_xxlor = 0xF0000490,
+  PPC_xxpermdi = 0xF0000050,
 
   // Simplified mnemonics.
   PPC_mr = PPC_or_,
@@ -1533,6 +1540,18 @@ class Assembler : public AssemblerShared {
   BufferOffset as_xscvspdp(FloatRegister xt, FloatRegister xb);
   BufferOffset as_xscvdpspn(FloatRegister xt, FloatRegister xb);
   BufferOffset as_xscvspdpn(FloatRegister xt, FloatRegister xb);
+
+  // VSX SIMD load/store (X-form, indexed).
+  BufferOffset as_lxvx(FloatRegister xt, Register ra, Register rb);
+  BufferOffset as_stxvx(FloatRegister xs, Register ra, Register rb);
+  BufferOffset as_lxvd2x(FloatRegister xt, Register ra, Register rb);
+  BufferOffset as_stxvd2x(FloatRegister xs, Register ra, Register rb);
+
+  // VSX SIMD register operations (XX3-form / XX1-form).
+  BufferOffset as_xxlor(FloatRegister xt, FloatRegister xa, FloatRegister xb);
+  BufferOffset as_xxpermdi(FloatRegister xt, FloatRegister xa,
+                           FloatRegister xb, uint8_t dm);
+  BufferOffset as_mtvsrdd(FloatRegister xt, Register ra, Register rb);
 
   // Barrier and sync instructions.
   BufferOffset as_eieio();

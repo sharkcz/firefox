@@ -1295,6 +1295,64 @@ BufferOffset Assembler::as_xscvspdpn(FloatRegister xt, FloatRegister xb) {
   return writeInst(XForm(PPC_xscvspdpn, xt, f0, xb, false));
 }
 
+// --- VSX SIMD load/store ---
+
+// For VSX0-31 (FPR), the 6th register bit (TX/SX/BX) is 0.
+// X-form: opcode | T << 21 | A << 16 | B << 11 | xo | TX
+// lxvx/stxvx are POWER9 (ISA 3.0). lxvd2x/stxvd2x are POWER8 (ISA 2.07).
+
+BufferOffset Assembler::as_lxvx(FloatRegister xt, Register ra, Register rb) {
+  spew("lxvx\t%3s,%3s,%3s", xt.name(), ra.name(), rb.name());
+  return writeInst(PPC_lxvx | xt.encoding() << 21 | ra.code() << 16 |
+                   rb.code() << 11);
+}
+
+BufferOffset Assembler::as_stxvx(FloatRegister xs, Register ra, Register rb) {
+  spew("stxvx\t%3s,%3s,%3s", xs.name(), ra.name(), rb.name());
+  return writeInst(PPC_stxvx | xs.encoding() << 21 | ra.code() << 16 |
+                   rb.code() << 11);
+}
+
+BufferOffset Assembler::as_lxvd2x(FloatRegister xt, Register ra, Register rb) {
+  spew("lxvd2x\t%3s,%3s,%3s", xt.name(), ra.name(), rb.name());
+  return writeInst(PPC_lxvd2x | xt.encoding() << 21 | ra.code() << 16 |
+                   rb.code() << 11);
+}
+
+BufferOffset Assembler::as_stxvd2x(FloatRegister xs, Register ra,
+                                    Register rb) {
+  spew("stxvd2x\t%3s,%3s,%3s", xs.name(), ra.name(), rb.name());
+  return writeInst(PPC_stxvd2x | xs.encoding() << 21 | ra.code() << 16 |
+                   rb.code() << 11);
+}
+
+// --- VSX SIMD register operations ---
+
+// XX3-form: opcode | T << 21 | A << 16 | B << 11 | xo | AX | BX | TX
+// For VSX0-31, AX=BX=TX=0 so bits 0-2 are all 0 (already in the opcode).
+
+BufferOffset Assembler::as_xxlor(FloatRegister xt, FloatRegister xa,
+                                 FloatRegister xb) {
+  spew("xxlor\t%3s,%3s,%3s", xt.name(), xa.name(), xb.name());
+  return writeInst(PPC_xxlor | xt.encoding() << 21 | xa.encoding() << 16 |
+                   xb.encoding() << 11);
+}
+
+BufferOffset Assembler::as_xxpermdi(FloatRegister xt, FloatRegister xa,
+                                    FloatRegister xb, uint8_t dm) {
+  MOZ_ASSERT(dm < 4);
+  spew("xxpermdi\t%3s,%3s,%3s,%d", xt.name(), xa.name(), xb.name(), dm);
+  return writeInst(PPC_xxpermdi | xt.encoding() << 21 | xa.encoding() << 16 |
+                   xb.encoding() << 11 | (uint32_t)dm << 8);
+}
+
+// POWER9 (ISA 3.0). XX1-form with two GPR sources.
+BufferOffset Assembler::as_mtvsrdd(FloatRegister xt, Register ra, Register rb) {
+  spew("mtvsrdd\t%3s,%3s,%3s", xt.name(), ra.name(), rb.name());
+  return writeInst(PPC_mtvsrdd | xt.encoding() << 21 | ra.code() << 16 |
+                   rb.code() << 11);
+}
+
 // --- Traps ---
 
 BufferOffset Assembler::as_tw(uint8_t to, Register ra, Register rb) {

@@ -472,14 +472,16 @@ void MacroAssembler::PushRegsInMask(LiveRegisterSet set) {
     storePtr(*iter, Address(StackPointer, diff));
   }
 
-#ifdef ENABLE_WASM_SIMD
-// TODO: handle Simd128 registers in push/pop
-#endif
-
   for (FloatRegisterBackwardIterator iter(set.fpus().reduceSetForPush());
        iter.more(); ++iter) {
-    diff -= sizeof(double);
-    storeDouble(*iter, Address(StackPointer, diff));
+    FloatRegister reg = *iter;
+    if (reg.isSimd128()) {
+      diff -= 16;
+      storeUnalignedSimd128(reg, Address(StackPointer, diff));
+    } else {
+      diff -= sizeof(double);
+      storeDouble(reg, Address(StackPointer, diff));
+    }
   }
   MOZ_ASSERT(diff == 0);
 }
@@ -496,15 +498,19 @@ void MacroAssembler::PopRegsInMaskIgnore(LiveRegisterSet set,
     }
   }
 
-#ifdef ENABLE_WASM_SIMD
-// TODO: handle Simd128 registers in push/pop
-#endif
-
   for (FloatRegisterBackwardIterator iter(set.fpus().reduceSetForPush());
        iter.more(); ++iter) {
-    diff -= sizeof(double);
-    if (!ignore.has(*iter)) {
-      loadDouble(Address(StackPointer, diff), *iter);
+    FloatRegister reg = *iter;
+    if (reg.isSimd128()) {
+      diff -= 16;
+      if (!ignore.has(reg)) {
+        loadUnalignedSimd128(Address(StackPointer, diff), reg);
+      }
+    } else {
+      diff -= sizeof(double);
+      if (!ignore.has(reg)) {
+        loadDouble(Address(StackPointer, diff), reg);
+      }
     }
   }
   MOZ_ASSERT(diff == 0);
@@ -996,21 +1002,18 @@ void MacroAssembler::storeRegsInMask(LiveRegisterSet set, Address dest,
   }
   MOZ_ASSERT(diffG == 0);
 
-#ifdef ENABLE_WASM_SIMD
-  // TODO: handle Simd128 registers in push/pop
-#endif
-
   for (FloatRegisterBackwardIterator iter(fpuSet); iter.more(); ++iter) {
     FloatRegister reg = *iter;
     diffF -= reg.size();
     numFpu -= 1;
     dest.offset -= reg.size();
-    if (reg.isDouble()) {
+    if (reg.isSimd128()) {
+      storeUnalignedSimd128(reg, dest);
+    } else if (reg.isDouble()) {
       storeDouble(reg, dest);
-    } else if (reg.isSingle()) {
-      storeFloat32(reg, dest);
     } else {
-      MOZ_CRASH("Unknown register type.");
+      MOZ_ASSERT(reg.isSingle());
+      storeFloat32(reg, dest);
     }
   }
   MOZ_ASSERT(diffF == 0);
