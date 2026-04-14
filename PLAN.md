@@ -25,9 +25,11 @@
 | Release (GCC) | **PASSED ALL** | **PASSED ALL** |
 | Release (Clang) | **PASSED ALL** | — |
 | Debug+opt (GCC) | 2 failures | **2 failures** |
+| Debug+opt (Clang) | 2 failures | **2 failures** |
 
 Release: zero failures on both POWER8 and POWER9, both compilers (GCC 16, clang 22), zero warnings.
-Debug+opt: 2 shared failures (oomTest: bug1532265, bug1994989) — pre-existing, not PPC64-specific.
+Debug+opt: 2 shared failures (bug1532265 oomTest, ion/bug1269756) — pre-existing, identical P8/P9, not PPC64-specific.
+Firefox browser build: 14 seconds with `-j32`, 0 warnings.
 jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing web-platform files).
 
 **POWER8/POWER9 support:** Runtime detection via `getauxval(AT_HWCAP2)`. POWER9 uses native `cnttzd/w`, `xxbrd`, `mtvsrws`, `mcrxrx`, `modsw/moduw/modsd/modud`. POWER8 has fallback sequences for all. Test with `MOZ_PPC64_FORCE_POWER8=1`.
