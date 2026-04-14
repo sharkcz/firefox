@@ -475,13 +475,12 @@ void MacroAssembler::PushRegsInMask(LiveRegisterSet set) {
   for (FloatRegisterBackwardIterator iter(set.fpus().reduceSetForPush());
        iter.more(); ++iter) {
     FloatRegister reg = *iter;
-    if (reg.isSimd128()) {
-      diff -= 16;
-      storeUnalignedSimd128(reg, Address(StackPointer, diff));
-    } else {
-      diff -= sizeof(double);
-      storeDouble(reg, Address(StackPointer, diff));
-    }
+    diff -= reg.size();
+    // Always use stfd for the scalar double part. stxvx on LE puts the
+    // scalar value at bytes 8-15, but the RegisterContent union expects
+    // the double at offset 0. Using stfd stores the 8-byte double at the
+    // correct position (bytes 0-7 of the RegisterContent slot).
+    storeDouble(reg.asDouble(), Address(StackPointer, diff));
   }
   MOZ_ASSERT(diff == 0);
 }
@@ -501,16 +500,9 @@ void MacroAssembler::PopRegsInMaskIgnore(LiveRegisterSet set,
   for (FloatRegisterBackwardIterator iter(set.fpus().reduceSetForPush());
        iter.more(); ++iter) {
     FloatRegister reg = *iter;
-    if (reg.isSimd128()) {
-      diff -= 16;
-      if (!ignore.has(reg)) {
-        loadUnalignedSimd128(Address(StackPointer, diff), reg);
-      }
-    } else {
-      diff -= sizeof(double);
-      if (!ignore.has(reg)) {
-        loadDouble(Address(StackPointer, diff), reg);
-      }
+    diff -= reg.size();
+    if (!ignore.has(reg)) {
+      loadDouble(Address(StackPointer, diff), reg.asDouble());
     }
   }
   MOZ_ASSERT(diff == 0);
@@ -1007,14 +999,8 @@ void MacroAssembler::storeRegsInMask(LiveRegisterSet set, Address dest,
     diffF -= reg.size();
     numFpu -= 1;
     dest.offset -= reg.size();
-    if (reg.isSimd128()) {
-      storeUnalignedSimd128(reg, dest);
-    } else if (reg.isDouble()) {
-      storeDouble(reg, dest);
-    } else {
-      MOZ_ASSERT(reg.isSingle());
-      storeFloat32(reg, dest);
-    }
+    // Always use stfd for the scalar part. See PushRegsInMask comment.
+    storeDouble(reg.asDouble(), dest);
   }
   MOZ_ASSERT(diffF == 0);
 }
