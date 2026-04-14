@@ -1589,6 +1589,69 @@ DEF_VSX_CMP(xvcmpgedp)
 
 #undef DEF_VSX_CMP
 
+// VSX float arithmetic (XX3-form binary).
+#define DEF_VSX_BIN(op) \
+  BufferOffset Assembler::as_##op(FloatRegister xt, FloatRegister xa, \
+                                  FloatRegister xb) { \
+    spew(#op "\t%3s,%3s,%3s", xt.name(), xa.name(), xb.name()); \
+    return writeInst(XX3Form(PPC_##op, xt, xa, xb)); \
+  }
+DEF_VSX_BIN(xvaddsp) DEF_VSX_BIN(xvadddp)
+DEF_VSX_BIN(xvsubsp) DEF_VSX_BIN(xvsubdp)
+DEF_VSX_BIN(xvmulsp) DEF_VSX_BIN(xvmuldp)
+DEF_VSX_BIN(xvdivsp) DEF_VSX_BIN(xvdivdp)
+DEF_VSX_BIN(xvminsp) DEF_VSX_BIN(xvmindp)
+DEF_VSX_BIN(xvmaxsp) DEF_VSX_BIN(xvmaxdp)
+#undef DEF_VSX_BIN
+
+// VSX unary (XX2-form): op | xt<<21 | xb<<11 | XO<<2
+// For XX2, the 'xa' slot (bits 11-15) is either unused or holds UIM.
+// Unary: xa=0 (unused).
+#define DEF_VSX_UN(op) \
+  BufferOffset Assembler::as_##op(FloatRegister xt, FloatRegister xb) { \
+    spew(#op "\t%3s,%3s", xt.name(), xb.name()); \
+    return writeInst(PPC_##op | xt.encoding() << 21 | xb.encoding() << 11); \
+  }
+DEF_VSX_UN(xvabssp) DEF_VSX_UN(xvabsdp)
+DEF_VSX_UN(xvnegsp) DEF_VSX_UN(xvnegdp)
+DEF_VSX_UN(xvsqrtsp) DEF_VSX_UN(xvsqrtdp)
+DEF_VSX_UN(xvrspip) DEF_VSX_UN(xvrdpip)
+DEF_VSX_UN(xvrspim) DEF_VSX_UN(xvrdpim)
+DEF_VSX_UN(xvrspiz) DEF_VSX_UN(xvrdpiz)
+DEF_VSX_UN(xvrspic) DEF_VSX_UN(xvrdpic)
+DEF_VSX_UN(xvcvsxwsp) DEF_VSX_UN(xvcvuxwsp)
+DEF_VSX_UN(xvcvsxwdp) DEF_VSX_UN(xvcvuxwdp)
+DEF_VSX_UN(xvcvspsxws) DEF_VSX_UN(xvcvspuxws)
+DEF_VSX_UN(xvcvdpsxws) DEF_VSX_UN(xvcvdpuxws)
+DEF_VSX_UN(xvcvdpsp) DEF_VSX_UN(xvcvspdp)
+#undef DEF_VSX_UN
+
+// VMX unary VX-form: (4<<26) | VRT<<21 | 0<<16 | VRB<<11 | XO
+#define DEF_VMX_UNARY(op) \
+  BufferOffset Assembler::as_##op(uint8_t vrt, uint8_t vrb) { \
+    MOZ_ASSERT(vrt < 32 && vrb < 32); \
+    spew(#op "\tvr%d,vr%d", vrt, vrb); \
+    return writeInst(PPC_##op | vrt << 21 | vrb << 11); \
+  }
+DEF_VMX_UNARY(vupkhsb) DEF_VMX_UNARY(vupklsb)
+DEF_VMX_UNARY(vupkhsh) DEF_VMX_UNARY(vupklsh)
+DEF_VMX_UNARY(vupkhsw) DEF_VMX_UNARY(vupklsw)
+#undef DEF_VMX_UNARY
+
+// VMX binary VX-form pack/merge (re-use DEF_VMX_VVV pattern).
+#define DEF_VMX_VVV(op) \
+  BufferOffset Assembler::as_##op(uint8_t vrt, uint8_t vra, uint8_t vrb) { \
+    MOZ_ASSERT(vrt < 32 && vra < 32 && vrb < 32); \
+    spew(#op "\tvr%d,vr%d,vr%d", vrt, vra, vrb); \
+    return writeInst(PPC_##op | vrt << 21 | vra << 16 | vrb << 11); \
+  }
+DEF_VMX_VVV(vpkshss) DEF_VMX_VVV(vpkswss)
+DEF_VMX_VVV(vpkshus) DEF_VMX_VVV(vpkswus)
+DEF_VMX_VVV(vpkuhum) DEF_VMX_VVV(vpkuwum)
+DEF_VMX_VVV(vmrghb) DEF_VMX_VVV(vmrghh) DEF_VMX_VVV(vmrghw)
+DEF_VMX_VVV(vmrglb) DEF_VMX_VVV(vmrglh) DEF_VMX_VVV(vmrglw)
+#undef DEF_VMX_VVV
+
 // VA-form ternary VMX: (4<<26) | VRT<<21 | VRA<<16 | VRB<<11 | VRC<<6 | XO(6-bit)
 BufferOffset Assembler::as_vmladduhm(uint8_t vrt, uint8_t vra, uint8_t vrb,
                                      uint8_t vrc) {

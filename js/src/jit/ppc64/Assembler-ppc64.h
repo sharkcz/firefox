@@ -628,6 +628,12 @@ enum PPCOpcodes {
   PPC_vmaxuh = 0x10000042,
   PPC_vmaxuw = 0x10000082,
   PPC_vmhraddshs = 0x10000021,
+  PPC_vmrghb = 0x1000000C,
+  PPC_vmrghh = 0x1000004C,
+  PPC_vmrghw = 0x1000008C,
+  PPC_vmrglb = 0x1000010C,
+  PPC_vmrglh = 0x1000014C,
+  PPC_vmrglw = 0x1000018C,
   PPC_vminsb = 0x10000302,
   PPC_vminsh = 0x10000342,
   PPC_vminsw = 0x10000382,
@@ -659,6 +665,18 @@ enum PPCOpcodes {
   PPC_vsrh = 0x10000244,
   PPC_vsro = 0x1000044C,
   PPC_vsrw = 0x10000284,
+  PPC_vpkshss = 0x1000018E,
+  PPC_vpkshus = 0x1000010E,
+  PPC_vpkswss = 0x100001CE,
+  PPC_vpkswus = 0x1000014E,
+  PPC_vpkuhum = 0x1000000E,
+  PPC_vpkuwum = 0x1000004E,
+  PPC_vupkhsb = 0x1000020E,
+  PPC_vupkhsh = 0x1000024E,
+  PPC_vupkhsw = 0x1000064E,
+  PPC_vupklsb = 0x1000028E,
+  PPC_vupklsh = 0x100002CE,
+  PPC_vupklsw = 0x100006CE,
   PPC_vsububm = 0x10000400,
   PPC_vsubuhm = 0x10000440,
   PPC_vsubuwm = 0x10000480,
@@ -672,12 +690,48 @@ enum PPCOpcodes {
   PPC_xscvspdp = 0xF0000524,
   PPC_xscvspdpn = 0xF000052C,
   PPC_xxbrd = 0xF017076C,
+  PPC_xvabsdp = 0xF0000764,
+  PPC_xvabssp = 0xF0000664,
+  PPC_xvadddp = 0xF0000300,
+  PPC_xvaddsp = 0xF0000200,
   PPC_xvcmpeqdp = 0xF0000318,
   PPC_xvcmpeqsp = 0xF0000218,
   PPC_xvcmpgedp = 0xF0000398,
   PPC_xvcmpgesp = 0xF0000298,
   PPC_xvcmpgtdp = 0xF0000358,
   PPC_xvcmpgtsp = 0xF0000258,
+  PPC_xvcvdpsp = 0xF00006A0,
+  PPC_xvcvdpsxws = 0xF0000360,
+  PPC_xvcvdpuxws = 0xF0000320,
+  PPC_xvcvspdp = 0xF00006A4,
+  PPC_xvcvspsxws = 0xF0000260,
+  PPC_xvcvspuxws = 0xF0000220,
+  PPC_xvcvsxwdp = 0xF00003E0,
+  PPC_xvcvsxwsp = 0xF00002E0,
+  PPC_xvcvuxwdp = 0xF00003A0,
+  PPC_xvcvuxwsp = 0xF00002A0,
+  PPC_xvdivdp = 0xF00003C0,
+  PPC_xvdivsp = 0xF00002C0,
+  PPC_xvmaxdp = 0xF0000388,
+  PPC_xvmaxsp = 0xF0000288,
+  PPC_xvmindp = 0xF0000348,
+  PPC_xvminsp = 0xF0000248,
+  PPC_xvmuldp = 0xF0000380,
+  PPC_xvmulsp = 0xF0000280,
+  PPC_xvnegdp = 0xF00007E4,
+  PPC_xvnegsp = 0xF00006E4,
+  PPC_xvrdpic = 0xF0000334,
+  PPC_xvrdpim = 0xF0000364,
+  PPC_xvrdpip = 0xF0000324,
+  PPC_xvrdpiz = 0xF0000344,
+  PPC_xvrspic = 0xF0000234,
+  PPC_xvrspim = 0xF0000264,
+  PPC_xvrspip = 0xF0000224,
+  PPC_xvrspiz = 0xF0000244,
+  PPC_xvsqrtdp = 0xF000032C,
+  PPC_xvsqrtsp = 0xF000022C,
+  PPC_xvsubdp = 0xF0000340,
+  PPC_xvsubsp = 0xF0000240,
   PPC_xxextractuw = 0xF0000294,
   PPC_xxinsertw = 0xF00002D4,
   PPC_xxland = 0xF0000410,
@@ -1722,6 +1776,52 @@ class Assembler : public AssemblerShared {
                             FloatRegister xb);
   BufferOffset as_xvcmpgedp(FloatRegister xt, FloatRegister xa,
                             FloatRegister xb);
+
+  // VSX float arithmetic (XX3-form binary, XX2-form unary).
+#define DECL_VSX_BIN(op) \
+  BufferOffset as_##op(FloatRegister xt, FloatRegister xa, FloatRegister xb);
+  DECL_VSX_BIN(xvaddsp) DECL_VSX_BIN(xvadddp)
+  DECL_VSX_BIN(xvsubsp) DECL_VSX_BIN(xvsubdp)
+  DECL_VSX_BIN(xvmulsp) DECL_VSX_BIN(xvmuldp)
+  DECL_VSX_BIN(xvdivsp) DECL_VSX_BIN(xvdivdp)
+  DECL_VSX_BIN(xvminsp) DECL_VSX_BIN(xvmindp)
+  DECL_VSX_BIN(xvmaxsp) DECL_VSX_BIN(xvmaxdp)
+#undef DECL_VSX_BIN
+#define DECL_VSX_UN(op) \
+  BufferOffset as_##op(FloatRegister xt, FloatRegister xb);
+  DECL_VSX_UN(xvabssp) DECL_VSX_UN(xvabsdp)
+  DECL_VSX_UN(xvnegsp) DECL_VSX_UN(xvnegdp)
+  DECL_VSX_UN(xvsqrtsp) DECL_VSX_UN(xvsqrtdp)
+  DECL_VSX_UN(xvrspip) DECL_VSX_UN(xvrdpip)
+  DECL_VSX_UN(xvrspim) DECL_VSX_UN(xvrdpim)
+  DECL_VSX_UN(xvrspiz) DECL_VSX_UN(xvrdpiz)
+  DECL_VSX_UN(xvrspic) DECL_VSX_UN(xvrdpic)
+  DECL_VSX_UN(xvcvsxwsp) DECL_VSX_UN(xvcvuxwsp)
+  DECL_VSX_UN(xvcvsxwdp) DECL_VSX_UN(xvcvuxwdp)
+  DECL_VSX_UN(xvcvspsxws) DECL_VSX_UN(xvcvspuxws)
+  DECL_VSX_UN(xvcvdpsxws) DECL_VSX_UN(xvcvdpuxws)
+  DECL_VSX_UN(xvcvdpsp) DECL_VSX_UN(xvcvspdp)
+#undef DECL_VSX_UN
+
+  // VMX widen/narrow/merge/pack (VR0-31 only).
+  BufferOffset as_vupkhsb(uint8_t vrt, uint8_t vrb);
+  BufferOffset as_vupklsb(uint8_t vrt, uint8_t vrb);
+  BufferOffset as_vupkhsh(uint8_t vrt, uint8_t vrb);
+  BufferOffset as_vupklsh(uint8_t vrt, uint8_t vrb);
+  BufferOffset as_vupkhsw(uint8_t vrt, uint8_t vrb);
+  BufferOffset as_vupklsw(uint8_t vrt, uint8_t vrb);
+  BufferOffset as_vpkshss(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vpkswss(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vpkshus(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vpkswus(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vpkuhum(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vpkuwum(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmrghb(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmrghh(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmrghw(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmrglb(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmrglh(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmrglw(uint8_t vrt, uint8_t vra, uint8_t vrb);
 
   // VA-form ternary VMX instructions.
   BufferOffset as_vmladduhm(uint8_t vrt, uint8_t vra, uint8_t vrb,
