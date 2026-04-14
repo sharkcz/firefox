@@ -4981,12 +4981,15 @@ void MacroAssembler::minFloat32x4(FloatRegister lhs, FloatRegister rhs,
                            FloatRegister dest, FloatRegister temp1,
                            FloatRegister temp2) {
   // Wasm min with NaN propagation, using temp registers.
-  as_xvminsp(dest, lhs, rhs);
-  // temp1 = lhs + rhs (NaN if either input is NaN)
+  // Compute add BEFORE min — lhs may alias dest.
   as_xvaddsp(temp1, lhs, rhs);
+  as_xvminsp(dest, lhs, rhs);
   // temp2 = mask: all-ones where add result is NOT NaN
   as_xvcmpeqsp(temp2, temp1, temp1);
   // Select: where mask is 0 (NaN), use add result; where mask is 1, use min result
+  // xxsel: XC=0 selects XA, XC=1 selects XB.
+  // mask (~0 for non-NaN, 0 for NaN): want min/max when non-NaN, add when NaN.
+  // XA=temp1 (add/NaN), XB=dest (min/max): XC=~0→dest, XC=0→temp1.
   as_xxsel(dest, temp1, dest, temp2);
 }
 
@@ -5003,12 +5006,15 @@ void MacroAssembler::minFloat64x2(FloatRegister lhs, FloatRegister rhs,
                            FloatRegister dest, FloatRegister temp1,
                            FloatRegister temp2) {
   // Wasm min with NaN propagation, using temp registers.
-  as_xvmindp(dest, lhs, rhs);
-  // temp1 = lhs + rhs (NaN if either input is NaN)
+  // Compute add BEFORE min — lhs may alias dest.
   as_xvadddp(temp1, lhs, rhs);
+  as_xvmindp(dest, lhs, rhs);
   // temp2 = mask: all-ones where add result is NOT NaN
   as_xvcmpeqdp(temp2, temp1, temp1);
   // Select: where mask is 0 (NaN), use add result; where mask is 1, use min result
+  // xxsel: XC=0 selects XA, XC=1 selects XB.
+  // mask (~0 for non-NaN, 0 for NaN): want min/max when non-NaN, add when NaN.
+  // XA=temp1 (add/NaN), XB=dest (min/max): XC=~0→dest, XC=0→temp1.
   as_xxsel(dest, temp1, dest, temp2);
 }
 
@@ -5025,12 +5031,15 @@ void MacroAssembler::maxFloat32x4(FloatRegister lhs, FloatRegister rhs,
                            FloatRegister dest, FloatRegister temp1,
                            FloatRegister temp2) {
   // Wasm max with NaN propagation, using temp registers.
-  as_xvmaxsp(dest, lhs, rhs);
-  // temp1 = lhs + rhs (NaN if either input is NaN)
+  // Compute add BEFORE max — lhs may alias dest.
   as_xvaddsp(temp1, lhs, rhs);
+  as_xvmaxsp(dest, lhs, rhs);
   // temp2 = mask: all-ones where add result is NOT NaN
   as_xvcmpeqsp(temp2, temp1, temp1);
   // Select: where mask is 0 (NaN), use add result; where mask is 1, use max result
+  // xxsel: XC=0 selects XA, XC=1 selects XB.
+  // mask (~0 for non-NaN, 0 for NaN): want min/max when non-NaN, add when NaN.
+  // XA=temp1 (add/NaN), XB=dest (min/max): XC=~0→dest, XC=0→temp1.
   as_xxsel(dest, temp1, dest, temp2);
 }
 
@@ -5047,12 +5056,15 @@ void MacroAssembler::maxFloat64x2(FloatRegister lhs, FloatRegister rhs,
                            FloatRegister dest, FloatRegister temp1,
                            FloatRegister temp2) {
   // Wasm max with NaN propagation, using temp registers.
-  as_xvmaxdp(dest, lhs, rhs);
-  // temp1 = lhs + rhs (NaN if either input is NaN)
+  // Compute add BEFORE max — lhs may alias dest.
   as_xvadddp(temp1, lhs, rhs);
+  as_xvmaxdp(dest, lhs, rhs);
   // temp2 = mask: all-ones where add result is NOT NaN
   as_xvcmpeqdp(temp2, temp1, temp1);
   // Select: where mask is 0 (NaN), use add result; where mask is 1, use max result
+  // xxsel: XC=0 selects XA, XC=1 selects XB.
+  // mask (~0 for non-NaN, 0 for NaN): want min/max when non-NaN, add when NaN.
+  // XA=temp1 (add/NaN), XB=dest (min/max): XC=~0→dest, XC=0→temp1.
   as_xxsel(dest, temp1, dest, temp2);
 }
 

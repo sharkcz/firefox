@@ -9402,7 +9402,8 @@ static void DivF64x2(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
   masm.divFloat64x2(rsd, rs, rsd);
 }
 
-#  if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64)
+#  if defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_X64) || \
+      defined(JS_CODEGEN_PPC64)
 static void MinF32x4(MacroAssembler& masm, RegV128 rs, RegV128 rsd,
                      RegV128 temp1, RegV128 temp2) {
   masm.minFloat32x4(rsd, rs, rsd, temp1, temp2);
@@ -9471,31 +9472,6 @@ static void PMaxF32x4(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
   masm.pseudoMaxFloat32x4(rs, rsd);
 }
 
-static void PMaxF64x2(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
-  masm.pseudoMaxFloat64x2(rs, rsd);
-}
-#  elif defined(JS_CODEGEN_PPC64)
-static void MinF32x4(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
-  masm.minFloat32x4(rs, rsd);
-}
-static void MinF64x2(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
-  masm.minFloat64x2(rs, rsd);
-}
-static void MaxF32x4(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
-  masm.maxFloat32x4(rs, rsd);
-}
-static void MaxF64x2(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
-  masm.maxFloat64x2(rs, rsd);
-}
-static void PMinF32x4(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
-  masm.pseudoMinFloat32x4(rs, rsd);
-}
-static void PMinF64x2(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
-  masm.pseudoMinFloat64x2(rs, rsd);
-}
-static void PMaxF32x4(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
-  masm.pseudoMaxFloat32x4(rs, rsd);
-}
 static void PMaxF64x2(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
   masm.pseudoMaxFloat64x2(rs, rsd);
 }
