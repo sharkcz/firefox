@@ -1541,7 +1541,37 @@ DEF_VMX_VVV(vavgub)
 DEF_VMX_VVV(vavguh)
 DEF_VMX_VVV(vmuluwm)
 
+DEF_VMX_VVV(vcmpequb)
+DEF_VMX_VVV(vcmpequh)
+DEF_VMX_VVV(vcmpequw)
+DEF_VMX_VVV(vcmpequd)
+DEF_VMX_VVV(vcmpgtsb)
+DEF_VMX_VVV(vcmpgtsh)
+DEF_VMX_VVV(vcmpgtsw)
+DEF_VMX_VVV(vcmpgtsd)
+DEF_VMX_VVV(vcmpgtub)
+DEF_VMX_VVV(vcmpgtuh)
+DEF_VMX_VVV(vcmpgtuw)
+DEF_VMX_VVV(vcmpgtud)
+
 #undef DEF_VMX_VVV
+
+// VSX float compare (XX3-form).
+#define DEF_VSX_CMP(op) \
+  BufferOffset Assembler::as_##op(FloatRegister xt, FloatRegister xa, \
+                                  FloatRegister xb) { \
+    spew(#op "\t%3s,%3s,%3s", xt.name(), xa.name(), xb.name()); \
+    return writeInst(XX3Form(PPC_##op, xt, xa, xb)); \
+  }
+
+DEF_VSX_CMP(xvcmpeqsp)
+DEF_VSX_CMP(xvcmpgtsp)
+DEF_VSX_CMP(xvcmpgesp)
+DEF_VSX_CMP(xvcmpeqdp)
+DEF_VSX_CMP(xvcmpgtdp)
+DEF_VSX_CMP(xvcmpgedp)
+
+#undef DEF_VSX_CMP
 
 // VA-form ternary VMX: (4<<26) | VRT<<21 | VRA<<16 | VRB<<11 | VRC<<6 | XO(6-bit)
 BufferOffset Assembler::as_vmladduhm(uint8_t vrt, uint8_t vra, uint8_t vrb,

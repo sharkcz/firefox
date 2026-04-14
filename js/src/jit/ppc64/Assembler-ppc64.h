@@ -602,6 +602,18 @@ enum PPCOpcodes {
   PPC_vaddubm = 0x10000000,
   PPC_vavgub = 0x10000402,
   PPC_vavguh = 0x10000442,
+  PPC_vcmpequb = 0x10000006,
+  PPC_vcmpequh = 0x10000046,
+  PPC_vcmpequw = 0x10000086,
+  PPC_vcmpequd = 0x100000C7,
+  PPC_vcmpgtsb = 0x10000306,
+  PPC_vcmpgtsh = 0x10000346,
+  PPC_vcmpgtsw = 0x10000386,
+  PPC_vcmpgtsd = 0x100003C7,
+  PPC_vcmpgtub = 0x10000206,
+  PPC_vcmpgtuh = 0x10000246,
+  PPC_vcmpgtuw = 0x10000286,
+  PPC_vcmpgtud = 0x100002C7,
   PPC_vadduhm = 0x10000040,
   PPC_vadduwm = 0x10000080,
   PPC_vaddudm = 0x100000C0,
@@ -644,6 +656,12 @@ enum PPCOpcodes {
   PPC_xscvspdp = 0xF0000524,
   PPC_xscvspdpn = 0xF000052C,
   PPC_xxbrd = 0xF017076C,
+  PPC_xvcmpeqdp = 0xF0000318,
+  PPC_xvcmpeqsp = 0xF0000218,
+  PPC_xvcmpgedp = 0xF0000398,
+  PPC_xvcmpgesp = 0xF0000298,
+  PPC_xvcmpgtdp = 0xF0000358,
+  PPC_xvcmpgtsp = 0xF0000258,
   PPC_xxextractuw = 0xF0000294,
   PPC_xxinsertw = 0xF00002D4,
   PPC_xxland = 0xF0000410,
@@ -1643,6 +1661,34 @@ class Assembler : public AssemblerShared {
   BufferOffset as_vavgub(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vavguh(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmuluwm(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  // VMX integer compare (VR0-31 only).
+  BufferOffset as_vcmpequb(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vcmpequh(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vcmpequw(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vcmpequd(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vcmpgtsb(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vcmpgtsh(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vcmpgtsw(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vcmpgtsd(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vcmpgtub(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vcmpgtuh(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vcmpgtuw(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vcmpgtud(uint8_t vrt, uint8_t vra, uint8_t vrb);
+
+  // VSX float compare (XX3-form, VSR0-63).
+  BufferOffset as_xvcmpeqsp(FloatRegister xt, FloatRegister xa,
+                            FloatRegister xb);
+  BufferOffset as_xvcmpgtsp(FloatRegister xt, FloatRegister xa,
+                            FloatRegister xb);
+  BufferOffset as_xvcmpgesp(FloatRegister xt, FloatRegister xa,
+                            FloatRegister xb);
+  BufferOffset as_xvcmpeqdp(FloatRegister xt, FloatRegister xa,
+                            FloatRegister xb);
+  BufferOffset as_xvcmpgtdp(FloatRegister xt, FloatRegister xa,
+                            FloatRegister xb);
+  BufferOffset as_xvcmpgedp(FloatRegister xt, FloatRegister xa,
+                            FloatRegister xb);
+
   // VA-form ternary VMX instructions.
   BufferOffset as_vmladduhm(uint8_t vrt, uint8_t vra, uint8_t vrb,
                             uint8_t vrc);

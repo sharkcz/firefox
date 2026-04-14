@@ -3192,6 +3192,60 @@ static void EmitVmxBinary(MacroAssembler& masm, VmxBinaryFn vmxOp,
     a.as_##vmxInst(vrt, vra, vrb);                             \
   }
 
+// Integer SIMD compare helper. VMX compare instructions produce all-ones
+// for true, all-zeros for false per element.
+// Available VMX compares: vcmpequ* (eq), vcmpgts* (signed gt), vcmpgtu* (unsigned gt).
+// Other conditions derived by swapping operands or complementing.
+template <typename EqFn, typename GtsFn, typename GtuFn>
+static void EmitVmxCompare(MacroAssembler& masm, Assembler::Condition cond,
+                           FloatRegister lhs, FloatRegister rhs,
+                           FloatRegister dest,
+                           EqFn eqFn, GtsFn gtsFn, GtuFn gtuFn) {
+  switch (cond) {
+    case Assembler::Equal:
+      EmitVmxBinary(masm, eqFn, lhs, rhs, dest);
+      break;
+    case Assembler::NotEqual:
+      EmitVmxBinary(masm, eqFn, lhs, rhs, dest);
+      masm.bitwiseNotSimd128(dest, dest);
+      break;
+    case Assembler::GreaterThan:
+      EmitVmxBinary(masm, gtsFn, lhs, rhs, dest);
+      break;
+    case Assembler::GreaterThanOrEqual:
+      // !(rhs > lhs)
+      EmitVmxBinary(masm, gtsFn, rhs, lhs, dest);
+      masm.bitwiseNotSimd128(dest, dest);
+      break;
+    case Assembler::LessThan:
+      // rhs > lhs (swap)
+      EmitVmxBinary(masm, gtsFn, rhs, lhs, dest);
+      break;
+    case Assembler::LessThanOrEqual:
+      // !(lhs > rhs)
+      EmitVmxBinary(masm, gtsFn, lhs, rhs, dest);
+      masm.bitwiseNotSimd128(dest, dest);
+      break;
+    case Assembler::Above:
+      EmitVmxBinary(masm, gtuFn, lhs, rhs, dest);
+      break;
+    case Assembler::AboveOrEqual:
+      EmitVmxBinary(masm, gtuFn, rhs, lhs, dest);
+      masm.bitwiseNotSimd128(dest, dest);
+      break;
+    case Assembler::Below:
+      EmitVmxBinary(masm, gtuFn, rhs, lhs, dest);
+      break;
+    case Assembler::BelowOrEqual:
+      EmitVmxBinary(masm, gtuFn, lhs, rhs, dest);
+      masm.bitwiseNotSimd128(dest, dest);
+      break;
+    default:
+      MOZ_CRASH("Unexpected SIMD integer condition");
+  }
+}
+
+
 // Ternary VMX wrapper (for VA-form instructions like vmladduhm).
 // Uses VR0-VR2 (VSR32-34) as temps.
 typedef void (*VmxTernaryFn)(Assembler&, uint8_t, uint8_t, uint8_t, uint8_t);
@@ -3961,54 +4015,117 @@ void MacroAssembler::allTrueInt64x2(FloatRegister src, Register dest) {
   MOZ_CRASH("PPC64 SIMD: NYI allTrueInt64x2");
 }
 
-void MacroAssembler::compareInt8x16(Assembler::Condition cond, FloatRegister rhs,
-                             FloatRegister lhsDest) {
-  MOZ_CRASH("PPC64 SIMD: NYI compareInt8x16");
+void MacroAssembler::compareInt8x16(Assembler::Condition cond,
+                                    FloatRegister rhs,
+                                    FloatRegister lhsDest) {
+  compareInt8x16(cond, lhsDest, rhs, lhsDest);
 }
 
-void MacroAssembler::compareInt8x16(Assembler::Condition cond, FloatRegister lhs,
-                             FloatRegister rhs, FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI compareInt8x16");
+void MacroAssembler::compareInt8x16(Assembler::Condition cond,
+                                    FloatRegister lhs, FloatRegister rhs,
+                                    FloatRegister dest) {
+  EmitVmxCompare(*this, cond, lhs, rhs, dest,
+      VMX_BINARY_WRAPPER(vcmpequb),
+      VMX_BINARY_WRAPPER(vcmpgtsb),
+      VMX_BINARY_WRAPPER(vcmpgtub));
 }
 
-void MacroAssembler::compareInt16x8(Assembler::Condition cond, FloatRegister rhs,
-                             FloatRegister lhsDest) {
-  MOZ_CRASH("PPC64 SIMD: NYI compareInt16x8");
+void MacroAssembler::compareInt16x8(Assembler::Condition cond,
+                                    FloatRegister rhs,
+                                    FloatRegister lhsDest) {
+  compareInt16x8(cond, lhsDest, rhs, lhsDest);
 }
 
-void MacroAssembler::compareInt16x8(Assembler::Condition cond, FloatRegister lhs,
-                             FloatRegister rhs, FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI compareInt16x8");
+void MacroAssembler::compareInt16x8(Assembler::Condition cond,
+                                    FloatRegister lhs, FloatRegister rhs,
+                                    FloatRegister dest) {
+  EmitVmxCompare(*this, cond, lhs, rhs, dest,
+      VMX_BINARY_WRAPPER(vcmpequh),
+      VMX_BINARY_WRAPPER(vcmpgtsh),
+      VMX_BINARY_WRAPPER(vcmpgtuh));
 }
 
-void MacroAssembler::compareInt32x4(Assembler::Condition cond, FloatRegister rhs,
-                             FloatRegister lhsDest) {
-  MOZ_CRASH("PPC64 SIMD: NYI compareInt32x4");
+void MacroAssembler::compareInt32x4(Assembler::Condition cond,
+                                    FloatRegister rhs,
+                                    FloatRegister lhsDest) {
+  compareInt32x4(cond, lhsDest, rhs, lhsDest);
 }
 
-void MacroAssembler::compareInt32x4(Assembler::Condition cond, FloatRegister lhs,
-                             FloatRegister rhs, FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI compareInt32x4");
+void MacroAssembler::compareInt32x4(Assembler::Condition cond,
+                                    FloatRegister lhs, FloatRegister rhs,
+                                    FloatRegister dest) {
+  EmitVmxCompare(*this, cond, lhs, rhs, dest,
+      VMX_BINARY_WRAPPER(vcmpequw),
+      VMX_BINARY_WRAPPER(vcmpgtsw),
+      VMX_BINARY_WRAPPER(vcmpgtuw));
 }
 
-void MacroAssembler::compareFloat32x4(Assembler::Condition cond, FloatRegister rhs,
-                               FloatRegister lhsDest) {
-  MOZ_CRASH("PPC64 SIMD: NYI compareFloat32x4");
+void MacroAssembler::compareFloat32x4(Assembler::Condition cond,
+                                      FloatRegister rhs,
+                                      FloatRegister lhsDest) {
+  compareFloat32x4(cond, lhsDest, rhs, lhsDest);
 }
 
-void MacroAssembler::compareFloat32x4(Assembler::Condition cond, FloatRegister lhs,
-                               FloatRegister rhs, FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI compareFloat32x4");
+void MacroAssembler::compareFloat32x4(Assembler::Condition cond,
+                                      FloatRegister lhs, FloatRegister rhs,
+                                      FloatRegister dest) {
+  switch (cond) {
+    case Assembler::Equal:
+      as_xvcmpeqsp(dest, lhs, rhs);
+      break;
+    case Assembler::NotEqual:
+      as_xvcmpeqsp(dest, lhs, rhs);
+      bitwiseNotSimd128(dest, dest);
+      break;
+    case Assembler::GreaterThan:
+      as_xvcmpgtsp(dest, lhs, rhs);
+      break;
+    case Assembler::GreaterThanOrEqual:
+      as_xvcmpgesp(dest, lhs, rhs);
+      break;
+    case Assembler::LessThan:
+      as_xvcmpgtsp(dest, rhs, lhs);
+      break;
+    case Assembler::LessThanOrEqual:
+      as_xvcmpgesp(dest, rhs, lhs);
+      break;
+    default:
+      MOZ_CRASH("Unexpected SIMD float condition");
+  }
 }
 
-void MacroAssembler::compareFloat64x2(Assembler::Condition cond, FloatRegister rhs,
-                               FloatRegister lhsDest) {
-  MOZ_CRASH("PPC64 SIMD: NYI compareFloat64x2");
+void MacroAssembler::compareFloat64x2(Assembler::Condition cond,
+                                      FloatRegister rhs,
+                                      FloatRegister lhsDest) {
+  compareFloat64x2(cond, lhsDest, rhs, lhsDest);
 }
 
-void MacroAssembler::compareFloat64x2(Assembler::Condition cond, FloatRegister lhs,
-                               FloatRegister rhs, FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI compareFloat64x2");
+void MacroAssembler::compareFloat64x2(Assembler::Condition cond,
+                                      FloatRegister lhs, FloatRegister rhs,
+                                      FloatRegister dest) {
+  switch (cond) {
+    case Assembler::Equal:
+      as_xvcmpeqdp(dest, lhs, rhs);
+      break;
+    case Assembler::NotEqual:
+      as_xvcmpeqdp(dest, lhs, rhs);
+      bitwiseNotSimd128(dest, dest);
+      break;
+    case Assembler::GreaterThan:
+      as_xvcmpgtdp(dest, lhs, rhs);
+      break;
+    case Assembler::GreaterThanOrEqual:
+      as_xvcmpgedp(dest, lhs, rhs);
+      break;
+    case Assembler::LessThan:
+      as_xvcmpgtdp(dest, rhs, lhs);
+      break;
+    case Assembler::LessThanOrEqual:
+      as_xvcmpgedp(dest, rhs, lhs);
+      break;
+    default:
+      MOZ_CRASH("Unexpected SIMD float condition");
+  }
 }
 
 void MacroAssembler::negFloat32x4(FloatRegister src, FloatRegister dest) {
@@ -4400,14 +4517,19 @@ void MacroAssembler::bitmaskInt64x2(FloatRegister src, Register dest,
   MOZ_CRASH("PPC64 SIMD: NYI bitmaskInt64x2");
 }
 
-void MacroAssembler::compareInt64x2(Assembler::Condition cond, FloatRegister rhs,
-                             FloatRegister lhsDest) {
-  MOZ_CRASH("PPC64 SIMD: NYI compareInt64x2");
+void MacroAssembler::compareInt64x2(Assembler::Condition cond,
+                                    FloatRegister rhs,
+                                    FloatRegister lhsDest) {
+  compareInt64x2(cond, lhsDest, rhs, lhsDest);
 }
 
-void MacroAssembler::compareInt64x2(Assembler::Condition cond, FloatRegister lhs,
-                             FloatRegister rhs, FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI compareInt64x2");
+void MacroAssembler::compareInt64x2(Assembler::Condition cond,
+                                    FloatRegister lhs, FloatRegister rhs,
+                                    FloatRegister dest) {
+  EmitVmxCompare(*this, cond, lhs, rhs, dest,
+      VMX_BINARY_WRAPPER(vcmpequd),
+      VMX_BINARY_WRAPPER(vcmpgtsd),
+      VMX_BINARY_WRAPPER(vcmpgtud));
 }
 
 void MacroAssembler::minFloat32x4(FloatRegister rhs, FloatRegister lhsDest) {
