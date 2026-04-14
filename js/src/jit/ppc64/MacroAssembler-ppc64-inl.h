@@ -3165,6 +3165,33 @@ FaultingCodeOffset MacroAssembler::storeUnalignedSimd128(
 // ===============================================================
 // SIMD operations
 
+// VMX instructions can only operate on VR0-31 (VSR32-63), but our
+// FloatRegisters are FPR0-31 (VSR0-31). This helper copies operands
+// from FPR space to temporary VR registers, executes a VMX binary op,
+// and copies the result back.
+// We use VR0 (VSR32) and VR1 (VSR33) as temps — both are volatile.
+typedef void (*VmxBinaryFn)(Assembler&, uint8_t, uint8_t, uint8_t);
+
+static void EmitVmxBinary(MacroAssembler& masm, VmxBinaryFn vmxOp,
+                          FloatRegister lhs, FloatRegister rhs,
+                          FloatRegister dest) {
+  // Copy FPR operands to VR space (VSR32, VSR33).
+  const uint8_t VR0 = 32;
+  const uint8_t VR1 = 33;
+  masm.as_xxlor_vsr(VR0, lhs.encoding(), lhs.encoding());
+  masm.as_xxlor_vsr(VR1, rhs.encoding(), rhs.encoding());
+  // Execute VMX operation on VR0, VR1 → VR0.
+  vmxOp(static_cast<Assembler&>(masm), 0, 0, 1);
+  // Copy result back from VR0 to dest FPR.
+  masm.as_xxlor_vsr(dest.encoding(), VR0, VR0);
+}
+
+// Macro for defining VMX binary wrappers.
+#define VMX_BINARY_WRAPPER(vmxInst)                            \
+  [](Assembler& a, uint8_t vrt, uint8_t vra, uint8_t vrb) {   \
+    a.as_##vmxInst(vrt, vra, vrb);                             \
+  }
+
 void MacroAssembler::moveSimd128(FloatRegister src, FloatRegister dest) {
   if (src != dest) {
     as_xxlor(dest, src, src);
@@ -3481,8 +3508,10 @@ void MacroAssembler::blendInt16x8(const uint16_t lanes[8], FloatRegister lhs,
 }
 
 void MacroAssembler::laneSelectSimd128(FloatRegister mask, FloatRegister lhs,
-                                FloatRegister rhs, FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI laneSelectSimd128");
+                                       FloatRegister rhs, FloatRegister dest) {
+  // xxsel XT,XA,XB,XC: XT = (XA & XC) | (XB & ~XC)
+  // laneSelect: dest = (lhs & mask) | (rhs & ~mask)
+  as_xxsel(dest, lhs, rhs, mask);
 }
 
 void MacroAssembler::interleaveHighInt8x16(FloatRegister lhs, FloatRegister rhs,
@@ -3663,23 +3692,23 @@ void MacroAssembler::negInt64x2(FloatRegister src, FloatRegister dest) {
 }
 
 void MacroAssembler::unsignedAddSatInt8x16(FloatRegister lhs, FloatRegister rhs,
-                                    FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI unsignedAddSatInt8x16");
+                                           FloatRegister dest) {
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vaddubs), lhs, rhs, dest);
 }
 
 void MacroAssembler::unsignedAddSatInt16x8(FloatRegister lhs, FloatRegister rhs,
-                                    FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI unsignedAddSatInt16x8");
+                                           FloatRegister dest) {
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vadduhs), lhs, rhs, dest);
 }
 
 void MacroAssembler::unsignedSubSatInt8x16(FloatRegister lhs, FloatRegister rhs,
-                                    FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI unsignedSubSatInt8x16");
+                                           FloatRegister dest) {
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsububs), lhs, rhs, dest);
 }
 
 void MacroAssembler::unsignedSubSatInt16x8(FloatRegister lhs, FloatRegister rhs,
-                                    FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI unsignedSubSatInt16x8");
+                                           FloatRegister dest) {
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsubuhs), lhs, rhs, dest);
 }
 
 void MacroAssembler::unsignedMinInt8x16(FloatRegister lhs, FloatRegister rhs,
@@ -3798,39 +3827,44 @@ void MacroAssembler::unsignedRightShiftInt64x2(Imm32 count, FloatRegister src,
   MOZ_CRASH("PPC64 SIMD: NYI unsignedRightShiftInt64x2");
 }
 
-void MacroAssembler::bitwiseAndSimd128(FloatRegister rhs, FloatRegister lhsDest) {
-  MOZ_CRASH("PPC64 SIMD: NYI bitwiseAndSimd128");
+void MacroAssembler::bitwiseAndSimd128(FloatRegister rhs,
+                                       FloatRegister lhsDest) {
+  as_xxland(lhsDest, lhsDest, rhs);
 }
 
 void MacroAssembler::bitwiseAndSimd128(FloatRegister lhs, FloatRegister rhs,
-                                FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI bitwiseAndSimd128");
+                                       FloatRegister dest) {
+  as_xxland(dest, lhs, rhs);
 }
 
-void MacroAssembler::bitwiseOrSimd128(FloatRegister rhs, FloatRegister lhsDest) {
-  MOZ_CRASH("PPC64 SIMD: NYI bitwiseOrSimd128");
+void MacroAssembler::bitwiseOrSimd128(FloatRegister rhs,
+                                      FloatRegister lhsDest) {
+  as_xxlor(lhsDest, lhsDest, rhs);
 }
 
 void MacroAssembler::bitwiseOrSimd128(FloatRegister lhs, FloatRegister rhs,
-                               FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI bitwiseOrSimd128");
+                                      FloatRegister dest) {
+  as_xxlor(dest, lhs, rhs);
 }
 
-void MacroAssembler::bitwiseXorSimd128(FloatRegister rhs, FloatRegister lhsDest) {
-  MOZ_CRASH("PPC64 SIMD: NYI bitwiseXorSimd128");
+void MacroAssembler::bitwiseXorSimd128(FloatRegister rhs,
+                                       FloatRegister lhsDest) {
+  as_xxlxor(lhsDest, lhsDest, rhs);
 }
 
 void MacroAssembler::bitwiseXorSimd128(FloatRegister lhs, FloatRegister rhs,
-                                FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI bitwiseXorSimd128");
+                                       FloatRegister dest) {
+  as_xxlxor(dest, lhs, rhs);
 }
 
 void MacroAssembler::bitwiseNotSimd128(FloatRegister src, FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI bitwiseNotSimd128");
+  as_xxlnor(dest, src, src);
 }
 
-void MacroAssembler::bitwiseNotAndSimd128(FloatRegister rhs, FloatRegister lhsDest) {
-  MOZ_CRASH("PPC64 SIMD: NYI bitwiseNotAndSimd128");
+void MacroAssembler::bitwiseNotAndSimd128(FloatRegister rhs,
+                                          FloatRegister lhsDest) {
+  // notand(lhs, rhs) = ~lhs & rhs = xxlandc(rhs, lhs)
+  as_xxlandc(lhsDest, rhs, lhsDest);
 }
 
 void MacroAssembler::anyTrueSimd128(FloatRegister src, Register dest) {
@@ -4238,13 +4272,18 @@ void MacroAssembler::mulInt64x2(FloatRegister lhs, FloatRegister rhs,
 }
 
 void MacroAssembler::bitwiseAndNotSimd128(FloatRegister lhs, FloatRegister rhs,
-                                   FloatRegister lhsDest) {
-  MOZ_CRASH("PPC64 SIMD: NYI bitwiseAndNotSimd128");
+                                          FloatRegister dest) {
+  // andnot(lhs, rhs) = lhs & ~rhs = xxlandc(lhs, rhs)
+  as_xxlandc(dest, lhs, rhs);
 }
 
-void MacroAssembler::bitwiseSelectSimd128(FloatRegister onTrue, FloatRegister onFalse,
-                                   FloatRegister maskDest) {
-  MOZ_CRASH("PPC64 SIMD: NYI bitwiseSelectSimd128");
+void MacroAssembler::bitwiseSelectSimd128(FloatRegister onTrue,
+                                          FloatRegister onFalse,
+                                          FloatRegister maskDest) {
+  // result = (onTrue & mask) | (onFalse & ~mask)
+  // xxsel XT,XA,XB,XC: XT = (XA & XC) | (XB & ~XC)
+  // So: xxsel(dest, onTrue, onFalse, mask)
+  as_xxsel(maskDest, onTrue, onFalse, maskDest);
 }
 
 void MacroAssembler::popcntInt8x16(FloatRegister src, FloatRegister dest) {
@@ -4362,9 +4401,13 @@ void MacroAssembler::addFloat32x4(FloatRegister lhs, FloatRegister rhs, FloatReg
 
 void MacroAssembler::addFloat64x2(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
 
-void MacroAssembler::addInt16x8(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+void MacroAssembler::addInt16x8(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) {
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vadduhm), lhs, rhs, dest);
+}
 
-void MacroAssembler::addInt8x16(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+void MacroAssembler::addInt8x16(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) {
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vaddubm), lhs, rhs, dest);
+}
 
 void MacroAssembler::divFloat32x4(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
 
@@ -4411,20 +4454,30 @@ void MacroAssembler::splatX2(Register64 src, FloatRegister dest) {
   }
 }
 
-void MacroAssembler::subInt32x4(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+void MacroAssembler::subInt32x4(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) {
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsubuwm), lhs, rhs, dest);
+}
 
 void MacroAssembler::swizzleInt8x16(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
 
 
 // More x86_shared 3-arg SIMD stubs
 
-void MacroAssembler::addInt32x4(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+void MacroAssembler::addInt32x4(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) {
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vadduwm), lhs, rhs, dest);
+}
 
-void MacroAssembler::addInt64x2(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+void MacroAssembler::addInt64x2(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) {
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vaddudm), lhs, rhs, dest);
+}
 
-void MacroAssembler::addSatInt16x8(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+void MacroAssembler::addSatInt16x8(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) {
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vaddshs), lhs, rhs, dest);
+}
 
-void MacroAssembler::addSatInt8x16(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+void MacroAssembler::addSatInt8x16(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) {
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vaddsbs), lhs, rhs, dest);
+}
 
 void MacroAssembler::divFloat64x2(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
 
@@ -4444,15 +4497,25 @@ void MacroAssembler::subFloat32x4(FloatRegister lhs, FloatRegister rhs, FloatReg
 
 void MacroAssembler::subFloat64x2(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
 
-void MacroAssembler::subInt16x8(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+void MacroAssembler::subInt16x8(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) {
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsubuhm), lhs, rhs, dest);
+}
 
-void MacroAssembler::subInt64x2(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+void MacroAssembler::subInt64x2(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) {
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsubudm), lhs, rhs, dest);
+}
 
-void MacroAssembler::subInt8x16(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+void MacroAssembler::subInt8x16(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) {
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsububm), lhs, rhs, dest);
+}
 
-void MacroAssembler::subSatInt16x8(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+void MacroAssembler::subSatInt16x8(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) {
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsubshs), lhs, rhs, dest);
+}
 
-void MacroAssembler::subSatInt8x16(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+void MacroAssembler::subSatInt8x16(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) {
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsubsbs), lhs, rhs, dest);
+}
 
 void MacroAssembler::widenDotInt16x8(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
 

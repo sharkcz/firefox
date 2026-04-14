@@ -1328,14 +1328,63 @@ BufferOffset Assembler::as_stxvd2x(FloatRegister xs, Register ra,
 
 // --- VSX SIMD register operations ---
 
-// XX3-form: opcode | T << 21 | A << 16 | B << 11 | xo | AX | BX | TX
-// For VSX0-31, AX=BX=TX=0 so bits 0-2 are all 0 (already in the opcode).
+// XX3-form helper: opcode | T[0:4]<<21 | A[0:4]<<16 | B[0:4]<<11 | xo | AX | BX | TX
+// For VSR0-31, AX=BX=TX=0 so bits 0-2 are all 0.
+static uint32_t XX3Form(uint32_t op, FloatRegister xt, FloatRegister xa,
+                        FloatRegister xb) {
+  return op | xt.encoding() << 21 | xa.encoding() << 16 |
+         xb.encoding() << 11;
+}
+
+// XX3-form with full 6-bit VSR numbers (0-63).
+// Bits: AX at bit 2, BX at bit 1, TX at bit 0.
+static uint32_t XX3FormVSR(uint32_t op, uint8_t xt, uint8_t xa, uint8_t xb) {
+  return op | (xt & 31) << 21 | (xa & 31) << 16 | (xb & 31) << 11 |
+         ((xa >> 5) & 1) << 2 | ((xb >> 5) & 1) << 1 | ((xt >> 5) & 1);
+}
 
 BufferOffset Assembler::as_xxlor(FloatRegister xt, FloatRegister xa,
                                  FloatRegister xb) {
   spew("xxlor\t%3s,%3s,%3s", xt.name(), xa.name(), xb.name());
-  return writeInst(PPC_xxlor | xt.encoding() << 21 | xa.encoding() << 16 |
-                   xb.encoding() << 11);
+  return writeInst(XX3Form(PPC_xxlor, xt, xa, xb));
+}
+
+BufferOffset Assembler::as_xxlor_vsr(uint8_t xt, uint8_t xa, uint8_t xb) {
+  MOZ_ASSERT(xt < 64 && xa < 64 && xb < 64);
+  spew("xxlor\tvsr%d,vsr%d,vsr%d", xt, xa, xb);
+  return writeInst(XX3FormVSR(PPC_xxlor, xt, xa, xb));
+}
+
+BufferOffset Assembler::as_xxland(FloatRegister xt, FloatRegister xa,
+                                  FloatRegister xb) {
+  spew("xxland\t%3s,%3s,%3s", xt.name(), xa.name(), xb.name());
+  return writeInst(XX3Form(PPC_xxland, xt, xa, xb));
+}
+
+BufferOffset Assembler::as_xxlxor(FloatRegister xt, FloatRegister xa,
+                                  FloatRegister xb) {
+  spew("xxlxor\t%3s,%3s,%3s", xt.name(), xa.name(), xb.name());
+  return writeInst(XX3Form(PPC_xxlxor, xt, xa, xb));
+}
+
+BufferOffset Assembler::as_xxlnor(FloatRegister xt, FloatRegister xa,
+                                  FloatRegister xb) {
+  spew("xxlnor\t%3s,%3s,%3s", xt.name(), xa.name(), xb.name());
+  return writeInst(XX3Form(PPC_xxlnor, xt, xa, xb));
+}
+
+BufferOffset Assembler::as_xxlandc(FloatRegister xt, FloatRegister xa,
+                                   FloatRegister xb) {
+  spew("xxlandc\t%3s,%3s,%3s", xt.name(), xa.name(), xb.name());
+  return writeInst(XX3Form(PPC_xxlandc, xt, xa, xb));
+}
+
+// xxsel is XX4-form: [0:5]=60 [6:10]=T [11:15]=A [16:20]=B [21:25]=C [26:31]=XO+ext
+BufferOffset Assembler::as_xxsel(FloatRegister xt, FloatRegister xa,
+                                 FloatRegister xb, FloatRegister xc) {
+  spew("xxsel\t%3s,%3s,%3s,%3s", xt.name(), xa.name(), xb.name(), xc.name());
+  return writeInst(PPC_xxsel | xt.encoding() << 21 | xa.encoding() << 16 |
+                   xb.encoding() << 11 | xc.encoding() << 6);
 }
 
 BufferOffset Assembler::as_xxpermdi(FloatRegister xt, FloatRegister xa,
@@ -1448,6 +1497,36 @@ BufferOffset Assembler::as_vinsertd(FloatRegister vrt, FloatRegister vrb,
   return writeInst(PPC_vinsertd | vrt.encoding() << 21 | (uint32_t)uim << 16 |
                    vrb.encoding() << 11);
 }
+
+// --- VMX integer arithmetic (VR registers only) ---
+
+// VX-form: (4<<26) | VRT<<21 | VRA<<16 | VRB<<11 | XO
+// The macro takes raw VR numbers (0-31).
+#define DEF_VMX_VVV(op)                                                   \
+  BufferOffset Assembler::as_##op(uint8_t vrt, uint8_t vra, uint8_t vrb) {\
+    MOZ_ASSERT(vrt < 32 && vra < 32 && vrb < 32);                        \
+    spew(#op "\tvr%d,vr%d,vr%d", vrt, vra, vrb);                         \
+    return writeInst(PPC_##op | vrt << 21 | vra << 16 | vrb << 11);      \
+  }
+
+DEF_VMX_VVV(vaddubm)
+DEF_VMX_VVV(vadduhm)
+DEF_VMX_VVV(vadduwm)
+DEF_VMX_VVV(vaddudm)
+DEF_VMX_VVV(vsububm)
+DEF_VMX_VVV(vsubuhm)
+DEF_VMX_VVV(vsubuwm)
+DEF_VMX_VVV(vsubudm)
+DEF_VMX_VVV(vaddsbs)
+DEF_VMX_VVV(vaddshs)
+DEF_VMX_VVV(vaddubs)
+DEF_VMX_VVV(vadduhs)
+DEF_VMX_VVV(vsubsbs)
+DEF_VMX_VVV(vsubshs)
+DEF_VMX_VVV(vsububs)
+DEF_VMX_VVV(vsubuhs)
+
+#undef DEF_VMX_VVV
 
 // --- Traps ---
 

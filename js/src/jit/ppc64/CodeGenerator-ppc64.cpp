@@ -2363,10 +2363,100 @@ void CodeGenerator::visitWasmAtomicBinopI64(LWasmAtomicBinopI64* lir) {
 // SIMD (all stubs)
 void CodeGenerator::visitSimd128(LSimd128* ins) { MOZ_CRASH("PPC64: NYI"); }
 void CodeGenerator::visitWasmTernarySimd128(LWasmTernarySimd128* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  FloatRegister v0 = ToFloatRegister(ins->v0());
+  FloatRegister v1 = ToFloatRegister(ins->v1());
+  FloatRegister v2 = ToFloatRegister(ins->v2());
+  FloatRegister dest = ToFloatRegister(ins->output());
+  switch (ins->simdOp()) {
+    case wasm::SimdOp::V128Bitselect:
+      // bitselect(v0, v1, v2): result = (v0 & v2) | (v1 & ~v2)
+      // xxsel XT,XA,XB,XC: XT = (XA & XC) | (XB & ~XC)
+      masm.as_xxsel(dest, v0, v1, v2);
+      break;
+    case wasm::SimdOp::I8x16RelaxedLaneSelect:
+    case wasm::SimdOp::I16x8RelaxedLaneSelect:
+    case wasm::SimdOp::I32x4RelaxedLaneSelect:
+    case wasm::SimdOp::I64x2RelaxedLaneSelect:
+      // relaxed laneSelect(v0, v1, mask=v2): same as bitselect
+      masm.as_xxsel(dest, v0, v1, v2);
+      break;
+    default:
+      MOZ_CRASH("PPC64: NYI SIMD ternary op");
+  }
 }
 void CodeGenerator::visitWasmBinarySimd128(LWasmBinarySimd128* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  FloatRegister lhs = ToFloatRegister(ins->lhs());
+  FloatRegister rhs = ToFloatRegister(ins->rhs());
+  FloatRegister dest = ToFloatRegister(ins->output());
+  switch (ins->simdOp()) {
+    // Bitwise
+    case wasm::SimdOp::V128And:
+      masm.bitwiseAndSimd128(lhs, rhs, dest);
+      break;
+    case wasm::SimdOp::V128Or:
+      masm.bitwiseOrSimd128(lhs, rhs, dest);
+      break;
+    case wasm::SimdOp::V128Xor:
+      masm.bitwiseXorSimd128(lhs, rhs, dest);
+      break;
+    case wasm::SimdOp::V128AndNot:
+      masm.bitwiseAndNotSimd128(lhs, rhs, dest);
+      break;
+    // Integer add
+    case wasm::SimdOp::I8x16Add:
+      masm.addInt8x16(lhs, rhs, dest);
+      break;
+    case wasm::SimdOp::I16x8Add:
+      masm.addInt16x8(lhs, rhs, dest);
+      break;
+    case wasm::SimdOp::I32x4Add:
+      masm.addInt32x4(lhs, rhs, dest);
+      break;
+    case wasm::SimdOp::I64x2Add:
+      masm.addInt64x2(lhs, rhs, dest);
+      break;
+    // Integer sub
+    case wasm::SimdOp::I8x16Sub:
+      masm.subInt8x16(lhs, rhs, dest);
+      break;
+    case wasm::SimdOp::I16x8Sub:
+      masm.subInt16x8(lhs, rhs, dest);
+      break;
+    case wasm::SimdOp::I32x4Sub:
+      masm.subInt32x4(lhs, rhs, dest);
+      break;
+    case wasm::SimdOp::I64x2Sub:
+      masm.subInt64x2(lhs, rhs, dest);
+      break;
+    // Saturating add
+    case wasm::SimdOp::I8x16AddSatS:
+      masm.addSatInt8x16(lhs, rhs, dest);
+      break;
+    case wasm::SimdOp::I8x16AddSatU:
+      masm.unsignedAddSatInt8x16(lhs, rhs, dest);
+      break;
+    case wasm::SimdOp::I16x8AddSatS:
+      masm.addSatInt16x8(lhs, rhs, dest);
+      break;
+    case wasm::SimdOp::I16x8AddSatU:
+      masm.unsignedAddSatInt16x8(lhs, rhs, dest);
+      break;
+    // Saturating sub
+    case wasm::SimdOp::I8x16SubSatS:
+      masm.subSatInt8x16(lhs, rhs, dest);
+      break;
+    case wasm::SimdOp::I8x16SubSatU:
+      masm.unsignedSubSatInt8x16(lhs, rhs, dest);
+      break;
+    case wasm::SimdOp::I16x8SubSatS:
+      masm.subSatInt16x8(lhs, rhs, dest);
+      break;
+    case wasm::SimdOp::I16x8SubSatU:
+      masm.unsignedSubSatInt16x8(lhs, rhs, dest);
+      break;
+    default:
+      MOZ_CRASH("PPC64: NYI SIMD binary op");
+  }
 }
 void CodeGenerator::visitWasmBinarySimd128WithConstant(
     LWasmBinarySimd128WithConstant* ins) {

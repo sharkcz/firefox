@@ -843,10 +843,19 @@ void LIRGenerator::visitWasmAtomicBinopHeap(MWasmAtomicBinopHeap* ins) {
 
 // SIMD stubs
 void LIRGenerator::visitWasmTernarySimd128(MWasmTernarySimd128* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(ins->type() == MIRType::Simd128);
+  auto* lir = new (alloc()) LWasmTernarySimd128(
+      useRegisterAtStart(ins->v0()), useRegisterAtStart(ins->v1()),
+      useRegisterAtStart(ins->v2()), LDefinition::BogusTemp(),
+      ins->simdOp());
+  define(lir, ins);
 }
 void LIRGenerator::visitWasmBinarySimd128(MWasmBinarySimd128* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(ins->type() == MIRType::Simd128);
+  auto* lir = new (alloc()) LWasmBinarySimd128(
+      useRegisterAtStart(ins->lhs()), useRegisterAtStart(ins->rhs()),
+      LDefinition::BogusTemp(), LDefinition::BogusTemp(), ins->simdOp());
+  define(lir, ins);
 }
 void LIRGenerator::visitWasmBinarySimd128WithConstant(
     MWasmBinarySimd128WithConstant* ins) {

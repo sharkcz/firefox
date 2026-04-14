@@ -599,6 +599,14 @@ enum PPCOpcodes {
   PPC_mtvsrdd = 0x7C000366,
   PPC_stxvd2x = 0x7C000798,
   PPC_stxvx = 0x7C000318,
+  PPC_vaddubm = 0x10000000,
+  PPC_vadduhm = 0x10000040,
+  PPC_vadduwm = 0x10000080,
+  PPC_vaddudm = 0x100000C0,
+  PPC_vaddubs = 0x10000200,
+  PPC_vadduhs = 0x10000240,
+  PPC_vaddsbs = 0x10000300,
+  PPC_vaddshs = 0x10000340,
   PPC_vinsertb = 0x1000030D,
   PPC_vinsertd = 0x100003CD,
   PPC_vinserth = 0x1000034D,
@@ -606,6 +614,14 @@ enum PPCOpcodes {
   PPC_vsldoi = 0x1000002C,
   PPC_vspltb = 0x1000020C,
   PPC_vsplth = 0x1000024C,
+  PPC_vsububm = 0x10000400,
+  PPC_vsubuhm = 0x10000440,
+  PPC_vsubuwm = 0x10000480,
+  PPC_vsubudm = 0x100004C0,
+  PPC_vsububs = 0x10000600,
+  PPC_vsubuhs = 0x10000640,
+  PPC_vsubsbs = 0x10000700,
+  PPC_vsubshs = 0x10000740,
   PPC_xscvdpsp = 0xF0000424,
   PPC_xscvdpspn = 0xF000042C,
   PPC_xscvspdp = 0xF0000524,
@@ -613,8 +629,13 @@ enum PPCOpcodes {
   PPC_xxbrd = 0xF017076C,
   PPC_xxextractuw = 0xF0000294,
   PPC_xxinsertw = 0xF00002D4,
+  PPC_xxland = 0xF0000410,
+  PPC_xxlandc = 0xF0000450,
+  PPC_xxlnor = 0xF0000510,
   PPC_xxlor = 0xF0000490,
+  PPC_xxlxor = 0xF00004D0,
   PPC_xxpermdi = 0xF0000050,
+  PPC_xxsel = 0xF0000030,
   PPC_xxspltw = 0xF0000290,
 
   // Simplified mnemonics.
@@ -1560,6 +1581,36 @@ class Assembler : public AssemblerShared {
 
   // VSX SIMD register operations (XX3-form / XX1-form / XX2-form).
   BufferOffset as_xxlor(FloatRegister xt, FloatRegister xa, FloatRegister xb);
+  // xxlor with full 6-bit VSR numbers (0-63). Used to copy between FPR
+  // space (VSR0-31) and VR space (VSR32-63).
+  BufferOffset as_xxlor_vsr(uint8_t xt, uint8_t xa, uint8_t xb);
+
+  // VSX bitwise operations (XX3-form).
+  BufferOffset as_xxland(FloatRegister xt, FloatRegister xa, FloatRegister xb);
+  BufferOffset as_xxlxor(FloatRegister xt, FloatRegister xa, FloatRegister xb);
+  BufferOffset as_xxlnor(FloatRegister xt, FloatRegister xa, FloatRegister xb);
+  BufferOffset as_xxlandc(FloatRegister xt, FloatRegister xa, FloatRegister xb);
+  BufferOffset as_xxsel(FloatRegister xt, FloatRegister xa, FloatRegister xb,
+                        FloatRegister xc);
+
+  // VMX integer arithmetic (VR0-31 = VSR32-63 only).
+  // Callers must ensure operands are in VR space.
+  BufferOffset as_vaddubm(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vadduhm(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vadduwm(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vaddudm(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vsububm(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vsubuhm(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vsubuwm(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vsubudm(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vaddsbs(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vaddshs(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vaddubs(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vadduhs(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vsubsbs(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vsubshs(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vsububs(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vsubuhs(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_xxpermdi(FloatRegister xt, FloatRegister xa,
                            FloatRegister xb, uint8_t dm);
   BufferOffset as_xxspltw(FloatRegister xt, FloatRegister xb, uint8_t uim);
