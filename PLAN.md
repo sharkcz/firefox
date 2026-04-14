@@ -80,20 +80,18 @@ jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing we
 - Missing MIRType::Simd128 in ABIArgGenerator::next
 - WasmBaselineCompile.cpp: PPC64 now uses 5-arg min/max (with NaN fixup temps)
 
-**Remaining failures (10 unique, 41 variants):**
-- **Intermittent (5):** ad-hack-simple-binops0/1.js, ion-bug1688262.js, select.js — pass standalone, fail under Ion/serialization variants
-- **Crash (1):** ad-hack.js — partially-OOB v128.store in JIT code; `SummarizeTrapInstruction` recognizes `stxvx` but trap metadata may not be registered by baseline compiler for all code paths
-- **Assertion (3):** ad-hack-extra.js (extMul returning 0 — works in direct test, fails in complex test), ad-hack-simple-binops2.js (pmin NaN edge case), bug1946618.js (relaxed trunc NaN semantics — PPC returns non-NaN, test assumes x86 behavior)
-- **Non-SIMD (2):** pmaddubsw-x64-ion-codegen.js (x86-specific codegen test, dot product semantics), relaxed-fma.js (SyntaxError in lib loading, not SIMD bug)
+**Remaining SIMD failures (10 unique, 41 variants):**
+- **Ion-only (5):** ad-hack-simple-binops0/1.js, ion-bug1688262.js, select.js — pass under baseline, fail under `--wasm-compiler=optimizing` or `--setpref=wasm_test_serialization=true`. Root cause: Ion `visitWasmBinarySimd128WithConstant` missing ops, or Ion register allocation issues.
+- **Crash (1):** ad-hack.js — crash deep in comprehensive test (500+ lines). OOB v128.store traps work in isolation; crash is from a later section of the test.
+- **Assertion (3):** ad-hack-extra.js (extMul returning 0 in complex module — works in direct test), ad-hack-simple-binops2.js (pmin NaN edge case), bug1946618.js (relaxed min/max NaN semantics — PPC returns non-NaN operand, test expects x86 behavior)
+- **Non-SIMD (2):** pmaddubsw-x64-ion-codegen.js (x86-specific codegen test), relaxed-fma.js (SyntaxError in lib loading, not SIMD bug)
 
-**Additional bugs fixed in session 3:**
-- MoveEmitter missing SIMD128 case (Ion register moves crashed)
-- extMul i8/i16/i32 lane mapping (vmules/vmulos give alternating lanes, not low/high halves)
-- I64x2Mul missing in Ion CodeGenerator
-- Inline v128 in wasmLoadImpl/wasmStoreImpl for correct trap metadata
-- SummarizeTrapInstruction missing lxvx/stxvx/lxvd2x/stxvd2x (wasm OOB traps)
+**ARM64 cross-reference (2026-04-14):**
+All 39 wasm/simd tests **PASSED ALL** on ARM64 (Fedora 43, aarch64). ARM64 debug+opt has 11 unrelated upstream failures (bug2029316/17, valuetosource, etc.) but **zero** SIMD, oomTest, or ion bailout failures. This confirms all 10 remaining PPC64 SIMD failures are PPC64-specific implementation bugs, not upstream test issues. The 2 PPC64 ion bailout failures (bug1762343, bug1897792) are also PPC64-specific (from the `__uint128_t` SetType / 16-byte RegisterContent changes).
 
-Non-SIMD tests: 2 consistent Ion bailout failures (pre-existing).
+**Total bugs fixed: 28 across 24 commits.**
+
+Non-SIMD tests: 2 consistent Ion bailout failures (PPC64-specific, from Simd128 register infrastructure).
 
 **Target:** PPC64LE only. On LE, register lane order matches Wasm SIMD's LE convention — standard VSX loads/stores produce correct results without byte-swap.
 
