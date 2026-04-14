@@ -40,75 +40,54 @@ jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing we
 - Mozconfig: `obj-ff-ppc64/.mozconfig` (release, GCC, lld, no tests, no debug)
 
 **Remaining work:**
-1. Wasm SIMD support (see details below)
-2. Upstream submission — squash commits into reviewable patch series
-3. Clang full Firefox build — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang)
+1. ~~Wasm SIMD support~~ — DONE (Tiers 0-10 implemented, 30+ bugs fixed)
+2. Fix remaining 10 SIMD test failures (see details below)
+3. Upstream submission — squash commits into reviewable patch series
+4. Clang full Firefox build — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang)
 
 ### Wasm SIMD Implementation Plan
 
-**Status (2026-04-14):** ALL TIERS (0–10) IMPLEMENTED. All ~280 MacroAssembler methods, all 18 CodeGenerator visit methods, and all 11 Lowering visit methods are implemented. No `MOZ_CRASH("PPC64: NYI")` stubs remain in the Lowering/CodeGenerator pipeline. Only `default:` cases in switch statements remain for defense-in-depth.
+**Status (2026-04-15):** ALL TIERS (0–10) IMPLEMENTED. All ~280 MacroAssembler methods, all 18 CodeGenerator visit methods, and all 11 Lowering visit methods are implemented. No `MOZ_CRASH("PPC64: NYI")` stubs remain in the Lowering/CodeGenerator pipeline. Ion bailout bugs (bug1762343, bug1897792) FIXED. Non-SIMD jit-tests: **PASSED ALL** on release build.
 
-**Critical fixes applied during Tier 0:**
-- `Safepoints.cpp`: Added PPC64 `__uint128_t` serialization for 128-bit `FloatRegisters::SetType` (was hitting `MOZ_CRASH` during Ion compilation)
-- `RegisterContent`: Added `uint8_t v128[16]` to match ARM64 (16-byte `FPUArray` entries required for correct bailout frame layout)
-- `getRegisterDumpOffsetInBytes`: Changed to `encoding() * sizeof(RegisterContent)` (was `sizeof(double)`, causing bailout register reads at wrong offsets)
-- `PushRegsInMask`/`PopRegsInMask`/`storeRegsInMask`: Handle Simd128-kind registers with 16-byte load/store (was using 8-byte `storeDouble` for all FP registers, causing stack corruption when `reduceSetForPush` promotes to Simd128)
+**Critical infrastructure fixes:**
+- `Safepoints.cpp`: Added PPC64 `__uint128_t` serialization for 128-bit `FloatRegisters::SetType`
+- `RegisterContent`: Added `uint8_t v128[16]` to match ARM64 (16-byte `FPUArray` entries)
+- `getRegisterDumpOffsetInBytes`: Uses `encoding() * sizeof(RegisterContent)` (= `encoding() * 16`)
+- `PushRegsInMask`/`PopRegsInMask`/`storeRegsInMask`: Uses `stfd`/`lfd` (8-byte scalar FP store/load) for all FP registers. **NOT** `stxvx`/`lxvx` — see lesson learned below.
+- `MoveEmitter`: Added `MoveOp::SIMD128` handling for Ion register moves
+- `ABIArgGenerator`: Added `MIRType::Simd128` for v128 function parameters
+- `wasmLoadImpl`/`wasmStoreImpl`: Added `Scalar::Simd128` with inline `lxvx`/`stxvx`
+- `SummarizeTrapInstruction`: Added `lxvx`/`stxvx`/`lxvd2x`/`stxvd2x` for wasm OOB traps
+- `WasmBaselineCompile.cpp`: PPC64 uses 5-arg min/max overloads (with NaN fixup temps)
 
 **Architecture lessons learned during implementation:**
+- **stxvx vs stfd LE byte order (CRITICAL):** On PPC64 LE, `stxvx` (128-bit VSR store) places the scalar double at bytes 8-15, while `stfd` (64-bit FP store) places it at bytes 0-7. The `RegisterContent` union expects `double d` at offset 0. **Always use `stfd`/`lfd` for scalar FP save/restore**, never `stxvx`/`lxvx`. This asymmetry caused the ion/bug1762343 and ion/bug1897792 bailout failures — all FP values appeared as 0 during bailout recovery.
 - **VMX vs VSX register space:** VMX instructions (`vaddubm`, `vcmpequb`, etc.) can ONLY address VR0-31 (= VSR32-63), but our FloatRegisters are FPRs mapped to VSR0-31. All VMX operations require copy-through-VR: `xxlor_vsr(VSR32, src, src)` → VMX op on VR0 → `xxlor_vsr(dest, VSR32, VSR32)`. This adds 3 instructions per VMX op. VSX instructions (`xxland`, `xvaddsp`, `xvcmpeqsp`, etc.) work directly with VSR0-31.
-- **ScratchSimd128Reg clobbering:** `ScratchSimd128Scope scratch(*this)` and `ScratchSimd128Reg` are the SAME register (f0). Using both in one function silently clobbers data. This caused wrong results in `minFloat`/`maxFloat` NaN fixup code. Rule: **never use `ScratchSimd128Reg` directly when a `ScratchSimd128Scope` is active**, and never use both as if they were independent registers.
-- **PPC64 LE VMX element order swap:** VMX "high"/"low" naming refers to BE element order. On LE: `vupkhsb` ("unpack high signed byte") unpacks the *low* Wasm lanes; `vupklsb` ("unpack low") unpacks the *high* Wasm lanes. Same swap applies to `vpkshss`/`vpkswss` (narrow) operand order.
+- **xxsel operand semantics:** PPC64 `xxsel XT,XA,XB,XC` is `XC=0→XA, XC=1→XB` (i.e., `XT = (XA & ~XC) | (XB & XC)`). This is the OPPOSITE of `(XA & XC) | (XB & ~XC)`. Getting this wrong caused bugs in bitwiseSelect, laneSelect, pseudoMin/Max, and NaN fixup.
+- **Dest aliasing:** When `dest == lhs` (common in baseline compiler's in-place operations), writing to `dest` clobbers `lhs`. Must save `lhs` before writing results. Affected: `mulInt64x2`, `absInt64x2`, `extMulInt32x4`, 5-arg `minFloat`/`maxFloat`.
+- **ScratchSimd128Reg clobbering:** `ScratchSimd128Scope scratch(*this)` and `ScratchSimd128Reg` are the SAME register (f0). **Never use `ScratchSimd128Reg` directly when a `ScratchSimd128Scope` is active.**
+- **PPC64 LE VMX element order swap:** VMX "high"/"low" naming refers to BE element order. On LE: `vupkhsb` ("unpack high") unpacks the *low* Wasm lanes; `vupklsb` ("unpack low") unpacks the *high* Wasm lanes. Same swap applies to narrow and extMul.
+- **Opcode verification:** Always verify computed opcode values against `objdump` of GCC-assembled instructions. 16+ opcodes were initially wrong due to incorrect XO field computation.
 
-**Known bugs:**
-- `ion/bug1762343.js` (only with `--fast-warmup --no-threads`) — Float32 bailout returns 0
-- `ion/bug1897792.js` — FP array computation returns 0
-  Both are Ion bailout edge cases from the foundation commit. Likely related to register dump ordering in the bailout path.
-
-- **Baseline min/max returns wrong values:** The 5-arg `minFloat32x4`/`maxFloat32x4`/`minFloat64x2`/`maxFloat64x2` overloads (with temp1/temp2) called by the Rabaldr baseline compiler produce incorrect results (e.g., `fmin(3,2)` returns 11). The 3-arg overloads (used by Ion) are correct. Root cause suspected: the 5-arg implementations may not be linking/compiling correctly, or the baseline compiler is calling into stale/wrong code. The NaN fixup logic in these overloads uses `as_xvmindp(dest,lhs,rhs)` + `as_xvadddp(temp1,lhs,rhs)` + `as_xvcmpeqdp(temp2,temp1,temp1)` + `as_xxsel(dest,temp1,dest,temp2)` — the sequence itself is correct but needs verification on hardware. This is a **P0 bug** that must be fixed before shipping.
-
-**Test status (release build, 2026-04-14):** 13 unique wasm/simd test files still failing (52 variant failures), down from 17/80.
-
-**Bugs fixed in this session:**
-- Wrong xvminsp/xvmaxsp/xvmindp/xvmaxdp opcodes (computed with wrong XO values)
-- Wrong xvrspic/xvrdpic/xvrspip/ip/im/iz opcodes (8 rounding instructions)
-- Wrong xvcvdpsp/xvcvspdp opcodes (f64↔f32 conversions)
-- xxsel semantics reversed in bitwiseSelect, laneSelect, bitselect, pseudoMin/Max, NaN fixup
-- lhs-aliasing in 5-arg min/max (add computed after min clobbers lhs)
-- lhs-aliasing in mulInt64x2, absInt64x2 (lane 1 reads from dest after lane 0 write)
-- pseudoMin/Max dest register (RhsDestOp convention), compare direction, xxsel operand order
-- Missing Scalar::Simd128 in wasmLoadImpl/wasmStoreImpl
-- Missing MIRType::Simd128 in ABIArgGenerator::next
-- WasmBaselineCompile.cpp: PPC64 now uses 5-arg min/max (with NaN fixup temps)
-
-**Remaining SIMD failures (10 unique, 41 variants):**
-- **Ion-only (5):** ad-hack-simple-binops0/1.js, ion-bug1688262.js, select.js — pass under baseline, fail under `--wasm-compiler=optimizing` or `--setpref=wasm_test_serialization=true`. Root cause: Ion `visitWasmBinarySimd128WithConstant` missing ops, or Ion register allocation issues.
-- **Crash (1):** ad-hack.js — crash deep in comprehensive test (500+ lines). OOB v128.store traps work in isolation; crash is from a later section of the test.
-- **Assertion (3):** ad-hack-extra.js (extMul returning 0 in complex module — works in direct test), ad-hack-simple-binops2.js (pmin NaN edge case), bug1946618.js (relaxed min/max NaN semantics — PPC returns non-NaN operand, test expects x86 behavior)
-- **Non-SIMD (2):** pmaddubsw-x64-ion-codegen.js (x86-specific codegen test), relaxed-fma.js (SyntaxError in lib loading, not SIMD bug)
+**Test status (release build, 2026-04-15):**
+- Non-SIMD jit-tests: **PASSED ALL** (0 failures). ion/bug1762343 and ion/bug1897792 FIXED.
+- SIMD jit-tests: 10 unique test files still failing (41 variant failures), down from 17/80.
 
 **ARM64 cross-reference (2026-04-14):**
-All 39 wasm/simd tests **PASSED ALL** on ARM64 (Fedora 43, aarch64). ARM64 debug+opt has 11 unrelated upstream failures (bug2029316/17, valuetosource, etc.) but **zero** SIMD, oomTest, or ion bailout failures. This confirms all 10 remaining PPC64 SIMD failures are PPC64-specific implementation bugs, not upstream test issues. The 2 PPC64 ion bailout failures (bug1762343, bug1897792) are also PPC64-specific (from the `__uint128_t` SetType / 16-byte RegisterContent changes).
+All 39 wasm/simd tests **PASSED ALL** on ARM64 (Fedora 43, aarch64). ARM64 debug+opt has 11 unrelated upstream failures but **zero** SIMD or ion bailout failures. This confirms all remaining PPC64 SIMD failures are PPC64-specific.
 
-**Total bugs fixed: 28 across 24 commits.**
+**Total bugs fixed: 30+ across 26+ commits.**
 
-Non-SIMD tests: 2 consistent Ion bailout failures (PPC64-specific).
+**Remaining SIMD failures (10 unique, 41 variants):**
+- **Ion-only (5):** ad-hack-simple-binops0/1.js, ion-bug1688262.js, select.js — pass under baseline, fail under `--wasm-compiler=optimizing` or `--setpref=wasm_test_serialization=true`
+- **Crash (1):** ad-hack.js — crash deep in comprehensive test
+- **Assertion (3):** ad-hack-extra.js (extMul in complex module), ad-hack-simple-binops2.js (pmin NaN edge case), bug1946618.js (relaxed min/max NaN semantics)
+- **Non-SIMD (2):** pmaddubsw-x64-ion-codegen.js (x86-specific codegen), relaxed-fma.js (lib loading)
 
-**ion/bug1762343 and ion/bug1897792 — FIXED:**
-Root cause: `stxvx` on PPC64 LE stores the scalar double (VSR bits[0:63]) at bytes 8-15 of the target address, NOT bytes 0-7. The `RegisterContent` union has `double d` at offset 0 (bytes 0-7). When `PushRegsInMask` used `stxvx` (16-byte VSR store) to save FP registers during bailout, the double ended up at bytes 8-15 of each 16-byte slot. The bailout recovery read bytes 0-7 (which were 0), causing all FP values to appear as 0.
-
-Fix: Use `stfd`/`lfd` (8-byte double store/load) instead of `stxvx`/`lxvx` in `PushRegsInMask`, `PopRegsInMaskIgnore`, and `storeRegsInMask`. The 16-byte `RegisterContent` slot provides space, but only the first 8 bytes are used for the scalar double.
-
-**Lesson learned:** On PPC64 LE, `stxvx` and `stfd` store the scalar double at DIFFERENT byte positions within the same memory range. `stfd` stores at bytes 0-7 (standard LE). `stxvx` stores the full 128-bit VSR where the scalar part (BE doubleword 0) goes to bytes 8-15 (LE "high" half). This asymmetry means you CANNOT use `stxvx` to save a register and then read it back as a `double` at offset 0 — you get the wrong 8 bytes. Always use `stfd`/`lfd` for scalar FP save/restore, even when the register has a Simd128 alias.
-
-**Debugging approach that found the root cause:**
-1. Built the debug+opt SM shell (required merging upstream + wrapping SIMD-only defs in `#ifdef ENABLE_WASM_SIMD`)
-2. Used `IONFLAGS=regalloc` to verify register allocation was correct (identical to ARM64)
-3. Set GDB breakpoint at `js::jit::Bailout` — f1 had the correct value at entry
-4. Examined the bailout frame dump: `x/16bx (char*)sp + 16` showed the double at bytes 8-15 instead of 0-7
-5. Identified `stxvx` LE byte order as the culprit
-6. Switched to `stfd`/`lfd` — both bugs fixed
-
-The initial -128/127 threshold hypothesis was a RED HERRING — small values happened to work because 0 stored at bytes 0-7 interpreted as a double is 0.0, and int32 values in [-128,127] are loaded via a different path that doesn't go through FP registers.
+**Remaining work:**
+1. Debug remaining 10 SIMD test failures
+2. Run wasm spec tests (`wasm/spec/spec/simd_*`) to verify correctness
+3. Performance optimization: reduce VMX copy-through-VR overhead for hot paths
 
 **Target:** PPC64LE only. On LE, register lane order matches Wasm SIMD's LE convention — standard VSX loads/stores produce correct results without byte-swap.
 
@@ -126,12 +105,6 @@ The initial -128/127 threshold hypothesis was a RED HERRING — small values hap
 | `Assembler-ppc64.h/.cpp` | ~80 | VMX/VSX instruction encodings |
 | `Safepoints.cpp` | 1 | 128-bit SetType serialization |
 | `Architecture-ppc64.h/.cpp` | — | RegisterContent v128, dump offsets |
-
-**Remaining work:**
-1. Fix the baseline min/max P0 bug (5-arg overloads produce wrong results)
-2. Debug the 17 failing wasm/simd test files to identify and fix remaining issues
-3. Run wasm spec tests (`wasm/spec/spec/simd_*`) to verify correctness
-4. Performance optimization: reduce VMX copy-through-VR overhead for hot paths
 
 #### Tier 0: Plumbing (load/store/move/constant) [DONE]
 
