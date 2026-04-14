@@ -3219,8 +3219,12 @@ void MacroAssemblerPPC64Compat::wasmLoadImpl(
       as_lfsx(output.fpu(), memoryBase, ptr);
       break;
     case Scalar::Simd128:
-      asMasm().loadUnalignedSimd128(BaseIndex(memoryBase, ptr, TimesOne),
-                                    output.fpu());
+      if (HasPOWER9()) {
+        as_lxvx(output.fpu(), memoryBase, ptr);
+      } else {
+        as_lxvd2x(output.fpu(), memoryBase, ptr);
+        as_xxpermdi(output.fpu(), output.fpu(), output.fpu(), 2);
+      }
       break;
     default:
       MOZ_CRASH("unexpected array type");
@@ -3268,8 +3272,12 @@ void MacroAssemblerPPC64Compat::wasmStoreImpl(
       as_stfsx(value.fpu(), memoryBase, ptr);
       break;
     case Scalar::Simd128:
-      asMasm().storeUnalignedSimd128(value.fpu(),
-                                     BaseIndex(memoryBase, ptr, TimesOne));
+      if (HasPOWER9()) {
+        as_stxvx(value.fpu(), memoryBase, ptr);
+      } else {
+        as_xxpermdi(ScratchSimd128Reg, value.fpu(), value.fpu(), 2);
+        as_stxvd2x(ScratchSimd128Reg, memoryBase, ptr);
+      }
       break;
     default:
       MOZ_CRASH("unexpected array type");
