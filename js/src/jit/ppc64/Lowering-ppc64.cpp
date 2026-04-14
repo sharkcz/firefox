@@ -854,10 +854,12 @@ void LIRGenerator::visitWasmBinarySimd128(MWasmBinarySimd128* ins) {
   MOZ_ASSERT(ins->type() == MIRType::Simd128);
   LDefinition temp0 = LDefinition::BogusTemp();
   LDefinition temp1 = LDefinition::BogusTemp();
+#ifdef ENABLE_WASM_SIMD
   if (ins->simdOp() == wasm::SimdOp::I64x2Mul) {
     temp0 = tempSimd128();
     temp1 = tempSimd128();
   }
+#endif
   auto* lir = new (alloc()) LWasmBinarySimd128(
       useRegisterAtStart(ins->lhs()), useRegisterAtStart(ins->rhs()),
       temp0, temp1, ins->simdOp());
@@ -1003,9 +1005,13 @@ bool MWasmTernarySimd128::specializeBitselectConstantMaskAsShuffle(
 
 bool MWasmBinarySimd128::specializeForConstantRhs() { return false; }
 
+#ifdef ENABLE_WASM_SIMD
 bool MWasmTernarySimd128::canRelaxBitselect() { return false; }
+#endif
 
+#ifdef ENABLE_WASM_SIMD
 bool MWasmBinarySimd128::canPmaddubsw() { return false; }
+#endif
 
 }  // namespace jit
 }  // namespace js

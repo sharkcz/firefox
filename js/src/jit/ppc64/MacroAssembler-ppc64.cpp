@@ -3400,7 +3400,9 @@ void MacroAssembler::wasmStoreI64(const wasm::MemoryAccessDesc& access,
 }  // namespace jit
 }  // namespace js
 
+#ifdef ENABLE_WASM_SIMD
 // static
 bool MacroAssembler::MustMaskShiftCountSimd128(wasm::SimdOp op, int32_t* mask) {
   return false;
 }
+#endif
