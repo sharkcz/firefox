@@ -80,11 +80,18 @@ jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing we
 - Missing MIRType::Simd128 in ABIArgGenerator::next
 - WasmBaselineCompile.cpp: PPC64 now uses 5-arg min/max (with NaN fixup temps)
 
-**Remaining failures:**
-- **Intermittent (7):** ad-hack.js, ad-hack-simple-binops0/1/2.js, baseline-bug1636235.js, select.js, volatile-high-bits-arm64.js — pass standalone, fail under harness (likely Ion/serialization variant issues)
-- **Assertion (3):** ad-hack-extra.js (dot product pairwise sum wrong), bug1946618.js (relaxed trunc semantics), ad-hack-simple-binops2.js (pmin NaN edge case)
-- **Arch-specific (2):** pmaddubsw-x64-ion-codegen.js (x86 codegen test), relaxed-fma.js (lib loading issue)
-- **Crash (1):** simd-partial-oob-store.js (OOB store handling)
+**Remaining failures (10 unique, 41 variants):**
+- **Intermittent (5):** ad-hack-simple-binops0/1.js, ion-bug1688262.js, select.js — pass standalone, fail under Ion/serialization variants
+- **Crash (1):** ad-hack.js — partially-OOB v128.store in JIT code; `SummarizeTrapInstruction` recognizes `stxvx` but trap metadata may not be registered by baseline compiler for all code paths
+- **Assertion (3):** ad-hack-extra.js (extMul returning 0 — works in direct test, fails in complex test), ad-hack-simple-binops2.js (pmin NaN edge case), bug1946618.js (relaxed trunc NaN semantics — PPC returns non-NaN, test assumes x86 behavior)
+- **Non-SIMD (2):** pmaddubsw-x64-ion-codegen.js (x86-specific codegen test, dot product semantics), relaxed-fma.js (SyntaxError in lib loading, not SIMD bug)
+
+**Additional bugs fixed in session 3:**
+- MoveEmitter missing SIMD128 case (Ion register moves crashed)
+- extMul i8/i16/i32 lane mapping (vmules/vmulos give alternating lanes, not low/high halves)
+- I64x2Mul missing in Ion CodeGenerator
+- Inline v128 in wasmLoadImpl/wasmStoreImpl for correct trap metadata
+- SummarizeTrapInstruction missing lxvx/stxvx/lxvd2x/stxvd2x (wasm OOB traps)
 
 Non-SIMD tests: 2 consistent Ion bailout failures (pre-existing).
 
