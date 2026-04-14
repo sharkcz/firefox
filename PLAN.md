@@ -34,10 +34,15 @@ jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing we
 
 **POWER8/POWER9 support:** Runtime detection via `getauxval(AT_HWCAP2)`. POWER9 uses native `cnttzd/w`, `xxbrd`, `mtvsrws`, `mcrxrx`, `modsw/moduw/modsd/modud`. POWER8 has fallback sequences for all. Test with `MOZ_PPC64_FORCE_POWER8=1`.
 
+**Build notes:**
+- Use `-j32` for compile (fast: 14s incremental, ~4min full). 64GB RAM handles 32 GCC processes.
+- After upstream merge, `touch obj-ff-ppc64/CLOBBER` before full rebuild.
+- Mozconfig: `obj-ff-ppc64/.mozconfig` (release, GCC, lld, no tests, no debug)
+
 **Remaining work:**
 1. Wasm SIMD support (see details below)
 2. Upstream submission — squash commits into reviewable patch series
-3. Clang support for full Firefox — blocked by NSS `ppc-gcm.s` assembly
+3. Clang full Firefox build — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang)
 
 ### Wasm SIMD Implementation Plan
 
