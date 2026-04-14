@@ -852,9 +852,15 @@ void LIRGenerator::visitWasmTernarySimd128(MWasmTernarySimd128* ins) {
 }
 void LIRGenerator::visitWasmBinarySimd128(MWasmBinarySimd128* ins) {
   MOZ_ASSERT(ins->type() == MIRType::Simd128);
+  LDefinition temp0 = LDefinition::BogusTemp();
+  LDefinition temp1 = LDefinition::BogusTemp();
+  if (ins->simdOp() == wasm::SimdOp::I64x2Mul) {
+    temp0 = tempSimd128();
+    temp1 = tempSimd128();
+  }
   auto* lir = new (alloc()) LWasmBinarySimd128(
       useRegisterAtStart(ins->lhs()), useRegisterAtStart(ins->rhs()),
-      LDefinition::BogusTemp(), LDefinition::BogusTemp(), ins->simdOp());
+      temp0, temp1, ins->simdOp());
   define(lir, ins);
 }
 void LIRGenerator::visitWasmBinarySimd128WithConstant(

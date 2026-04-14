@@ -2747,6 +2747,13 @@ void CodeGenerator::visitWasmBinarySimd128(LWasmBinarySimd128* ins) {
     case wasm::SimdOp::I16x8NarrowI32x4U:
       masm.unsignedNarrowInt32x4(lhs, rhs, dest);
       break;
+    // i64 multiply
+    case wasm::SimdOp::I64x2Mul: {
+      FloatRegister temp0 = ToTempFloatRegisterOrInvalid(ins->temp0());
+      FloatRegister temp1f = ToTempFloatRegisterOrInvalid(ins->temp1());
+      masm.mulInt64x2(lhs, rhs, dest, temp0, temp1f);
+      break;
+    }
     // Extended multiply
     case wasm::SimdOp::I16x8ExtmulLowI8x16S:
       masm.extMulLowInt8x16(lhs, rhs, dest);
