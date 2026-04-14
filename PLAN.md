@@ -67,22 +67,6 @@ jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing we
 
 ### Resolved Browser Bugs (2026-04-13)
 
-#### Bug 16: Browser crashes on content-heavy pages (Google Maps, JetStream) [FIXED]
-
-**Symptom:** Content process SIGSEGV at small addresses (0x188, 0xec30, 0x1ae0). Misleading backtraces pointed to irregexp/IC stubs (stale stack frames).
-
-**Root cause:** `ma_b()`, `call(Label*)`, `jump(Label*)` had no long-range path for bound labels exceeding displacement range. Raw buffer offsets were written into load64 literal pool stanzas but never relocated to absolute addresses. This affected Wasm (tiering + baseline), Ion OSI, and any JIT code with large modules.
-
-**Fix:** Added `addLongJump` + `INVALID_OFFSET` placeholder paths for bound out-of-range labels in all three functions.
-
-#### Bug 17: JIT infinite loop on Speedometer TodoMVC-jQuery [FIXED]
-
-**Root cause:** `generateInvalidateEpilogue()` padded only 8 bytes before the epilogue label. `PatchWrite_NearCallSize = 40` bytes on PPC64. The last OSI stanza overlapped the epilogue, causing `PatchWrite_NearCall` to write a self-referencing stanza.
-
-**Fix:** Changed padding from `sizeof(void*)` to `PatchWrite_NearCallSize()`.
-
-**Instrumentation methodology (reusable):** Add bounds check in `PatchWrite_NearCall` to detect when `dest` falls inside the stanza; add offset logging in `Ion.cpp` invalidation loop.
-
 ### Known debug-only issues (not blocking)
 - 2 oomTest crashes (bug1532265, bug1994989) — assembler buffer OOM, shared P8/P9
 
