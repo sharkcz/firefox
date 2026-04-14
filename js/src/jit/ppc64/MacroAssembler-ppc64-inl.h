@@ -3790,62 +3790,169 @@ void MacroAssembler::swizzleInt8x16Relaxed(FloatRegister lhs, FloatRegister rhs,
 
 void MacroAssembler::extMulLowInt8x16(FloatRegister lhs, FloatRegister rhs,
                                  FloatRegister dest) {
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulosb), lhs, rhs, dest);
+  ScratchSimd128Scope scratch(*this);
+  widenLowInt8x16(lhs, dest);
+  widenLowInt8x16(rhs, scratch);
+  mulInt16x8(dest, scratch, dest);
 }
 
 void MacroAssembler::extMulHighInt8x16(FloatRegister lhs, FloatRegister rhs,
                                  FloatRegister dest) {
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulesb), lhs, rhs, dest);
+  ScratchSimd128Scope scratch(*this);
+  widenHighInt8x16(lhs, dest);
+  widenHighInt8x16(rhs, scratch);
+  mulInt16x8(dest, scratch, dest);
 }
 
 void MacroAssembler::unsignedExtMulLowInt8x16(FloatRegister lhs, FloatRegister rhs,
                                  FloatRegister dest) {
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmuloub), lhs, rhs, dest);
+  ScratchSimd128Scope scratch(*this);
+  unsignedWidenLowInt8x16(lhs, dest);
+  unsignedWidenLowInt8x16(rhs, scratch);
+  mulInt16x8(dest, scratch, dest);
 }
 
 void MacroAssembler::unsignedExtMulHighInt8x16(FloatRegister lhs, FloatRegister rhs,
                                  FloatRegister dest) {
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmuleub), lhs, rhs, dest);
+  ScratchSimd128Scope scratch(*this);
+  unsignedWidenHighInt8x16(lhs, dest);
+  unsignedWidenHighInt8x16(rhs, scratch);
+  mulInt16x8(dest, scratch, dest);
 }
 
 void MacroAssembler::extMulLowInt16x8(FloatRegister lhs, FloatRegister rhs,
                                  FloatRegister dest) {
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulosh), lhs, rhs, dest);
+  ScratchSimd128Scope scratch(*this);
+  widenLowInt16x8(lhs, dest);
+  widenLowInt16x8(rhs, scratch);
+  mulInt32x4(dest, scratch, dest);
 }
 
 void MacroAssembler::extMulHighInt16x8(FloatRegister lhs, FloatRegister rhs,
                                  FloatRegister dest) {
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulesh), lhs, rhs, dest);
+  ScratchSimd128Scope scratch(*this);
+  widenHighInt16x8(lhs, dest);
+  widenHighInt16x8(rhs, scratch);
+  mulInt32x4(dest, scratch, dest);
 }
 
 void MacroAssembler::unsignedExtMulLowInt16x8(FloatRegister lhs, FloatRegister rhs,
                                  FloatRegister dest) {
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulouh), lhs, rhs, dest);
+  ScratchSimd128Scope scratch(*this);
+  unsignedWidenLowInt16x8(lhs, dest);
+  unsignedWidenLowInt16x8(rhs, scratch);
+  mulInt32x4(dest, scratch, dest);
 }
 
 void MacroAssembler::unsignedExtMulHighInt16x8(FloatRegister lhs, FloatRegister rhs,
                                  FloatRegister dest) {
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmuleuh), lhs, rhs, dest);
+  ScratchSimd128Scope scratch(*this);
+  unsignedWidenHighInt16x8(lhs, dest);
+  unsignedWidenHighInt16x8(rhs, scratch);
+  mulInt32x4(dest, scratch, dest);
 }
 
 void MacroAssembler::extMulLowInt32x4(FloatRegister lhs, FloatRegister rhs,
                                  FloatRegister dest) {
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulosw), lhs, rhs, dest);
+  // Save lhs via VR0 in case dest aliases lhs.
+  UseScratchRegisterScope temps(asMasm());
+  ScratchSimd128Scope scratch(*this);
+  Register a = temps.Acquire();
+  Register b = temps.Acquire();
+  as_xxlor_vsr(32, lhs.encoding(), lhs.encoding());
+  // Lane 0
+  extractLaneInt32x4(0, lhs, a);
+  as_extsw(a, a);
+  extractLaneInt32x4(0, rhs, b);
+  as_extsw(b, b);
+  as_mulld(a, a, b);
+  as_mtvsrd(dest, a);
+  // Lane 1: restore lhs from VR0
+  as_xxlor_vsr(scratch.encoding(), 32, 32);
+  extractLaneInt32x4(1, scratch, a);
+  as_extsw(a, a);
+  extractLaneInt32x4(1, rhs, b);
+  as_extsw(b, b);
+  as_mulld(a, a, b);
+  as_mtvsrd(scratch, a);
+  as_xxpermdi(dest, scratch, dest, 0);
 }
 
 void MacroAssembler::extMulHighInt32x4(FloatRegister lhs, FloatRegister rhs,
                                  FloatRegister dest) {
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulesw), lhs, rhs, dest);
+  // Save lhs via VR0 in case dest aliases lhs.
+  UseScratchRegisterScope temps(asMasm());
+  ScratchSimd128Scope scratch(*this);
+  Register a = temps.Acquire();
+  Register b = temps.Acquire();
+  as_xxlor_vsr(32, lhs.encoding(), lhs.encoding());
+  // Lane 2
+  extractLaneInt32x4(2, lhs, a);
+  as_extsw(a, a);
+  extractLaneInt32x4(2, rhs, b);
+  as_extsw(b, b);
+  as_mulld(a, a, b);
+  as_mtvsrd(dest, a);
+  // Lane 3: restore lhs from VR0
+  as_xxlor_vsr(scratch.encoding(), 32, 32);
+  extractLaneInt32x4(3, scratch, a);
+  as_extsw(a, a);
+  extractLaneInt32x4(3, rhs, b);
+  as_extsw(b, b);
+  as_mulld(a, a, b);
+  as_mtvsrd(scratch, a);
+  as_xxpermdi(dest, scratch, dest, 0);
 }
 
-void MacroAssembler::unsignedExtMulLowInt32x4(FloatRegister lhs, FloatRegister rhs,
-                                 FloatRegister dest) {
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulouw), lhs, rhs, dest);
+void MacroAssembler::unsignedExtMulLowInt32x4(FloatRegister lhs,
+                                              FloatRegister rhs,
+                                              FloatRegister dest) {
+  // Save lhs via VR0 in case dest aliases lhs.
+  UseScratchRegisterScope temps(asMasm());
+  ScratchSimd128Scope scratch(*this);
+  Register a = temps.Acquire();
+  Register b = temps.Acquire();
+  as_xxlor_vsr(32, lhs.encoding(), lhs.encoding());
+  // Lane 0
+  extractLaneInt32x4(0, lhs, a);
+  as_rldicl(a, a, 0, 32);
+  extractLaneInt32x4(0, rhs, b);
+  as_rldicl(b, b, 0, 32);
+  as_mulld(a, a, b);
+  as_mtvsrd(dest, a);
+  // Lane 1: restore lhs from VR0
+  as_xxlor_vsr(scratch.encoding(), 32, 32);
+  extractLaneInt32x4(1, scratch, a);
+  as_rldicl(a, a, 0, 32);
+  extractLaneInt32x4(1, rhs, b);
+  as_rldicl(b, b, 0, 32);
+  as_mulld(a, a, b);
+  as_mtvsrd(scratch, a);
+  as_xxpermdi(dest, scratch, dest, 0);
 }
 
-void MacroAssembler::unsignedExtMulHighInt32x4(FloatRegister lhs, FloatRegister rhs,
-                                 FloatRegister dest) {
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmuleuw), lhs, rhs, dest);
+void MacroAssembler::unsignedExtMulHighInt32x4(FloatRegister lhs,
+                                               FloatRegister rhs,
+                                               FloatRegister dest) {
+  UseScratchRegisterScope temps(asMasm());
+  ScratchSimd128Scope scratch(*this);
+  Register a = temps.Acquire();
+  Register b = temps.Acquire();
+  as_xxlor_vsr(32, lhs.encoding(), lhs.encoding());
+  extractLaneInt32x4(2, lhs, a);
+  as_rldicl(a, a, 0, 32);
+  extractLaneInt32x4(2, rhs, b);
+  as_rldicl(b, b, 0, 32);
+  as_mulld(a, a, b);
+  as_mtvsrd(dest, a);
+  as_xxlor_vsr(scratch.encoding(), 32, 32);
+  extractLaneInt32x4(3, scratch, a);
+  as_rldicl(a, a, 0, 32);
+  extractLaneInt32x4(3, rhs, b);
+  as_rldicl(b, b, 0, 32);
+  as_mulld(a, a, b);
+  as_mtvsrd(scratch, a);
+  as_xxpermdi(dest, scratch, dest, 0);
 }
 
 void MacroAssembler::q15MulrSatInt16x8(FloatRegister lhs, FloatRegister rhs,
