@@ -859,7 +859,10 @@ void LIRGenerator::visitWasmBinarySimd128(MWasmBinarySimd128* ins) {
 }
 void LIRGenerator::visitWasmBinarySimd128WithConstant(
     MWasmBinarySimd128WithConstant* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(ins->type() == MIRType::Simd128);
+  auto* lir = new (alloc()) LWasmBinarySimd128WithConstant(
+      useRegisterAtStart(ins->lhs()), LDefinition::BogusTemp(), ins->rhs());
+  define(lir, ins);
 }
 void LIRGenerator::visitWasmShiftSimd128(MWasmShiftSimd128* ins) {
   MOZ_ASSERT(ins->type() == MIRType::Simd128);
@@ -952,10 +955,22 @@ void LIRGenerator::visitWasmReduceSimd128(MWasmReduceSimd128* ins) {
   }
 }
 void LIRGenerator::visitWasmLoadLaneSimd128(MWasmLoadLaneSimd128* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  LUse base = useRegisterAtStart(ins->base());
+  LUse inputUse = useRegisterAtStart(ins->value());
+  LAllocation memoryBase =
+      ins->hasMemoryBase() ? LAllocation(useRegisterAtStart(ins->memoryBase()))
+                           : LGeneralReg(HeapReg);
+  auto* lir = new (alloc()) LWasmLoadLaneSimd128(base, inputUse, memoryBase);
+  define(lir, ins);
 }
 void LIRGenerator::visitWasmStoreLaneSimd128(MWasmStoreLaneSimd128* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  LUse base = useRegisterAtStart(ins->base());
+  LUse input = useRegisterAtStart(ins->value());
+  LAllocation memoryBase =
+      ins->hasMemoryBase() ? LAllocation(useRegisterAtStart(ins->memoryBase()))
+                           : LGeneralReg(HeapReg);
+  auto* lir = new (alloc()) LWasmStoreLaneSimd128(base, input, memoryBase);
+  add(lir, ins);
 }
 
 // LIRGeneratorShared stubs
