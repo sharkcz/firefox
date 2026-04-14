@@ -66,7 +66,12 @@ jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing we
 
 - **Baseline min/max returns wrong values:** The 5-arg `minFloat32x4`/`maxFloat32x4`/`minFloat64x2`/`maxFloat64x2` overloads (with temp1/temp2) called by the Rabaldr baseline compiler produce incorrect results (e.g., `fmin(3,2)` returns 11). The 3-arg overloads (used by Ion) are correct. Root cause suspected: the 5-arg implementations may not be linking/compiling correctly, or the baseline compiler is calling into stale/wrong code. The NaN fixup logic in these overloads uses `as_xvmindp(dest,lhs,rhs)` + `as_xvadddp(temp1,lhs,rhs)` + `as_xvcmpeqdp(temp2,temp1,temp1)` + `as_xxsel(dest,temp1,dest,temp2)` — the sequence itself is correct but needs verification on hardware. This is a **P0 bug** that must be fixed before shipping.
 
-**Test status (release build, 2026-04-14):** 17 unique wasm/simd test files still failing (80 variant failures). All tiers implemented — remaining failures are due to: (1) the baseline min/max P0 bug, (2) arch-specific tests that skip/fail by design (pmaddubsw-x64, volatile-high-bits-arm64), (3) tests hitting edge cases in NaN handling or other subtle semantics. Non-SIMD tests: 2 consistent Ion bailout failures (pre-existing) + occasional intermittent.
+**Test status (release build, 2026-04-14):** 15 unique wasm/simd test files still failing (64 variant failures), down from 17/80 after fixing v128 load/store and Simd128 ABI arg handling. Remaining failures categorized:
+- **Crashes (intermittent, ~5 tests):** ad-hack.js, ad-hack-extra.js, baseline-bug1636235.js, select.js, simd-partial-oob-store.js, volatile-high-bits-arm64.js — intermittent, don't reproduce under GDB
+- **Assertion failures (~8 tests):** ad-hack-simple-{binops0/1/2,unops}.js (computation errors in i64/f32/f64 ops), bug1946618.js (relaxed trunc semantics), cmp-bitselect.js (comparison result byte order), ion-bug1688262.js, relaxed-fma.js
+- **Arch-specific (2 tests):** pmaddubsw-x64-ion-codegen.js (x64-only), volatile-high-bits-arm64.js (arm64-only)
+
+Non-SIMD tests: 2 consistent Ion bailout failures (pre-existing).
 
 **Target:** PPC64LE only. On LE, register lane order matches Wasm SIMD's LE convention — standard VSX loads/stores produce correct results without byte-swap.
 
