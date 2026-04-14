@@ -66,10 +66,25 @@ jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing we
 
 - **Baseline min/max returns wrong values:** The 5-arg `minFloat32x4`/`maxFloat32x4`/`minFloat64x2`/`maxFloat64x2` overloads (with temp1/temp2) called by the Rabaldr baseline compiler produce incorrect results (e.g., `fmin(3,2)` returns 11). The 3-arg overloads (used by Ion) are correct. Root cause suspected: the 5-arg implementations may not be linking/compiling correctly, or the baseline compiler is calling into stale/wrong code. The NaN fixup logic in these overloads uses `as_xvmindp(dest,lhs,rhs)` + `as_xvadddp(temp1,lhs,rhs)` + `as_xvcmpeqdp(temp2,temp1,temp1)` + `as_xxsel(dest,temp1,dest,temp2)` — the sequence itself is correct but needs verification on hardware. This is a **P0 bug** that must be fixed before shipping.
 
-**Test status (release build, 2026-04-14):** 15 unique wasm/simd test files still failing (64 variant failures), down from 17/80 after fixing v128 load/store and Simd128 ABI arg handling. Remaining failures categorized:
-- **Crashes (intermittent, ~5 tests):** ad-hack.js, ad-hack-extra.js, baseline-bug1636235.js, select.js, simd-partial-oob-store.js, volatile-high-bits-arm64.js — intermittent, don't reproduce under GDB
-- **Assertion failures (~8 tests):** ad-hack-simple-{binops0/1/2,unops}.js (computation errors in i64/f32/f64 ops), bug1946618.js (relaxed trunc semantics), cmp-bitselect.js (comparison result byte order), ion-bug1688262.js, relaxed-fma.js
-- **Arch-specific (2 tests):** pmaddubsw-x64-ion-codegen.js (x64-only), volatile-high-bits-arm64.js (arm64-only)
+**Test status (release build, 2026-04-14):** 13 unique wasm/simd test files still failing (52 variant failures), down from 17/80.
+
+**Bugs fixed in this session:**
+- Wrong xvminsp/xvmaxsp/xvmindp/xvmaxdp opcodes (computed with wrong XO values)
+- Wrong xvrspic/xvrdpic/xvrspip/ip/im/iz opcodes (8 rounding instructions)
+- Wrong xvcvdpsp/xvcvspdp opcodes (f64↔f32 conversions)
+- xxsel semantics reversed in bitwiseSelect, laneSelect, bitselect, pseudoMin/Max, NaN fixup
+- lhs-aliasing in 5-arg min/max (add computed after min clobbers lhs)
+- lhs-aliasing in mulInt64x2, absInt64x2 (lane 1 reads from dest after lane 0 write)
+- pseudoMin/Max dest register (RhsDestOp convention), compare direction, xxsel operand order
+- Missing Scalar::Simd128 in wasmLoadImpl/wasmStoreImpl
+- Missing MIRType::Simd128 in ABIArgGenerator::next
+- WasmBaselineCompile.cpp: PPC64 now uses 5-arg min/max (with NaN fixup temps)
+
+**Remaining failures:**
+- **Intermittent (7):** ad-hack.js, ad-hack-simple-binops0/1/2.js, baseline-bug1636235.js, select.js, volatile-high-bits-arm64.js — pass standalone, fail under harness (likely Ion/serialization variant issues)
+- **Assertion (3):** ad-hack-extra.js (dot product pairwise sum wrong), bug1946618.js (relaxed trunc semantics), ad-hack-simple-binops2.js (pmin NaN edge case)
+- **Arch-specific (2):** pmaddubsw-x64-ion-codegen.js (x86 codegen test), relaxed-fma.js (lib loading issue)
+- **Crash (1):** simd-partial-oob-store.js (OOB store handling)
 
 Non-SIMD tests: 2 consistent Ion bailout failures (pre-existing).
 
