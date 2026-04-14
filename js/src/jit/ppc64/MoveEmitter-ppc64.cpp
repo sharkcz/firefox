@@ -53,6 +53,15 @@ void MoveEmitterPPC64::breakCycle(const MoveOperand& from,
         masm.storePtr(to.reg(), cycleSlot(0));
       }
       break;
+    case MoveOp::SIMD128:
+      if (to.isMemory()) {
+        ScratchSimd128Scope scratch(masm);
+        masm.loadUnalignedSimd128(getAdjustedAddress(to), scratch);
+        masm.storeUnalignedSimd128(scratch, cycleSlot(slotId));
+      } else {
+        masm.storeUnalignedSimd128(to.floatReg(), cycleSlot(slotId));
+      }
+      break;
     default:
       MOZ_CRASH("Unexpected move type");
   }
@@ -100,6 +109,15 @@ void MoveEmitterPPC64::completeCycle(const MoveOperand& from,
         masm.storePtr(scratch, getAdjustedAddress(to));
       } else {
         masm.loadPtr(cycleSlot(0), to.reg());
+      }
+      break;
+    case MoveOp::SIMD128:
+      if (to.isMemory()) {
+        ScratchSimd128Scope scratch(masm);
+        masm.loadUnalignedSimd128(cycleSlot(slotId), scratch);
+        masm.storeUnalignedSimd128(scratch, getAdjustedAddress(to));
+      } else {
+        masm.loadUnalignedSimd128(cycleSlot(slotId), to.floatReg());
       }
       break;
     default:
@@ -260,6 +278,27 @@ void MoveEmitterPPC64::emitDoubleMove(const MoveOperand& from,
   }
 }
 
+void MoveEmitterPPC64::emitSimd128Move(const MoveOperand& from,
+                                       const MoveOperand& to) {
+  if (from.isFloatReg()) {
+    if (to.isFloatReg()) {
+      masm.moveSimd128(from.floatReg(), to.floatReg());
+    } else {
+      MOZ_ASSERT(to.isMemory());
+      masm.storeUnalignedSimd128(from.floatReg(), getAdjustedAddress(to));
+    }
+  } else if (to.isFloatReg()) {
+    MOZ_ASSERT(from.isMemory());
+    masm.loadUnalignedSimd128(getAdjustedAddress(from), to.floatReg());
+  } else {
+    MOZ_ASSERT(from.isMemory());
+    MOZ_ASSERT(to.isMemory());
+    ScratchSimd128Scope scratch(masm);
+    masm.loadUnalignedSimd128(getAdjustedAddress(from), scratch);
+    masm.storeUnalignedSimd128(scratch, getAdjustedAddress(to));
+  }
+}
+
 void MoveEmitterPPC64::emit(const MoveOp& move) {
   const MoveOperand& from = move.from();
   const MoveOperand& to = move.to();
@@ -289,6 +328,9 @@ void MoveEmitterPPC64::emit(const MoveOp& move) {
       break;
     case MoveOp::DOUBLE:
       emitDoubleMove(from, to);
+      break;
+    case MoveOp::SIMD128:
+      emitSimd128Move(from, to);
       break;
     case MoveOp::INT32:
       emitInt32Move(from, to);
