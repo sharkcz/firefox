@@ -431,35 +431,6 @@ Iterative bug fixing for wasm test failures on real ppc64le hardware.
 | PopcntTemp → Invalid() | PPC64 has native popcntd/popcntw | - | - |
 | RabaldrScratchI32 = r25 | r10 conflicted with IntArgReg7 | - | - |
 
-#### Test Results Progression
-
-| Run | FAIL | TIMEOUT | Key changes |
-|-----|------|---------|-------------|
-| Pre-wasm baseline | 1236 | - | Before signal handler fix |
-| + signal handler fix | 591 | 6 | |
-| + callWithPatch offset fix | 443 | 6 | |
-| + r8 allocatable fix | 315 | 8 | |
-| + ABIArgGenerator + MoveResolver | 285 | 7 | |
-| + loadConstantFloat32 sNaN fix | 254 | 7 | |
-| + patchFarJump + tail-call LR | 206 | 8 | |
-| + division overflow guards | 204 | 8 | |
-| + f32 push/pop fix | 145 | 7 | |
-| + shift/trunc/NaN fixes | 119 | 8 | |
-| + i64.sub fix | ~116 | ~8 | |
-| + NaN promote + extsw + threshold | 105 | 7 | |
-| + WasmTailCallRAScratchReg fix | 15 | 12 | |
-| + ICStubReg/ICTailCallReg callee-saved | 15 | 12 | |
-| + CallTempReg4 r5→r8 (Bug 1) | 15 | 12 | |
-| + visitAddI/SubI extsw (Bug 2) | 15 | 12 | |
-| + FlushExecutionContext isync | 15 | 12 | wasm debug+opt only |
-| GCC release build (2026-04-09) | 132 | 0 | First proper wasm-enabled release run |
-| + i32 zero-extend in builtin thunks | 16 | 0 | -116 (Bug 4) |
-| + fcpsgn for copysign | 15 | 0 | -1 (bug1762899) |
-| + QEMU-style FlushICache | 14 | 0 | testFloat32 intermittent fix |
-| + Eliminate ScratchRegister (r0) | 14 | 0 | Enables literal pool |
-| + Literal pool load64 | 13 | 0 | -2 (waitAsync) |
-| + DoubleCondition branch offset fix | **0** | **0** | **-12 (conversion/trunc_sat). ALL PASS.** |
-
 **How to run tests (on `tle@192.168.1.247`):**
 ```bash
 cd ~/Work/firefox
@@ -467,7 +438,7 @@ python3 js/src/jit-test/jit_test.py obj-sm-release/dist/bin/js --timeout 300
 python3 ./mach jstests --timeout 300  # needs mozconfig pointing at target build
 ```
 
-## Phase 4: WASM Integration
+## Phase 4: WASM Integration [DONE]
 
 The old fork had ZERO WASM support. This is all fresh implementation modeled on LA64.
 
@@ -518,7 +489,7 @@ Enables cross-development and testing on x86_64/ARM64 hosts.
 12. **Full Firefox build** — [DONE — GCC + lld]
 13. **0 jit-test failures on GCC release** — [DONE]
 14. **0 jstest PPC64-specific regressions** — [DONE]
-15. Debug build testing — [DONE — 8-9 failures, all pre-existing non-scratch-pool issues]
+15. Debug build testing — [DONE — 2 failures, all pre-existing upstream issues (oomTest)]
 16. Clang support — [TODO — NSS ppc-gcm.s]
 17. Upstream submission — [IN PROGRESS — cleanup done, squashing pending]
 18. **Phase 6** — Simulator [DONE — 91% jit-test pass rate]
