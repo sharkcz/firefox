@@ -1832,6 +1832,14 @@ Maybe<TrapMachineInsn> SummarizeTrapInstruction(const uint8_t* insnAddr) {
       case 662:  // stwbrx (byte-reverse word store)
         return Some(TrapMachineInsn::Store32);
 
+      // VSX SIMD indexed load/store (XX1-form, same major opcode 31).
+      case 268:  // lxvx (POWER9)
+      case 844:  // lxvd2x (POWER8)
+        return Some(TrapMachineInsn::Load128);
+      case 396:  // stxvx (POWER9)
+      case 972:  // stxvd2x (POWER8)
+        return Some(TrapMachineInsn::Store128);
+
       // Atomic (load-reserve / store-conditional).
       case 20:  // lwarx
       case 84:  // ldarx
