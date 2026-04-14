@@ -2373,15 +2373,16 @@ void CodeGenerator::visitWasmTernarySimd128(LWasmTernarySimd128* ins) {
   switch (ins->simdOp()) {
     case wasm::SimdOp::V128Bitselect:
       // bitselect(v0, v1, v2): result = (v0 & v2) | (v1 & ~v2)
-      // xxsel XT,XA,XB,XC: XT = (XA & XC) | (XB & ~XC)
-      masm.as_xxsel(dest, v0, v1, v2);
+      // xxsel: XC=0→XA, XC=1→XB → (XA & ~XC) | (XB & XC)
+      // Need XA=v1, XB=v0, XC=v2.
+      masm.as_xxsel(dest, v1, v0, v2);
       break;
     case wasm::SimdOp::I8x16RelaxedLaneSelect:
     case wasm::SimdOp::I16x8RelaxedLaneSelect:
     case wasm::SimdOp::I32x4RelaxedLaneSelect:
     case wasm::SimdOp::I64x2RelaxedLaneSelect:
       // relaxed laneSelect(v0, v1, mask=v2): same as bitselect
-      masm.as_xxsel(dest, v0, v1, v2);
+      masm.as_xxsel(dest, v1, v0, v2);
       break;
     case wasm::SimdOp::I32x4RelaxedDotI8x16I7x16AddS:
       masm.dotInt8x16Int7x16ThenAdd(v0, v1, v2,

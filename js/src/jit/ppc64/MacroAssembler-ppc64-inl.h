@@ -3623,9 +3623,10 @@ void MacroAssembler::blendInt16x8(const uint16_t lanes[8], FloatRegister lhs,
 
 void MacroAssembler::laneSelectSimd128(FloatRegister mask, FloatRegister lhs,
                                        FloatRegister rhs, FloatRegister dest) {
-  // xxsel XT,XA,XB,XC: XT = (XA & XC) | (XB & ~XC)
+  // xxsel: XC=0→XA, XC=1→XB → XT = (XA & ~XC) | (XB & XC)
   // laneSelect: dest = (lhs & mask) | (rhs & ~mask)
-  as_xxsel(dest, lhs, rhs, mask);
+  // Need XA=rhs, XB=lhs, XC=mask.
+  as_xxsel(dest, rhs, lhs, mask);
 }
 
 void MacroAssembler::interleaveHighInt8x16(FloatRegister lhs, FloatRegister rhs,
@@ -4551,6 +4552,7 @@ void MacroAssembler::pseudoMinFloat32x4(FloatRegister rhsOrRhsDest,
                                  FloatRegister lhsOrLhsDest) {
   ScratchSimd128Scope scratch(*this);
   as_xvcmpgtsp(scratch, lhsOrLhsDest, rhsOrRhsDest);
+  // xxsel: XC=1→XB=rhs(swap), XC=0→XA=lhs(keep).
   as_xxsel(lhsOrLhsDest, lhsOrLhsDest, rhsOrRhsDest, scratch);
 }
 
@@ -4564,6 +4566,7 @@ void MacroAssembler::pseudoMinFloat64x2(FloatRegister rhsOrRhsDest,
                                  FloatRegister lhsOrLhsDest) {
   ScratchSimd128Scope scratch(*this);
   as_xvcmpgtdp(scratch, lhsOrLhsDest, rhsOrRhsDest);
+  // xxsel: XC=1→XB=rhs(swap), XC=0→XA=lhs(keep).
   as_xxsel(lhsOrLhsDest, lhsOrLhsDest, rhsOrRhsDest, scratch);
 }
 
@@ -4577,6 +4580,7 @@ void MacroAssembler::pseudoMaxFloat32x4(FloatRegister rhsOrRhsDest,
                                  FloatRegister lhsOrLhsDest) {
   ScratchSimd128Scope scratch(*this);
   as_xvcmpgtsp(scratch, rhsOrRhsDest, lhsOrLhsDest);
+  // xxsel: XC=1→XB=rhs(swap), XC=0→XA=lhs(keep).
   as_xxsel(lhsOrLhsDest, lhsOrLhsDest, rhsOrRhsDest, scratch);
 }
 
@@ -4590,6 +4594,7 @@ void MacroAssembler::pseudoMaxFloat64x2(FloatRegister rhsOrRhsDest,
                                  FloatRegister lhsOrLhsDest) {
   ScratchSimd128Scope scratch(*this);
   as_xvcmpgtdp(scratch, rhsOrRhsDest, lhsOrLhsDest);
+  // xxsel: XC=1→XB=rhs(swap), XC=0→XA=lhs(keep).
   as_xxsel(lhsOrLhsDest, lhsOrLhsDest, rhsOrRhsDest, scratch);
 }
 
@@ -4785,9 +4790,9 @@ void MacroAssembler::bitwiseSelectSimd128(FloatRegister onTrue,
                                           FloatRegister onFalse,
                                           FloatRegister maskDest) {
   // result = (onTrue & mask) | (onFalse & ~mask)
-  // xxsel XT,XA,XB,XC: XT = (XA & XC) | (XB & ~XC)
-  // So: xxsel(dest, onTrue, onFalse, mask)
-  as_xxsel(maskDest, onTrue, onFalse, maskDest);
+  // xxsel: XC=0→XA, XC=1→XB → XT = (XA & ~XC) | (XB & XC)
+  // Need XA=onFalse, XB=onTrue, XC=mask.
+  as_xxsel(maskDest, onFalse, onTrue, maskDest);
 }
 
 void MacroAssembler::popcntInt8x16(FloatRegister src, FloatRegister dest) {
