@@ -892,7 +892,11 @@ void LIRGenerator::visitWasmScalarToSimd128(MWasmScalarToSimd128* ins) {
   }
 }
 void LIRGenerator::visitWasmUnarySimd128(MWasmUnarySimd128* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(ins->type() == MIRType::Simd128);
+  auto* lir = new (alloc())
+      LWasmUnarySimd128(useRegisterAtStart(ins->input()),
+                        LDefinition::BogusTemp());
+  define(lir, ins);
 }
 void LIRGenerator::visitWasmReduceSimd128(MWasmReduceSimd128* ins) {
   if (ins->type() == MIRType::Int64) {

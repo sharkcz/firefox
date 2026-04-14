@@ -600,6 +600,8 @@ enum PPCOpcodes {
   PPC_stxvd2x = 0x7C000798,
   PPC_stxvx = 0x7C000318,
   PPC_vaddubm = 0x10000000,
+  PPC_vavgub = 0x10000402,
+  PPC_vavguh = 0x10000442,
   PPC_vadduhm = 0x10000040,
   PPC_vadduwm = 0x10000080,
   PPC_vaddudm = 0x100000C0,
@@ -607,6 +609,21 @@ enum PPCOpcodes {
   PPC_vadduhs = 0x10000240,
   PPC_vaddsbs = 0x10000300,
   PPC_vaddshs = 0x10000340,
+  PPC_vmaxsb = 0x10000102,
+  PPC_vmaxsh = 0x10000142,
+  PPC_vmaxsw = 0x10000182,
+  PPC_vmaxub = 0x10000002,
+  PPC_vmaxuh = 0x10000042,
+  PPC_vmaxuw = 0x10000082,
+  PPC_vmhraddshs = 0x10000021,
+  PPC_vminsb = 0x10000302,
+  PPC_vminsh = 0x10000342,
+  PPC_vminsw = 0x10000382,
+  PPC_vminub = 0x10000202,
+  PPC_vminuh = 0x10000242,
+  PPC_vminuw = 0x10000282,
+  PPC_vmladduhm = 0x10000022,
+  PPC_vmuluwm = 0x10000089,
   PPC_vinsertb = 0x1000030D,
   PPC_vinsertd = 0x100003CD,
   PPC_vinserth = 0x1000034D,
@@ -1611,6 +1628,26 @@ class Assembler : public AssemblerShared {
   BufferOffset as_vsubshs(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vsububs(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vsubuhs(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vminsb(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vminsh(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vminsw(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmaxsb(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmaxsh(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmaxsw(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vminub(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vminuh(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vminuw(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmaxub(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmaxuh(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmaxuw(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vavgub(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vavguh(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmuluwm(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  // VA-form ternary VMX instructions.
+  BufferOffset as_vmladduhm(uint8_t vrt, uint8_t vra, uint8_t vrb,
+                            uint8_t vrc);
+  BufferOffset as_vmhraddshs(uint8_t vrt, uint8_t vra, uint8_t vrb,
+                             uint8_t vrc);
   BufferOffset as_xxpermdi(FloatRegister xt, FloatRegister xa,
                            FloatRegister xb, uint8_t dm);
   BufferOffset as_xxspltw(FloatRegister xt, FloatRegister xb, uint8_t uim);
