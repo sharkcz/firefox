@@ -3971,20 +3971,25 @@ void MacroAssembler::absInt64x2(FloatRegister src, FloatRegister dest) {
   ScratchSimd128Scope scratch(*this);
   Register tmp = temps.Acquire();
   Register tmp2 = temps.Acquire();
+  // Save src in case dest aliases src.
+  FloatRegister input = src;
+  if (src == dest) {
+    moveSimd128(src, scratch);
+    input = scratch;
+  }
   // Process lane 0
-  extractLaneInt64x2(0, src, Register64(tmp));
+  extractLaneInt64x2(0, input, Register64(tmp));
   as_sradi(tmp2, tmp, 63);
   as_xor_(tmp, tmp, tmp2);
   as_subf(tmp, tmp2, tmp);
   as_mtvsrd(dest, tmp);
   // Process lane 1
-  extractLaneInt64x2(1, src, Register64(tmp));
+  extractLaneInt64x2(1, input, Register64(tmp));
   as_sradi(tmp2, tmp, 63);
   as_xor_(tmp, tmp, tmp2);
   as_subf(tmp, tmp2, tmp);
   as_mtvsrd(scratch, tmp);
-  // Merge: dest BE dw0 = abs(lane0), scratch BE dw0 = abs(lane1)
-  // Want: BE dw0 = abs(lane1), BE dw1 = abs(lane0)
+  // Merge
   as_xxpermdi(dest, scratch, dest, 0);
 }
 
@@ -4762,21 +4767,22 @@ void MacroAssembler::mulInt64x2(FloatRegister lhs, FloatRegister rhs,
                                 FloatRegister dest, FloatRegister temp1,
                                 FloatRegister temp2) {
   // i64x2.mul: no single VMX instruction. Use GPR scalar multiply.
+  // Save lhs to temp2 in case dest aliases lhs or rhs.
   UseScratchRegisterScope temps(asMasm());
   Register a = temps.Acquire();
   Register b = temps.Acquire();
+  moveSimd128(lhs, temp2);
   // Lane 0
-  extractLaneInt64x2(0, lhs, Register64(a));
+  extractLaneInt64x2(0, temp2, Register64(a));
   extractLaneInt64x2(0, rhs, Register64(b));
   as_mulld(a, a, b);
   as_mtvsrd(dest, a);
   // Lane 1
-  extractLaneInt64x2(1, lhs, Register64(a));
+  extractLaneInt64x2(1, temp2, Register64(a));
   extractLaneInt64x2(1, rhs, Register64(b));
   as_mulld(a, a, b);
   as_mtvsrd(temp1, a);
-  // Merge: dest BE dw0 has mul(lane0), temp1 BE dw0 has mul(lane1)
-  // Want BE dw0 = lane1, BE dw1 = lane0
+  // Merge
   as_xxpermdi(dest, temp1, dest, 0);
 }
 
