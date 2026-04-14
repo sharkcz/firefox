@@ -2391,23 +2391,100 @@ void CodeGenerator::visitWasmPermuteSimd128(LWasmPermuteSimd128* ins) {
   MOZ_CRASH("PPC64: NYI");
 }
 void CodeGenerator::visitWasmReplaceLaneSimd128(LWasmReplaceLaneSimd128* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  FloatRegister lhsDest = ToFloatRegister(ins->output());
+  MOZ_ASSERT(ToFloatRegister(ins->lhs()) == lhsDest);
+  uint32_t lane = ins->mir()->laneIndex();
+  switch (ins->mir()->simdOp()) {
+    case wasm::SimdOp::I8x16ReplaceLane:
+      masm.replaceLaneInt8x16(lane, ToRegister(ins->rhs()), lhsDest);
+      break;
+    case wasm::SimdOp::I16x8ReplaceLane:
+      masm.replaceLaneInt16x8(lane, ToRegister(ins->rhs()), lhsDest);
+      break;
+    case wasm::SimdOp::I32x4ReplaceLane:
+      masm.replaceLaneInt32x4(lane, ToRegister(ins->rhs()), lhsDest);
+      break;
+    case wasm::SimdOp::F32x4ReplaceLane:
+      masm.replaceLaneFloat32x4(lane, ToFloatRegister(ins->rhs()), lhsDest);
+      break;
+    case wasm::SimdOp::F64x2ReplaceLane:
+      masm.replaceLaneFloat64x2(lane, ToFloatRegister(ins->rhs()), lhsDest);
+      break;
+    default:
+      MOZ_CRASH("PPC64: NYI SIMD replace lane op");
+  }
 }
 void CodeGenerator::visitWasmReplaceInt64LaneSimd128(
     LWasmReplaceInt64LaneSimd128* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(ins->mir()->simdOp() == wasm::SimdOp::I64x2ReplaceLane);
+  FloatRegister lhsDest = ToFloatRegister(ins->output());
+  MOZ_ASSERT(ToFloatRegister(ins->lhs()) == lhsDest);
+  masm.replaceLaneInt64x2(ins->mir()->laneIndex(),
+                          ToRegister64(ins->rhs()), lhsDest);
 }
 void CodeGenerator::visitWasmScalarToSimd128(LWasmScalarToSimd128* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  FloatRegister dest = ToFloatRegister(ins->output());
+  switch (ins->mir()->simdOp()) {
+    case wasm::SimdOp::I8x16Splat:
+      masm.splatX16(ToRegister(ins->src()), dest);
+      break;
+    case wasm::SimdOp::I16x8Splat:
+      masm.splatX8(ToRegister(ins->src()), dest);
+      break;
+    case wasm::SimdOp::I32x4Splat:
+      masm.splatX4(ToRegister(ins->src()), dest);
+      break;
+    case wasm::SimdOp::F32x4Splat:
+      masm.splatX4(ToFloatRegister(ins->src()), dest);
+      break;
+    case wasm::SimdOp::F64x2Splat:
+      masm.splatX2(ToFloatRegister(ins->src()), dest);
+      break;
+    default:
+      MOZ_CRASH("PPC64: NYI SIMD scalar-to-simd op");
+  }
 }
 void CodeGenerator::visitWasmInt64ToSimd128(LWasmInt64ToSimd128* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  FloatRegister dest = ToFloatRegister(ins->output());
+  switch (ins->mir()->simdOp()) {
+    case wasm::SimdOp::I64x2Splat:
+      masm.splatX2(ToRegister64(ins->src()), dest);
+      break;
+    default:
+      MOZ_CRASH("PPC64: NYI SIMD int64-to-simd op");
+  }
 }
 void CodeGenerator::visitWasmUnarySimd128(LWasmUnarySimd128* ins) {
   MOZ_CRASH("PPC64: NYI");
 }
 void CodeGenerator::visitWasmReduceSimd128(LWasmReduceSimd128* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  FloatRegister src = ToFloatRegister(ins->src());
+  uint32_t imm = ins->mir()->imm();
+  switch (ins->mir()->simdOp()) {
+    case wasm::SimdOp::I8x16ExtractLaneS:
+      masm.extractLaneInt8x16(imm, src, ToRegister(ins->output()));
+      break;
+    case wasm::SimdOp::I8x16ExtractLaneU:
+      masm.unsignedExtractLaneInt8x16(imm, src, ToRegister(ins->output()));
+      break;
+    case wasm::SimdOp::I16x8ExtractLaneS:
+      masm.extractLaneInt16x8(imm, src, ToRegister(ins->output()));
+      break;
+    case wasm::SimdOp::I16x8ExtractLaneU:
+      masm.unsignedExtractLaneInt16x8(imm, src, ToRegister(ins->output()));
+      break;
+    case wasm::SimdOp::I32x4ExtractLane:
+      masm.extractLaneInt32x4(imm, src, ToRegister(ins->output()));
+      break;
+    case wasm::SimdOp::F32x4ExtractLane:
+      masm.extractLaneFloat32x4(imm, src, ToFloatRegister(ins->output()));
+      break;
+    case wasm::SimdOp::F64x2ExtractLane:
+      masm.extractLaneFloat64x2(imm, src, ToFloatRegister(ins->output()));
+      break;
+    default:
+      MOZ_CRASH("PPC64: NYI SIMD reduce op");
+  }
 }
 void CodeGenerator::visitWasmReduceAndBranchSimd128(
     LWasmReduceAndBranchSimd128* ins) {
@@ -2415,7 +2492,15 @@ void CodeGenerator::visitWasmReduceAndBranchSimd128(
 }
 void CodeGenerator::visitWasmReduceSimd128ToInt64(
     LWasmReduceSimd128ToInt64* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  FloatRegister src = ToFloatRegister(ins->src());
+  Register64 dest = ToOutRegister64(ins);
+  switch (ins->mir()->simdOp()) {
+    case wasm::SimdOp::I64x2ExtractLane:
+      masm.extractLaneInt64x2(ins->mir()->imm(), src, dest);
+      break;
+    default:
+      MOZ_CRASH("PPC64: NYI SIMD reduce-to-int64 op");
+  }
 }
 void CodeGenerator::visitWasmLoadLaneSimd128(LWasmLoadLaneSimd128* ins) {
   MOZ_CRASH("PPC64: NYI");

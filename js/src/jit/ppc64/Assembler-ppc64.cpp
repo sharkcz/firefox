@@ -1353,6 +1353,102 @@ BufferOffset Assembler::as_mtvsrdd(FloatRegister xt, Register ra, Register rb) {
                    rb.code() << 11);
 }
 
+// POWER9 (ISA 3.0). XX1-form: move lower doubleword of VSR to GPR.
+BufferOffset Assembler::as_mfvsrld(Register rt, FloatRegister xs) {
+  spew("mfvsrld\t%3s,%3s", rt.name(), xs.name());
+  return writeInst(PPC_mfvsrld | xs.encoding() << 21 | rt.code() << 16);
+}
+
+// --- XX2-form VSX instructions ---
+
+// XX2-form: opcode | T<<21 | UIM<<16_area | B<<11_area | XO<<2 | BX | TX
+// For VSR0-31, BX=TX=0.
+
+BufferOffset Assembler::as_xxspltw(FloatRegister xt, FloatRegister xb,
+                                   uint8_t uim) {
+  MOZ_ASSERT(uim < 4);
+  spew("xxspltw\t%3s,%3s,%d", xt.name(), xb.name(), uim);
+  return writeInst(PPC_xxspltw | xt.encoding() << 21 | (uint32_t)uim << 16 |
+                   xb.encoding() << 11);
+}
+
+BufferOffset Assembler::as_xxinsertw(FloatRegister xt, FloatRegister xb,
+                                     uint8_t uim) {
+  MOZ_ASSERT(uim <= 12 && (uim & 3) == 0);
+  spew("xxinsertw\t%3s,%3s,%d", xt.name(), xb.name(), uim);
+  return writeInst(PPC_xxinsertw | xt.encoding() << 21 | (uint32_t)uim << 16 |
+                   xb.encoding() << 11);
+}
+
+BufferOffset Assembler::as_xxextractuw(FloatRegister xt, FloatRegister xb,
+                                       uint8_t uim) {
+  MOZ_ASSERT(uim <= 12 && (uim & 3) == 0);
+  spew("xxextractuw\t%3s,%3s,%d", xt.name(), xb.name(), uim);
+  return writeInst(PPC_xxextractuw | xt.encoding() << 21 |
+                   (uint32_t)uim << 16 | xb.encoding() << 11);
+}
+
+// --- VMX instructions ---
+
+// VX-form: (4<<26) | VRT<<21 | UIMM<<16 | VRB<<11 | XO
+BufferOffset Assembler::as_vspltb(FloatRegister vrt, FloatRegister vrb,
+                                  uint8_t uim) {
+  MOZ_ASSERT(uim < 16);
+  spew("vspltb\t%3s,%3s,%d", vrt.name(), vrb.name(), uim);
+  return writeInst(PPC_vspltb | vrt.encoding() << 21 | (uint32_t)uim << 16 |
+                   vrb.encoding() << 11);
+}
+
+BufferOffset Assembler::as_vsplth(FloatRegister vrt, FloatRegister vrb,
+                                  uint8_t uim) {
+  MOZ_ASSERT(uim < 8);
+  spew("vsplth\t%3s,%3s,%d", vrt.name(), vrb.name(), uim);
+  return writeInst(PPC_vsplth | vrt.encoding() << 21 | (uint32_t)uim << 16 |
+                   vrb.encoding() << 11);
+}
+
+// VA-form: (4<<26) | VRT<<21 | VRA<<16 | VRB<<11 | SHB<<6 | XO(6-bit)
+BufferOffset Assembler::as_vsldoi(FloatRegister vrt, FloatRegister vra,
+                                  FloatRegister vrb, uint8_t shb) {
+  MOZ_ASSERT(shb < 16);
+  spew("vsldoi\t%3s,%3s,%3s,%d", vrt.name(), vra.name(), vrb.name(), shb);
+  return writeInst(PPC_vsldoi | vrt.encoding() << 21 | vra.encoding() << 16 |
+                   vrb.encoding() << 11 | (uint32_t)shb << 6);
+}
+
+// VX-form insert instructions (POWER9).
+BufferOffset Assembler::as_vinsertb(FloatRegister vrt, FloatRegister vrb,
+                                    uint8_t uim) {
+  MOZ_ASSERT(uim < 16);
+  spew("vinsertb\t%3s,%3s,%d", vrt.name(), vrb.name(), uim);
+  return writeInst(PPC_vinsertb | vrt.encoding() << 21 | (uint32_t)uim << 16 |
+                   vrb.encoding() << 11);
+}
+
+BufferOffset Assembler::as_vinserth(FloatRegister vrt, FloatRegister vrb,
+                                    uint8_t uim) {
+  MOZ_ASSERT(uim < 16 && (uim & 1) == 0);
+  spew("vinserth\t%3s,%3s,%d", vrt.name(), vrb.name(), uim);
+  return writeInst(PPC_vinserth | vrt.encoding() << 21 | (uint32_t)uim << 16 |
+                   vrb.encoding() << 11);
+}
+
+BufferOffset Assembler::as_vinsertw(FloatRegister vrt, FloatRegister vrb,
+                                    uint8_t uim) {
+  MOZ_ASSERT(uim < 16 && (uim & 3) == 0);
+  spew("vinsertw\t%3s,%3s,%d", vrt.name(), vrb.name(), uim);
+  return writeInst(PPC_vinsertw | vrt.encoding() << 21 | (uint32_t)uim << 16 |
+                   vrb.encoding() << 11);
+}
+
+BufferOffset Assembler::as_vinsertd(FloatRegister vrt, FloatRegister vrb,
+                                    uint8_t uim) {
+  MOZ_ASSERT(uim < 16 && (uim & 7) == 0);
+  spew("vinsertd\t%3s,%3s,%d", vrt.name(), vrb.name(), uim);
+  return writeInst(PPC_vinsertd | vrt.encoding() << 21 | (uint32_t)uim << 16 |
+                   vrb.encoding() << 11);
+}
+
 // --- Traps ---
 
 BufferOffset Assembler::as_tw(uint8_t to, Register ra, Register rb) {

@@ -3199,69 +3199,270 @@ void MacroAssembler::loadConstantSimd128(const SimdConstant& v,
   }
 }
 
+// PPC64 LE lane mapping:
+// Wasm lane K = memory byte K = register byte (15-K).
+// mfvsrd extracts register bits[0:63] = BE dword 0 = Wasm lanes 8-15 (bytes).
+// For VMX byte ops, BE byte index = 15 - wasm_lane.
+// For VMX halfword ops, BE halfword index = 7 - wasm_halfword.
+// For VSX word ops (xxspltw), BE word index = 3 - wasm_word.
+// For doubleword ops, BE dword index = 1 - wasm_dword.
+
 void MacroAssembler::splatX16(Register src, FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI splatX16");
+  // VMX vspltb operates on VR0-31 (VSR32-63), but our FPRs are VSR0-31.
+  // Must use GPR manipulation + VSX instructions only.
+  UseScratchRegisterScope temps(asMasm());
+  Register tmp = temps.Acquire();
+  Register scratch = temps.Acquire();
+  as_rldicl(tmp, src, 0, 56);
+  x_slwi(scratch, tmp, 8);
+  as_or_(tmp, tmp, scratch);
+  x_slwi(scratch, tmp, 16);
+  as_or_(tmp, tmp, scratch);
+  splatX4(tmp, dest);
 }
 
 void MacroAssembler::splatX8(Register src, FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI splatX8");
+  // Same issue: vsplth is VMX. Build word with halfword replicated, then splatX4.
+  UseScratchRegisterScope temps(asMasm());
+  Register tmp = temps.Acquire();
+  Register scratch = temps.Acquire();
+  as_rldicl(tmp, src, 0, 48);
+  x_slwi(scratch, tmp, 16);
+  as_or_(tmp, tmp, scratch);
+  splatX4(tmp, dest);
 }
 
 void MacroAssembler::splatX4(Register src, FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI splatX4");
+  if (HasPOWER9()) {
+    as_mtvsrws(dest, src);
+  } else {
+    as_mtvsrd(dest, src);
+    as_xxspltw(dest, dest, 1);
+  }
 }
 
 void MacroAssembler::splatX4(FloatRegister src, FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI splatX4");
+  // src holds a float in scalar position (register bits[0:31] as SP, or
+  // bits[0:63] as DP). The float32 value is in register word element 0 (BE)
+  // after xscvdpspn, which is BE word 0 = xxspltw UIM=0.
+  // But typically src is a double-precision FPR holding a float value.
+  // We need to convert to single and place in word 0, then splat.
+  as_xscvdpspn(dest, src);
+  as_xxspltw(dest, dest, 0);
 }
 
 void MacroAssembler::splatX2(FloatRegister src, FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI splatX2");
+  // Splat scalar double to both doubleword lanes.
+  // Scalar value is in register bits[0:63] (BE dword 0).
+  // xxpermdi dm=0: dest = [src.dw0, src.dw0]
+  as_xxpermdi(dest, src, src, 0);
 }
 
-void MacroAssembler::unsignedExtractLaneInt8x16(uint32_t lane, FloatRegister src,
-                                         Register dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI unsignedExtractLaneInt8x16");
+// ===============================================================
+// Extract lane
+
+static void ExtractLaneToGPR(MacroAssembler& masm, uint32_t lane,
+                              FloatRegister src, Register dest,
+                              unsigned laneWidthBytes,
+                              unsigned laneWidthBits) {
+  // Extract Wasm lane from vector register to GPR.
+  // Wasm lane K → register byte offset (15 - K*laneWidthBytes).
+  //
+  // Strategy: use mfvsrd to get one 64-bit half of the register, then shift
+  // and mask to isolate the lane.
+  //
+  // mfvsrd gets register bits[0:63] (BE dword 0) = Wasm lanes in the high
+  // half of the register (high-numbered lanes in LE memory order).
+  // For an N-bit lane at Wasm index L:
+  //   If L is in the high dword (L >= 8/laneWidthBytes):
+  //     use mfvsrd; lane is at GPR bit offset laneWidthBits*(L - 8/laneWidthBytes) from LSB
+  //   Else (L in low dword):
+  //     swap dwords, then mfvsrd; lane is at GPR bit offset laneWidthBits*L from LSB
+
+  unsigned lanesPerDword = 8 / laneWidthBytes;
+  ScratchSimd128Scope scratch(masm);
+
+  if (lane >= lanesPerDword) {
+    masm.as_mfvsrd(dest, src);
+    unsigned shift = laneWidthBits * (lane - lanesPerDword);
+    if (shift) {
+      masm.x_srdi(dest, dest, shift);
+    }
+  } else {
+    if (HasPOWER9()) {
+      masm.as_mfvsrld(dest, src);
+    } else {
+      masm.as_xxpermdi(scratch, src, src, 2);
+      masm.as_mfvsrd(dest, scratch);
+    }
+    unsigned shift = laneWidthBits * lane;
+    if (shift) {
+      masm.x_srdi(dest, dest, shift);
+    }
+  }
 }
 
-void MacroAssembler::unsignedExtractLaneInt16x8(uint32_t lane, FloatRegister src,
-                                         Register dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI unsignedExtractLaneInt16x8");
+void MacroAssembler::unsignedExtractLaneInt8x16(uint32_t lane,
+                                                FloatRegister src,
+                                                Register dest) {
+  MOZ_ASSERT(lane < 16);
+  ExtractLaneToGPR(*this, lane, src, dest, 1, 8);
+  as_rldicl(dest, dest, 0, 56);
+}
+
+void MacroAssembler::unsignedExtractLaneInt16x8(uint32_t lane,
+                                                FloatRegister src,
+                                                Register dest) {
+  MOZ_ASSERT(lane < 8);
+  ExtractLaneToGPR(*this, lane, src, dest, 2, 16);
+  as_rldicl(dest, dest, 0, 48);
 }
 
 void MacroAssembler::extractLaneFloat32x4(uint32_t lane, FloatRegister src,
-                                   FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI extractLaneFloat32x4");
+                                          FloatRegister dest) {
+  MOZ_ASSERT(lane < 4);
+  // BE word index = 3 - lane. xxextractuw extracts a word by BE byte offset.
+  // BE byte offset of BE word W = W*4. So offset = (3-lane)*4.
+  // xxextractuw puts the extracted word into bits[32:63] of dest (the low
+  // word of the scalar doubleword), then xscvspdpn converts SP→DP.
+  as_xxextractuw(dest, src, (3 - lane) * 4);
+  as_xscvspdpn(dest, dest);
 }
 
 void MacroAssembler::extractLaneFloat64x2(uint32_t lane, FloatRegister src,
-                                   FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI extractLaneFloat64x2");
+                                          FloatRegister dest) {
+  MOZ_ASSERT(lane < 2);
+  if (lane == 0) {
+    // Lane 0 = LE low dword = BE dword 1. Need to swap to scalar position.
+    as_xxpermdi(dest, src, src, 2);
+  } else {
+    // Lane 1 = LE high dword = BE dword 0 = scalar position.
+    if (src != dest) {
+      as_xxlor(dest, src, src);
+    }
+  }
 }
 
+// ===============================================================
+// Replace lane
+
 void MacroAssembler::replaceLaneInt8x16(unsigned lane, Register rhs,
-                                 FloatRegister lhsDest) {
-  MOZ_CRASH("PPC64 SIMD: NYI replaceLaneInt8x16");
+                                        FloatRegister lhsDest) {
+  MOZ_ASSERT(lane < 16);
+  // vinsertb is VMX (VR only). Use extract-modify-insert via GPR.
+  // Strategy: extract the 64-bit dword containing the lane, modify the byte
+  // in GPR, then insert the dword back.
+  UseScratchRegisterScope temps(asMasm());
+  ScratchSimd128Scope scratch128(*this);
+  Register tmp = temps.Acquire();
+  Register scratch = temps.Acquire();
+
+  unsigned dword = lane / 8;
+  unsigned byteInDword = lane % 8;
+
+  // Extract the target dword to GPR.
+  if (dword == 1) {
+    as_mfvsrd(tmp, lhsDest);
+  } else {
+    if (HasPOWER9()) {
+      as_mfvsrld(tmp, lhsDest);
+    } else {
+      as_xxpermdi(scratch128, lhsDest, lhsDest, 2);
+      as_mfvsrd(tmp, scratch128);
+    }
+  }
+  // Clear the target byte and insert rhs byte.
+  // rhs byte goes at GPR bit offset 8*byteInDword from LSB.
+  uint64_t mask = ~(uint64_t(0xFF) << (8 * byteInDword));
+  movePtr(ImmWord(mask), scratch);
+  as_and_(tmp, tmp, scratch);
+  as_rldicl(scratch, rhs, 0, 56);
+  if (byteInDword > 0) {
+    x_sldi(scratch, scratch, 8 * byteInDword);
+  }
+  as_or_(tmp, tmp, scratch);
+  // Write back the modified dword.
+  as_mtvsrd(scratch128, tmp);
+  if (dword == 1) {
+    as_xxpermdi(lhsDest, scratch128, lhsDest, 1);
+  } else {
+    as_xxpermdi(lhsDest, lhsDest, scratch128, 2);
+  }
 }
 
 void MacroAssembler::replaceLaneInt16x8(unsigned lane, Register rhs,
-                                 FloatRegister lhsDest) {
-  MOZ_CRASH("PPC64 SIMD: NYI replaceLaneInt16x8");
+                                        FloatRegister lhsDest) {
+  MOZ_ASSERT(lane < 8);
+  // vinserth is VMX (VR only). Use GPR manipulation like replaceLaneInt8x16.
+  UseScratchRegisterScope temps(asMasm());
+  ScratchSimd128Scope scratch128(*this);
+  Register tmp = temps.Acquire();
+  Register scratch = temps.Acquire();
+
+  unsigned dword = lane / 4;
+  unsigned hwInDword = lane % 4;
+
+  if (dword == 1) {
+    as_mfvsrd(tmp, lhsDest);
+  } else {
+    if (HasPOWER9()) {
+      as_mfvsrld(tmp, lhsDest);
+    } else {
+      as_xxpermdi(scratch128, lhsDest, lhsDest, 2);
+      as_mfvsrd(tmp, scratch128);
+    }
+  }
+  uint64_t mask = ~(uint64_t(0xFFFF) << (16 * hwInDword));
+  movePtr(ImmWord(mask), scratch);
+  as_and_(tmp, tmp, scratch);
+  as_rldicl(scratch, rhs, 0, 48);
+  if (hwInDword > 0) {
+    x_sldi(scratch, scratch, 16 * hwInDword);
+  }
+  as_or_(tmp, tmp, scratch);
+  as_mtvsrd(scratch128, tmp);
+  if (dword == 1) {
+    as_xxpermdi(lhsDest, scratch128, lhsDest, 1);
+  } else {
+    as_xxpermdi(lhsDest, lhsDest, scratch128, 2);
+  }
 }
 
 void MacroAssembler::replaceLaneInt32x4(unsigned lane, Register rhs,
-                                 FloatRegister lhsDest) {
-  MOZ_CRASH("PPC64 SIMD: NYI replaceLaneInt32x4");
+                                        FloatRegister lhsDest) {
+  MOZ_ASSERT(lane < 4);
+  // xxinsertw is VSX — works with our VSR0-31 registers.
+  // xxinsertw inserts word from bits[32:63] of XB at BE byte offset UIM in XT.
+  // mtvsrd puts GPR into bits[0:63]; low 32 bits are in bits[32:63].
+  // BE byte offset of Wasm word lane = (3-lane)*4.
+  ScratchSimd128Scope scratch(*this);
+  as_mtvsrd(scratch, rhs);
+  as_xxinsertw(lhsDest, scratch, (3 - lane) * 4);
 }
 
 void MacroAssembler::replaceLaneFloat32x4(unsigned lane, FloatRegister rhs,
-                                   FloatRegister lhsDest) {
-  MOZ_CRASH("PPC64 SIMD: NYI replaceLaneFloat32x4");
+                                          FloatRegister lhsDest) {
+  MOZ_ASSERT(lane < 4);
+  // xxinsertw is VSX — works with our registers.
+  ScratchSimd128Scope scratch(*this);
+  as_xscvdpspn(scratch, rhs);
+  as_xxinsertw(lhsDest, scratch, (3 - lane) * 4);
 }
 
 void MacroAssembler::replaceLaneFloat64x2(unsigned lane, FloatRegister rhs,
-                                   FloatRegister lhsDest) {
-  MOZ_CRASH("PPC64 SIMD: NYI replaceLaneFloat64x2");
+                                          FloatRegister lhsDest) {
+  MOZ_ASSERT(lane < 2);
+  // xxpermdi to place the scalar double into the correct lane.
+  if (lane == 0) {
+    // Replace LE low dword (BE dword 1). Keep lhsDest BE dword 0.
+    // dm=0b01: dest = [lhsDest.dw0, rhs.dw0]
+    as_xxpermdi(lhsDest, lhsDest, rhs, 1);
+  } else {
+    // Replace LE high dword (BE dword 0). Keep lhsDest BE dword 1.
+    // dm=0b00: dest = [rhs.dw0, lhsDest.dw0] — but we want [rhs.dw0, lhsDest.dw1]
+    // dm=0b10: dest = [rhs.dw0, lhsDest.dw1]
+    as_xxpermdi(lhsDest, rhs, lhsDest, 2);
+  }
 }
 
 void MacroAssembler::shuffleInt8x16(const uint8_t lanes[16], FloatRegister rhs,
@@ -4123,13 +4324,35 @@ void MacroAssembler::unsignedTruncSatFloat32x4ToInt32x4(FloatRegister src,
 
 
 void MacroAssembler::extractLaneInt64x2(uint32_t lane, FloatRegister src,
-                                 Register64 dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI extractLaneInt64x2");
+                                        Register64 dest) {
+  MOZ_ASSERT(lane < 2);
+  if (lane == 1) {
+    // Lane 1 = BE dword 0 = register bits[0:63].
+    as_mfvsrd(dest.reg, src);
+  } else {
+    // Lane 0 = BE dword 1.
+    if (HasPOWER9()) {
+      as_mfvsrld(dest.reg, src);
+    } else {
+      ScratchSimd128Scope scratch(*this);
+      as_xxpermdi(scratch, src, src, 2);
+      as_mfvsrd(dest.reg, scratch);
+    }
+  }
 }
 
 void MacroAssembler::replaceLaneInt64x2(unsigned lane, Register64 rhs,
-                                 FloatRegister lhsDest) {
-  MOZ_CRASH("PPC64 SIMD: NYI replaceLaneInt64x2");
+                                        FloatRegister lhsDest) {
+  MOZ_ASSERT(lane < 2);
+  ScratchSimd128Scope scratch(*this);
+  as_mtvsrd(scratch, rhs.reg);
+  if (lane == 0) {
+    // Replace BE dword 1 (LE low dword). Keep lhsDest BE dword 0.
+    as_xxpermdi(lhsDest, lhsDest, scratch, 1);
+  } else {
+    // Replace BE dword 0 (LE high dword). Keep lhsDest BE dword 1.
+    as_xxpermdi(lhsDest, scratch, lhsDest, 2);
+  }
 }
 
 
@@ -4147,11 +4370,25 @@ void MacroAssembler::divFloat32x4(FloatRegister lhs, FloatRegister rhs, FloatReg
 
 void MacroAssembler::dotInt8x16Int7x16ThenAdd(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
 
-void MacroAssembler::extractLaneInt16x8(uint32_t lane, FloatRegister src, Register dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+void MacroAssembler::extractLaneInt16x8(uint32_t lane, FloatRegister src,
+                                        Register dest) {
+  MOZ_ASSERT(lane < 8);
+  ExtractLaneToGPR(*this, lane, src, dest, 2, 16);
+  as_extsh(dest, dest);
+}
 
-void MacroAssembler::extractLaneInt32x4(uint32_t lane, FloatRegister src, Register dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+void MacroAssembler::extractLaneInt32x4(uint32_t lane, FloatRegister src,
+                                        Register dest) {
+  MOZ_ASSERT(lane < 4);
+  ExtractLaneToGPR(*this, lane, src, dest, 4, 32);
+}
 
-void MacroAssembler::extractLaneInt8x16(uint32_t lane, FloatRegister src, Register dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+void MacroAssembler::extractLaneInt8x16(uint32_t lane, FloatRegister src,
+                                        Register dest) {
+  MOZ_ASSERT(lane < 16);
+  ExtractLaneToGPR(*this, lane, src, dest, 1, 8);
+  as_extsb(dest, dest);
+}
 
 void MacroAssembler::maxInt16x8(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
 
@@ -4165,7 +4402,14 @@ void MacroAssembler::mulInt32x4(FloatRegister lhs, FloatRegister rhs, FloatRegis
 
 void MacroAssembler::narrowInt16x8(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
 
-void MacroAssembler::splatX2(Register64 src, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+void MacroAssembler::splatX2(Register64 src, FloatRegister dest) {
+  if (HasPOWER9()) {
+    as_mtvsrdd(dest, src.reg, src.reg);
+  } else {
+    as_mtvsrd(dest, src.reg);
+    as_xxpermdi(dest, dest, dest, 0);
+  }
+}
 
 void MacroAssembler::subInt32x4(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
 

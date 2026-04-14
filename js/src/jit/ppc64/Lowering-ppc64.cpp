@@ -859,16 +859,42 @@ void LIRGenerator::visitWasmShuffleSimd128(MWasmShuffleSimd128* ins) {
   MOZ_CRASH("PPC64: NYI");
 }
 void LIRGenerator::visitWasmReplaceLaneSimd128(MWasmReplaceLaneSimd128* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(ins->type() == MIRType::Simd128);
+  if (ins->rhs()->type() == MIRType::Int64) {
+    auto* lir = new (alloc()) LWasmReplaceInt64LaneSimd128(
+        useRegisterAtStart(ins->lhs()), useInt64Register(ins->rhs()));
+    defineReuseInput(lir, ins, LWasmReplaceInt64LaneSimd128::LhsIndex);
+  } else {
+    auto* lir = new (alloc()) LWasmReplaceLaneSimd128(
+        useRegisterAtStart(ins->lhs()), useRegister(ins->rhs()));
+    defineReuseInput(lir, ins, LWasmReplaceLaneSimd128::LhsIndex);
+  }
 }
 void LIRGenerator::visitWasmScalarToSimd128(MWasmScalarToSimd128* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(ins->type() == MIRType::Simd128);
+  if (ins->input()->type() == MIRType::Int64) {
+    auto* lir =
+        new (alloc()) LWasmInt64ToSimd128(useInt64RegisterAtStart(ins->input()));
+    define(lir, ins);
+  } else {
+    auto* lir =
+        new (alloc()) LWasmScalarToSimd128(useRegisterAtStart(ins->input()));
+    define(lir, ins);
+  }
 }
 void LIRGenerator::visitWasmUnarySimd128(MWasmUnarySimd128* ins) {
   MOZ_CRASH("PPC64: NYI");
 }
 void LIRGenerator::visitWasmReduceSimd128(MWasmReduceSimd128* ins) {
-  MOZ_CRASH("PPC64: NYI");
+  if (ins->type() == MIRType::Int64) {
+    auto* lir = new (alloc())
+        LWasmReduceSimd128ToInt64(useRegisterAtStart(ins->input()));
+    defineInt64(lir, ins);
+  } else {
+    auto* lir =
+        new (alloc()) LWasmReduceSimd128(useRegisterAtStart(ins->input()));
+    define(lir, ins);
+  }
 }
 void LIRGenerator::visitWasmLoadLaneSimd128(MWasmLoadLaneSimd128* ins) {
   MOZ_CRASH("PPC64: NYI");

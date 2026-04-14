@@ -595,16 +595,27 @@ enum PPCOpcodes {
   PPC_xoris = 0x6C000000,
   PPC_lxvd2x = 0x7C000698,
   PPC_lxvx = 0x7C000218,
+  PPC_mfvsrld = 0x7C000266,
   PPC_mtvsrdd = 0x7C000366,
   PPC_stxvd2x = 0x7C000798,
   PPC_stxvx = 0x7C000318,
+  PPC_vinsertb = 0x1000030D,
+  PPC_vinsertd = 0x100003CD,
+  PPC_vinserth = 0x1000034D,
+  PPC_vinsertw = 0x1000038D,
+  PPC_vsldoi = 0x1000002C,
+  PPC_vspltb = 0x1000020C,
+  PPC_vsplth = 0x1000024C,
   PPC_xscvdpsp = 0xF0000424,
   PPC_xscvdpspn = 0xF000042C,
   PPC_xscvspdp = 0xF0000524,
   PPC_xscvspdpn = 0xF000052C,
   PPC_xxbrd = 0xF017076C,
+  PPC_xxextractuw = 0xF0000294,
+  PPC_xxinsertw = 0xF00002D4,
   PPC_xxlor = 0xF0000490,
   PPC_xxpermdi = 0xF0000050,
+  PPC_xxspltw = 0xF0000290,
 
   // Simplified mnemonics.
   PPC_mr = PPC_or_,
@@ -1547,11 +1558,25 @@ class Assembler : public AssemblerShared {
   BufferOffset as_lxvd2x(FloatRegister xt, Register ra, Register rb);
   BufferOffset as_stxvd2x(FloatRegister xs, Register ra, Register rb);
 
-  // VSX SIMD register operations (XX3-form / XX1-form).
+  // VSX SIMD register operations (XX3-form / XX1-form / XX2-form).
   BufferOffset as_xxlor(FloatRegister xt, FloatRegister xa, FloatRegister xb);
   BufferOffset as_xxpermdi(FloatRegister xt, FloatRegister xa,
                            FloatRegister xb, uint8_t dm);
+  BufferOffset as_xxspltw(FloatRegister xt, FloatRegister xb, uint8_t uim);
+  BufferOffset as_xxinsertw(FloatRegister xt, FloatRegister xb, uint8_t uim);
+  BufferOffset as_xxextractuw(FloatRegister xt, FloatRegister xb, uint8_t uim);
   BufferOffset as_mtvsrdd(FloatRegister xt, Register ra, Register rb);
+  BufferOffset as_mfvsrld(Register rt, FloatRegister xs);
+
+  // VMX vector operations.
+  BufferOffset as_vspltb(FloatRegister vrt, FloatRegister vrb, uint8_t uim);
+  BufferOffset as_vsplth(FloatRegister vrt, FloatRegister vrb, uint8_t uim);
+  BufferOffset as_vsldoi(FloatRegister vrt, FloatRegister vra,
+                         FloatRegister vrb, uint8_t shb);
+  BufferOffset as_vinsertb(FloatRegister vrt, FloatRegister vrb, uint8_t uim);
+  BufferOffset as_vinserth(FloatRegister vrt, FloatRegister vrb, uint8_t uim);
+  BufferOffset as_vinsertw(FloatRegister vrt, FloatRegister vrb, uint8_t uim);
+  BufferOffset as_vinsertd(FloatRegister vrt, FloatRegister vrb, uint8_t uim);
 
   // Barrier and sync instructions.
   BufferOffset as_eieio();
