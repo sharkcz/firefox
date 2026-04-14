@@ -2868,8 +2868,54 @@ void CodeGenerator::visitWasmBinarySimd128WithConstant(
     case wasm::SimdOp::I64x2Sub:
       masm.subInt64x2(lhs, scratch, dest);
       break;
-    default:
-      MOZ_CRASH("PPC64: NYI SIMD binary-with-constant op");
+    default: {
+      // For any op not explicitly handled, load the constant RHS into a
+      // temp and dispatch via the generic binary path.
+      // Re-dispatch to visitWasmBinarySimd128's switch.
+      // For simplicity, handle the most common missing ops here:
+      switch (ins->mir()->simdOp()) {
+        case wasm::SimdOp::I16x8Mul:
+          masm.mulInt16x8(lhs, scratch, dest);
+          break;
+        case wasm::SimdOp::I32x4Mul:
+          masm.mulInt32x4(lhs, scratch, dest);
+          break;
+        case wasm::SimdOp::I64x2Mul: {
+          // mulInt64x2 needs temps. Use VR0/VR1 as SIMD temps.
+          FloatRegister temp1 = ScratchSimd128Reg; // Already used by scratch!
+          // Can't use ScratchSimd128Reg. Use dest as a temp since
+          // mulInt64x2 writes to dest anyway. Save lhs to VR first.
+          // Actually just use the scalar approach directly.
+          UseScratchRegisterScope temps(masm);
+          Register a = temps.Acquire();
+          Register b = temps.Acquire();
+          masm.as_xxlor_vsr(32, lhs.encoding(), lhs.encoding());
+          masm.extractLaneInt64x2(0, lhs, Register64(a));
+          masm.extractLaneInt64x2(0, scratch, Register64(b));
+          masm.as_mulld(a, a, b);
+          masm.as_mtvsrd(dest, a);
+          masm.as_xxlor_vsr(ScratchSimd128Reg.encoding(), 32, 32);
+          masm.extractLaneInt64x2(1, ScratchSimd128Reg, Register64(a));
+          masm.extractLaneInt64x2(1, scratch, Register64(b));
+          masm.as_mulld(a, a, b);
+          masm.as_mtvsrd(ScratchSimd128Reg, a);
+          masm.as_xxpermdi(dest, ScratchSimd128Reg, dest, 0);
+          break;
+        }
+        case wasm::SimdOp::V128AndNot:
+          masm.bitwiseAndNotSimd128(lhs, scratch, dest);
+          break;
+        case wasm::SimdOp::I8x16Eq:
+          masm.compareInt8x16(Assembler::Equal, lhs, scratch, dest);
+          break;
+        case wasm::SimdOp::I8x16Ne:
+          masm.compareInt8x16(Assembler::NotEqual, lhs, scratch, dest);
+          break;
+        default:
+          MOZ_CRASH("PPC64: NYI SIMD binary-with-constant op");
+      }
+      break;
+    }
   }
 }
 void CodeGenerator::visitWasmVariableShiftSimd128(
