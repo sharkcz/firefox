@@ -4493,49 +4493,78 @@ void MacroAssembler::absFloat64x2(FloatRegister src, FloatRegister dest) {
 void MacroAssembler::extAddPairwiseInt8x16(FloatRegister src,
                                              FloatRegister dest) {
   // result[k] = src[2k] + src[2k+1] for k=0..7 (i8 pairs → i16)
-  // vmulesbvmulosb give even/odd indexed products when multiplied by 1.
-  // Simpler: use vsum approach. Splat 1 to all bytes, then vmsummbm.
-  // vmsummbm(a, b, c): for each group of 4 bytes, sum a[i]*b[i] + c[word].
-  // But that sums 4 bytes, not 2.
-  // Correct approach: widen even/odd bytes, then add.
-  // On LE: vmulesb with splat(1) gives src[even_indices] as i16.
-  //         vmulosb with splat(1) gives src[odd_indices] as i16.
-  //         Adding gives src[2k] + src[2k+1] per halfword.
+  // Multiply by splat(1) via vmulesb/vmulosb, then add.
+  // Use VR space to avoid dest==src aliasing.
+  const uint8_t VR0 = 32, VR1 = 33, VR2 = 34, VR3 = 35;
   ScratchSimd128Scope scratch(*this);
   UseScratchRegisterScope temps(asMasm());
   Register tmp = temps.Acquire();
   movePtr(ImmWord(0x01), tmp);
   splatX16(tmp, scratch);
-  FloatRegister ones = scratch;
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulesb), src, ones, dest);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulosb), src, ones, scratch);
-  addInt16x8(dest, scratch, dest);
+  as_xxlor_vsr(VR2, src.encoding(), src.encoding());
+  as_xxlor_vsr(VR3, scratch.encoding(), scratch.encoding());
+  as_vmulesb(0, 2, 3);
+  as_xxlor_vsr(VR1, VR0, VR0);
+  as_vmulosb(0, 2, 3);
+  as_vadduhm(0, 1, 0);
+  as_xxlor_vsr(dest.encoding(), VR0, VR0);
 }
 
 void MacroAssembler::unsignedExtAddPairwiseInt8x16(FloatRegister src,
                                             FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI unsignedExtAddPairwiseInt8x16");
+  // result[k] = u8_src[2k] + u8_src[2k+1] for k=0..7 → u16 results.
+  // Multiply by splat(1) using unsigned multiply even/odd.
+  const uint8_t VR0 = 32, VR1 = 33, VR2 = 34, VR3 = 35;
+  UseScratchRegisterScope temps(asMasm());
+  Register tmp = temps.Acquire();
+  movePtr(ImmWord(0x01), tmp);
+  ScratchSimd128Scope scratch(*this);
+  splatX16(tmp, scratch);
+  as_xxlor_vsr(VR2, src.encoding(), src.encoding());
+  as_xxlor_vsr(VR3, scratch.encoding(), scratch.encoding());
+  as_vmuleub(0, 2, 3);
+  as_xxlor_vsr(VR1, VR0, VR0);  // VR1 = even products
+  as_vmuloub(0, 2, 3);           // VR0 = odd products
+  as_vadduhm(0, 1, 0);           // VR0 = sum
+  as_xxlor_vsr(dest.encoding(), VR0, VR0);
 }
 
 void MacroAssembler::extAddPairwiseInt16x8(FloatRegister src,
                                              FloatRegister dest) {
   // result[k] = src[2k] + src[2k+1] for k=0..3 (i16 pairs → i32)
-  // Multiply by splat(1) via vmulesh/vmulosh to get even/odd i32 products,
-  // then add.
+  // Multiply by splat(1) via vmulesh/vmulosh, then add.
+  // Use VR space to avoid dest==src aliasing.
+  const uint8_t VR0 = 32, VR1 = 33, VR2 = 34, VR3 = 35;
   ScratchSimd128Scope scratch(*this);
   UseScratchRegisterScope temps(asMasm());
   Register tmp = temps.Acquire();
   movePtr(ImmWord(0x01), tmp);
   splatX8(tmp, scratch);
-  FloatRegister ones = scratch;
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulesh), src, ones, dest);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulosh), src, ones, scratch);
-  addInt32x4(dest, scratch, dest);
+  as_xxlor_vsr(VR2, src.encoding(), src.encoding());
+  as_xxlor_vsr(VR3, scratch.encoding(), scratch.encoding());
+  as_vmulesh(0, 2, 3);
+  as_xxlor_vsr(VR1, VR0, VR0);
+  as_vmulosh(0, 2, 3);
+  as_vadduwm(0, 1, 0);
+  as_xxlor_vsr(dest.encoding(), VR0, VR0);
 }
 
 void MacroAssembler::unsignedExtAddPairwiseInt16x8(FloatRegister src,
                                             FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI unsignedExtAddPairwiseInt16x8");
+  // result[k] = u16_src[2k] + u16_src[2k+1] for k=0..3 → u32 results.
+  const uint8_t VR0 = 32, VR1 = 33, VR2 = 34, VR3 = 35;
+  ScratchSimd128Scope scratch(*this);
+  UseScratchRegisterScope temps(asMasm());
+  Register tmp = temps.Acquire();
+  movePtr(ImmWord(0x01), tmp);
+  splatX8(tmp, scratch);
+  as_xxlor_vsr(VR2, src.encoding(), src.encoding());
+  as_xxlor_vsr(VR3, scratch.encoding(), scratch.encoding());
+  as_vmuleuh(0, 2, 3);
+  as_xxlor_vsr(VR1, VR0, VR0);
+  as_vmulouh(0, 2, 3);
+  as_vadduwm(0, 1, 0);
+  as_xxlor_vsr(dest.encoding(), VR0, VR0);
 }
 
 void MacroAssembler::sqrtFloat32x4(FloatRegister src, FloatRegister dest) {
@@ -4713,10 +4742,10 @@ void MacroAssembler::convertFloat64x2ToFloat32x4(FloatRegister src,
   // Now xxinsertw to move them? This is getting complex.
   // Just use scalar conversion per lane.
   extractLaneFloat64x2(0, src, scratch);
-  as_xscvdpspn(scratch, scratch);
+  as_xscvdpsp(scratch, scratch);
   as_xxinsertw(dest, scratch, 12);
   extractLaneFloat64x2(1, src, scratch);
-  as_xscvdpspn(scratch, scratch);
+  as_xscvdpsp(scratch, scratch);
   as_xxinsertw(dest, scratch, 8);
 }
 
