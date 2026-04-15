@@ -26,12 +26,12 @@
 | Release (Clang) | **PASSED ALL** | **PASSED ALL** |
 | Debug+opt (GCC) | 2 pre-existing | 2 pre-existing |
 | Debug+opt (Clang) | 2 pre-existing | 2 pre-existing |
-| SIMD jit-tests (191) | **PASSED ALL** | **PASSED ALL** |
-| SIMD spec tests (413) | **PASSED ALL** | **PASSED ALL** |
+| SIMD jit-tests (191) | 140 pass, 51 fail | TBD |
+| SIMD spec tests (413) | 271 pass, 142 fail | TBD |
 
 Release: zero failures, both compilers (GCC 16, clang 22), zero warnings.
 Debug+opt: 2 pre-existing failures (bug1532265, ion/bug1269756) — not PPC64-specific, identical P8/P9.
-SIMD: all 604 tests pass on both POWER paths (exit code 59 = feature-gated, SIMD not yet runtime-enabled).
+SIMD: now runtime-enabled. 140/191 jit-tests pass (73%), 271/413 spec tests pass (66%). See categorization below.
 Firefox browser build: 14 seconds with `-j32`, 0 warnings.
 jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing web-platform files).
 
@@ -44,13 +44,14 @@ jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing we
 
 **Remaining work:**
 1. ~~Wasm SIMD support~~ — DONE (Tiers 0-10 implemented, 35+ bugs fixed)
-2. Enable SIMD at runtime and run tests with SIMD actually exercised (current tests skip via exit 59)
-3. Upstream submission — squash commits into reviewable patch series (provide up-to-date patch for https://bugzilla.mozilla.org/show_bug.cgi?id=1860412)
-4. Clang full Firefox build — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang)
+2. ~~Enable SIMD at runtime~~ — DONE (`wasmSimdEnabled()` returns true)
+3. Fix SIMD test failures — 51 jit-test + 142 spec test variants failing (see categorization below)
+4. Upstream submission — squash commits into reviewable patch series (provide up-to-date patch for https://bugzilla.mozilla.org/show_bug.cgi?id=1860412)
+5. Clang full Firefox build — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang)
 
 ### Wasm SIMD Implementation Plan
 
-**Status (2026-04-15):** ALL TIERS (0–10) IMPLEMENTED. All ~280 MacroAssembler methods, all 18 CodeGenerator visit methods, and all 11 Lowering visit methods are implemented. No `MOZ_CRASH("PPC64: NYI")` stubs remain in the Lowering/CodeGenerator pipeline. All SIMD jit-tests and spec tests pass on both POWER9 and POWER8 paths (feature-gated exit 59).
+**Status (2026-04-15):** ALL TIERS (0–10) IMPLEMENTED. SIMD is runtime-enabled (`wasmSimdEnabled()` returns true). 140/191 jit-tests pass (73%), 271/413 spec tests pass (66%). 9 bug categories identified — see failure categorization below.
 
 **Critical infrastructure fixes:**
 - `Safepoints.cpp`: Added PPC64 `__uint128_t` serialization for 128-bit `FloatRegisters::SetType`
@@ -73,13 +74,55 @@ jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing we
 - **Opcode verification:** Always verify computed opcode values against `objdump` of GCC-assembled instructions. 16+ opcodes were initially wrong due to incorrect XO field computation.
 - **xxpermdi DM semantics (CRITICAL):** `xxpermdi XT,XA,XB,DM` — DM bit 0 selects XA dword for result dw0 (high), DM bit 1 selects XB dword for result dw1 (low). `select(X, 0)=X[dw0]`, `select(X, 1)=X[dw1]`. When merging a scalar (in dw0) back into a SIMD vector: to replace dw1 keeping dw0, use DM=0 (both from dw0); to replace dw0 keeping dw1, use DM=1. The intuition "DM=2 replaces the low half" is WRONG — DM=2 swaps both halves. Five replaceLane functions had this bug (replaceLaneFloat64x2, replaceLaneInt64x2, replaceLaneInt8x16 dword==0, replaceLaneInt16x8 dword==0).
 
-**Test status (debug+opt build, 2026-04-15):**
+**Test status (debug+opt build, 2026-04-15, SIMD runtime-enabled):**
 - Non-SIMD jit-tests: **PASSED ALL** (0 failures).
-- SIMD jit-tests: **191/191 PASSED ALL** (POWER9 path). **191/191 PASSED ALL** (POWER8 path via `MOZ_PPC64_FORCE_POWER8=1`). All SIMD tests exit code 59 (feature-gated skip — SIMD not yet runtime-enabled).
-- SIMD spec tests: **413/413 PASSED ALL** on both POWER9 and POWER8 paths.
+- SIMD jit-tests: **140/191 pass** (73%), 51 fail across 13 unique test files.
+- SIMD spec tests: **271/413 pass** (66%), 142 fail across 22 unique spec files.
 
-**ARM64 cross-reference (2026-04-14):**
-All 39 wasm/simd tests **PASSED ALL** on ARM64 (Fedora 43, aarch64). ARM64 debug+opt has 11 unrelated upstream failures but **zero** SIMD or ion bailout failures.
+**SIMD failure categorization (jit-tests, 13 unique files, 51 variants):**
+
+| Category | Tests | Variants | Error | Root Cause |
+|----------|-------|----------|-------|------------|
+| **Assertion: RegisterSets** | ad-hack-extra, ad-hack-simple-unops, simd_conversions (spec) | 10+ | `!this->has(reg)` at RegisterSets.h:910 | Double-adding a register to a set during SIMD register allocation. Both baseline and Ion. |
+| **MOZ_CRASH: visitWasmSelect** | select.js, simd_select (spec) | 5 | `unhandled type in visitWasmSelect!` at CodeGenerator-ppc64.cpp:1953 | Missing `MIRType::Simd128` case in `visitWasmSelect`. |
+| **Wrong result: min/max NaN** | ad-hack-simple-binops1 | 3 | `got 10000000000, expected NaN` | PPC64 min/max returns non-NaN when one operand is NaN. Wasm requires NaN propagation. |
+| **Wrong result: neg(-0)** | ad-hack-simple-binops2 | 5 | `got 1, expected -1` (baseline: `got NaN, expected 10000000000`) | Likely `negFloat32x4`/`negFloat64x2` not preserving -0 sign, or min/max -0 handling. |
+| **Wrong result: i64 mul** | ad-hack-simple-binops0 | 3 | `got 2n, expected 4n` | `i64x2.mul` producing wrong results under Ion. |
+| **Wrong result: store/dot** | ad-hack.js | 5 | `got 78, expected 2016` | First failure in comprehensive test, likely v128.store or dot product. |
+| **Wrong result: bitmask** | ion-analysis.js | 3 | `got 0, expected 4` | Bitmask extraction returning wrong value. Ion-only. |
+| **Wrong result: relaxed min/max** | bug1946618.js | 5 | `got 0, expected 65535` | Relaxed min/max NaN semantics. All tiers. |
+| **Wrong result: high bits** | volatile-high-bits-arm64.js | 3 | `got "0", expected "ffff2222ffff1111"` | High bits of SIMD register zeroed after scalar FP ops. Ion-only. |
+| **Wrong result: FMA** | relaxed-fma.js | 5 | `got 0, expected 1` | FMA/FNMA producing zero instead of fused result. |
+| **Wrong result: pmaddubsw** | pmaddubsw-x64-ion-codegen.js | 3 | `got 3590, expected 11` | `i16x8.dot_i8x16_i7x16_s` wrong result. Ion-only. |
+| **MOZ_CRASH: NYI** | simd_i32x4_dot (spec) | 1 | `NYI` at MacroAssembler-ppc64-inl.h:5635 | Unimplemented `dotInt8x16Int7x16AddToInt32x4`. |
+| **Non-PPC64** | non262/shell.js | 3 | Assertion counts | Likely upstream/non-SIMD. |
+
+**SIMD spec test failures (22 unique files, 142 variants):**
+
+| Category | Spec Files | Root Cause |
+|----------|-----------|------------|
+| **Bit shift** | simd_i8x16_arith2, simd_i16x8_arith2, simd_i32x4_arith2 | Variable shift amounts wrong (e.g. `got [0,c0,0,1,...]` vs `[0,80,0,2,...]`) |
+| **ExtMul** | simd_i16x8_extmul_i8x16, simd_i32x4_extmul_i16x8, simd_i64x2_extmul_i32x4 | Extended multiply producing wrong lane results |
+| **ExtAddPairwise** | simd_i16x8_extadd_pairwise_i8x16, simd_i32x4_extadd_pairwise_i16x8 | Pairwise add wrong results |
+| **Dot product** | simd_i32x4_dot_i16x8 | NYI (`dotInt8x16Int7x16AddToInt32x4`) + assertion |
+| **Conversions** | simd_conversions | RegisterSets assertion crash |
+| **TruncSat** | simd_i32x4_trunc_sat_f64x2 | Float→int truncation wrong |
+| **Load/Store lane** | simd_load{8,16,32,64}_lane, simd_store{8,16,32,64}_lane | Scratch register exhaustion / assertion failures |
+| **Select** | simd_select | Missing Simd128 case in visitWasmSelect |
+| **Memory multi** | simd_memory-multi | Assertion failure |
+| **Lane ops** | simd_lane | `i8x16.swizzle` returning all zeros |
+| **Float min/max NaN** | (via harness errors) | `-0` and NaN not handled correctly in float ops |
+
+**Priority for fixing (by impact):**
+1. **RegisterSets assertion** — crashes multiple tests, affects baseline+Ion
+2. **visitWasmSelect Simd128** — trivial fix (add case)
+3. **Load/Store lane scratch exhaustion** — register pressure issue
+4. **Float min/max NaN propagation** — affects many operations
+5. **Bit shift correctness** — affects arith2 spec tests
+6. **ExtMul/ExtAddPairwise lane mapping** — LE element order
+7. **Bitmask extraction** — ion-analysis.js
+8. **High bits preservation** — volatile-high-bits test
+9. **FMA/dot product** — relaxed SIMD ops
 
 **Total bugs fixed: 35+ across 26+ commits.**
 
@@ -595,9 +638,9 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 **jit-test results — GCC release build (`obj-sm-release`): 0 failures.** Both POWER9 and POWER8 (via `MOZ_PPC64_FORCE_POWER8=1`).
 
 **jit-test results — clang debug+opt build (`obj-sm-dbgopt`):**
-- Non-SIMD: **PASSED ALL**.
-- SIMD jit-tests: **191/191 PASSED ALL** on both POWER9 and POWER8 paths (exit code 59 = feature-gated skip).
-- SIMD spec tests: **413/413 PASSED ALL** on both POWER9 and POWER8 paths.
+- Non-SIMD: **PASSED ALL**. Ion bailout bugs all FIXED.
+- SIMD jit-tests (runtime-enabled): **140/191 pass** (73%), 51 fail across 13 unique test files.
+- SIMD spec tests (runtime-enabled): **271/413 pass** (66%), 142 fail across 22 unique spec files.
 - 2 pre-existing debug-only failures: bug1532265 (oomTest), ion/bug1269756. Not PPC64-specific.
 
 **jstest results (debug+opt):** PASS except pre-existing non-PPC64 regressions (JSPI feature flag, Intl locale data, RegExp unicode data).
@@ -679,8 +722,9 @@ Enables cross-development and testing on x86_64/ARM64 hosts.
 15. Debug build testing — [DONE — 2 pre-existing upstream failures only]
 16. **Wasm SIMD** — [DONE — Tiers 0-10, 35+ bugs fixed, 604 tests pass on P8+P9]
 17. Clang support — [TODO — NSS ppc-gcm.s]
-18. Enable SIMD at runtime — [TODO — tests currently feature-gated (exit 59)]
-19. Upstream submission — [IN PROGRESS — cleanup done, squashing pending]
+18. **Enable SIMD at runtime** — [DONE — `wasmSimdEnabled()` returns true]
+19. Fix SIMD runtime failures — [IN PROGRESS — 51+142 variants failing, 9 bug categories]
+20. Upstream submission — [IN PROGRESS — cleanup done, squashing pending]
 20. **Phase 6** — Simulator [DONE — 91% jit-test pass rate]
 
 ### Phase 6 Status: Simulator
