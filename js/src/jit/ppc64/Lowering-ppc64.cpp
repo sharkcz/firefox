@@ -983,6 +983,56 @@ static SimdConstant ReconstructShuffleBytes(const SimdShuffle& s) {
         break;
     }
   }
+  // Handle SimdShuffleOp (two-operand patterns).
+  if (s.shuffleOp) {
+    switch (*s.shuffleOp) {
+      case SimdShuffleOp::CONCAT_RIGHT_SHIFT_8x16: {
+        uint8_t shift = s.control.asInt8x16()[0];
+        for (int i = 0; i < 16; i++)
+          bytes[i] = (i < shift) ? (32 - shift + i) : (i - shift);
+        return SimdConstant::CreateX16(bytes);
+      }
+      case SimdShuffleOp::BLEND_8x16: {
+        // control has 0 (lhs) or -1 (rhs) per byte.
+        const int8_t* mask = s.control.asInt8x16();
+        for (int i = 0; i < 16; i++)
+          bytes[i] = mask[i] ? (i + 16) : i;
+        return SimdConstant::CreateX16(bytes);
+      }
+      case SimdShuffleOp::BLEND_16x8: {
+        const int16_t* mask = s.control.asInt16x8();
+        for (int i = 0; i < 8; i++) {
+          int base = mask[i] ? (i * 2 + 16) : (i * 2);
+          bytes[i * 2] = base;
+          bytes[i * 2 + 1] = base + 1;
+        }
+        return SimdConstant::CreateX16(bytes);
+      }
+#define INTERLEAVE(name, width, low_start, count) \
+      case SimdShuffleOp::name: { \
+        for (int i = 0; i < count; i++) { \
+          int lhsIdx = low_start + i * width; \
+          int rhsIdx = lhsIdx + 16; \
+          for (int j = 0; j < width; j++) { \
+            bytes[(i * 2) * width + j] = lhsIdx + j; \
+            bytes[(i * 2 + 1) * width + j] = rhsIdx + j; \
+          } \
+        } \
+        return SimdConstant::CreateX16(bytes); \
+      }
+      INTERLEAVE(INTERLEAVE_LOW_8x16, 1, 0, 8)
+      INTERLEAVE(INTERLEAVE_HIGH_8x16, 1, 8, 8)
+      INTERLEAVE(INTERLEAVE_LOW_16x8, 2, 0, 4)
+      INTERLEAVE(INTERLEAVE_HIGH_16x8, 2, 8, 4)
+      INTERLEAVE(INTERLEAVE_LOW_32x4, 4, 0, 2)
+      INTERLEAVE(INTERLEAVE_HIGH_32x4, 4, 8, 2)
+      INTERLEAVE(INTERLEAVE_LOW_64x2, 8, 0, 1)
+      INTERLEAVE(INTERLEAVE_HIGH_64x2, 8, 8, 1)
+#undef INTERLEAVE
+      default:
+        break;
+    }
+  }
   // PERMUTE_8x16, SHUFFLE_BLEND_8x16, etc: control has raw byte indices.
   return s.control;
 }
