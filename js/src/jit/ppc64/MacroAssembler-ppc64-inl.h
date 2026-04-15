@@ -3507,9 +3507,11 @@ void MacroAssembler::replaceLaneInt8x16(unsigned lane, Register rhs,
   // Write back the modified dword.
   as_mtvsrd(scratch128, tmp);
   if (dword == 1) {
+    // Modified dw0, keep dw1. dm=0b01: [scratch128.dw0, lhsDest.dw1]
     as_xxpermdi(lhsDest, scratch128, lhsDest, 1);
   } else {
-    as_xxpermdi(lhsDest, lhsDest, scratch128, 2);
+    // Modified dw1, keep dw0. dm=0b00: [lhsDest.dw0, scratch128.dw0]
+    as_xxpermdi(lhsDest, lhsDest, scratch128, 0);
   }
 }
 
@@ -3545,9 +3547,11 @@ void MacroAssembler::replaceLaneInt16x8(unsigned lane, Register rhs,
   as_or_(tmp, tmp, scratch);
   as_mtvsrd(scratch128, tmp);
   if (dword == 1) {
+    // Modified dw0, keep dw1. dm=0b01: [scratch128.dw0, lhsDest.dw1]
     as_xxpermdi(lhsDest, scratch128, lhsDest, 1);
   } else {
-    as_xxpermdi(lhsDest, lhsDest, scratch128, 2);
+    // Modified dw1, keep dw0. dm=0b00: [lhsDest.dw0, scratch128.dw0]
+    as_xxpermdi(lhsDest, lhsDest, scratch128, 0);
   }
 }
 
@@ -3577,14 +3581,13 @@ void MacroAssembler::replaceLaneFloat64x2(unsigned lane, FloatRegister rhs,
   MOZ_ASSERT(lane < 2);
   // xxpermdi to place the scalar double into the correct lane.
   if (lane == 0) {
-    // Replace LE low dword (BE dword 1). Keep lhsDest BE dword 0.
-    // dm=0b01: dest = [lhsDest.dw0, rhs.dw0]
-    as_xxpermdi(lhsDest, lhsDest, rhs, 1);
+    // Replace LE low dword (= dw1). Keep lhsDest dw0 (lane 1).
+    // rhs scalar is in dw0. dm=0b00: [lhsDest.dw0, rhs.dw0]
+    as_xxpermdi(lhsDest, lhsDest, rhs, 0);
   } else {
-    // Replace LE high dword (BE dword 0). Keep lhsDest BE dword 1.
-    // dm=0b00: dest = [rhs.dw0, lhsDest.dw0] — but we want [rhs.dw0, lhsDest.dw1]
-    // dm=0b10: dest = [rhs.dw0, lhsDest.dw1]
-    as_xxpermdi(lhsDest, rhs, lhsDest, 2);
+    // Replace LE high dword (= dw0). Keep lhsDest dw1 (lane 0).
+    // rhs scalar is in dw0. dm=0b01: [rhs.dw0, lhsDest.dw1]
+    as_xxpermdi(lhsDest, rhs, lhsDest, 1);
   }
 }
 
@@ -5224,11 +5227,13 @@ void MacroAssembler::replaceLaneInt64x2(unsigned lane, Register64 rhs,
   ScratchSimd128Scope scratch(*this);
   as_mtvsrd(scratch, rhs.reg);
   if (lane == 0) {
-    // Replace BE dword 1 (LE low dword). Keep lhsDest BE dword 0.
-    as_xxpermdi(lhsDest, lhsDest, scratch, 1);
+    // Replace dw1 (LE low = lane 0). Keep dw0 (lane 1).
+    // dm=0b00: [lhsDest.dw0, scratch.dw0]
+    as_xxpermdi(lhsDest, lhsDest, scratch, 0);
   } else {
-    // Replace BE dword 0 (LE high dword). Keep lhsDest BE dword 1.
-    as_xxpermdi(lhsDest, scratch, lhsDest, 2);
+    // Replace dw0 (LE high = lane 1). Keep dw1 (lane 0).
+    // dm=0b01: [scratch.dw0, lhsDest.dw1]
+    as_xxpermdi(lhsDest, scratch, lhsDest, 1);
   }
 }
 
