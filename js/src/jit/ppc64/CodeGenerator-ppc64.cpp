@@ -3076,10 +3076,14 @@ void CodeGenerator::visitWasmPermuteSimd128(LWasmPermuteSimd128* ins) {
       break;
     }
     case SimdPermuteOp::PERMUTE_16x8: {
+      // control has int16 halfword indices. High byte of halfs[0] may have
+      // platform-specific flags (Perm16x8Action). Mask to get the index only.
       const int16_t* halfs = ctrl.asInt16x8();
-      for (int i = 0; i < 8; i++)
-        for (int j = 0; j < 2; j++)
-          rawLanes[i * 2 + j] = (halfs[i] & 0x7) * 2 + j;
+      for (int i = 0; i < 8; i++) {
+        int hwIdx = halfs[i] & 0x7;
+        rawLanes[i * 2] = hwIdx * 2;
+        rawLanes[i * 2 + 1] = hwIdx * 2 + 1;
+      }
       break;
     }
     case SimdPermuteOp::BROADCAST_8x16: {
