@@ -582,7 +582,7 @@ enum class AssembleResult {
   }
 
   // The masm tracer works as a thin wrapper around another macroassembler.
-#ifdef JS_JITSPEW
+#if defined(JS_JITSPEW) && defined(V8_ENABLE_REGEXP_DIAGNOSTICS)
   if (jit::JitOptions.trace_regexp_assembler) {
     masm = MakeUnique<v8::internal::regexp::RegExpMacroAssemblerTracer>(
         std::move(masm));
