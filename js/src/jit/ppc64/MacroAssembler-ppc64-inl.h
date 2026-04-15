@@ -3412,7 +3412,6 @@ static void ExtractLaneToGPR(MacroAssembler& masm, uint32_t lane,
   //     swap dwords, then mfvsrd; lane is at GPR bit offset laneWidthBits*L from LSB
 
   unsigned lanesPerDword = 8 / laneWidthBytes;
-  ScratchSimd128Scope scratch(masm);
 
   if (lane >= lanesPerDword) {
     masm.as_mfvsrd(dest, src);
@@ -3424,8 +3423,11 @@ static void ExtractLaneToGPR(MacroAssembler& masm, uint32_t lane,
     if (HasPOWER9()) {
       masm.as_mfvsrld(dest, src);
     } else {
-      masm.as_xxpermdi(scratch, src, src, 2);
-      masm.as_mfvsrd(dest, scratch);
+      // POWER8: swap dwords to get dw1 into scalar position.
+      // Avoid ScratchSimd128Scope — callers may already hold it.
+      // Use xxpermdi directly on ScratchSimd128Reg (f0, non-allocatable).
+      masm.as_xxpermdi(ScratchSimd128Reg, src, src, 2);
+      masm.as_mfvsrd(dest, ScratchSimd128Reg);
     }
     unsigned shift = laneWidthBits * lane;
     if (shift) {
