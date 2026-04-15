@@ -3240,16 +3240,40 @@ void MacroAssemblerPPC64Compat::wasmLoadImpl(
     case Scalar::Float64:
       if (access.isZeroExtendSimd128Load()) {
         // v128.load64_zero: load 64 bits into lane 0, zero lane 1.
-        // lfd loads into BE dw0 (=LE dw1). Zero dest, then merge.
         as_lfdx(output.fpu(), memoryBase, ptr);
-        // Swap dwords so loaded value is in LE dw0, then zero LE dw1.
-        // xxpermdi(dest, dest, dest, 2) swaps dwords.
-        // But we need upper half zeroed. Use xxlxor to zero a reg,
-        // then xxpermdi to place loaded value in dw0 with zero in dw1.
-        // xxpermdi(dest, zero, dest, 0) = {zero[dw0], dest[dw0]}
-        // = {0, loaded_value} in BE = {loaded_value, 0} in LE.
         as_xxlxor(ScratchSimd128Reg, ScratchSimd128Reg, ScratchSimd128Reg);
         as_xxpermdi(output.fpu(), ScratchSimd128Reg, output.fpu(), 0);
+      } else if (access.isSplatSimd128Load()) {
+        // v128.load64_splat: load 64 bits and splat to both dwords.
+        as_lfdx(output.fpu(), memoryBase, ptr);
+        as_xxpermdi(output.fpu(), output.fpu(), output.fpu(), 0);
+      } else if (access.isWidenSimd128Load()) {
+        // v128.load8x8_s etc: load 64 bits and widen.
+        // lfd loads into BE dw0. Swap to LE dw0 for widenLow.
+        as_lfdx(output.fpu(), memoryBase, ptr);
+        as_xxpermdi(output.fpu(), output.fpu(), output.fpu(), 2);
+        switch (access.widenSimdOp()) {
+          case wasm::SimdOp::V128Load8x8S:
+            asMasm().widenLowInt8x16(output.fpu(), output.fpu());
+            break;
+          case wasm::SimdOp::V128Load8x8U:
+            asMasm().unsignedWidenLowInt8x16(output.fpu(), output.fpu());
+            break;
+          case wasm::SimdOp::V128Load16x4S:
+            asMasm().widenLowInt16x8(output.fpu(), output.fpu());
+            break;
+          case wasm::SimdOp::V128Load16x4U:
+            asMasm().unsignedWidenLowInt16x8(output.fpu(), output.fpu());
+            break;
+          case wasm::SimdOp::V128Load32x2S:
+            asMasm().widenLowInt32x4(output.fpu(), output.fpu());
+            break;
+          case wasm::SimdOp::V128Load32x2U:
+            asMasm().unsignedWidenLowInt32x4(output.fpu(), output.fpu());
+            break;
+          default:
+            MOZ_CRASH("Unexpected widen op");
+        }
       } else {
         as_lfdx(output.fpu(), memoryBase, ptr);
       }

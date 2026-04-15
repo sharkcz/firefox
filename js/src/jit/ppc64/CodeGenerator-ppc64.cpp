@@ -1912,6 +1912,11 @@ void CodeGenerator::visitWasmStackArg(LWasmStackArg* ins) {
     } else if (mir->input()->type() == MIRType::Double) {
       masm.storeDouble(ToFloatRegister(ins->arg()),
                        Address(StackPointer, mir->spOffset()));
+#ifdef ENABLE_WASM_SIMD
+    } else if (mir->input()->type() == MIRType::Simd128) {
+      masm.storeUnalignedSimd128(ToFloatRegister(ins->arg()),
+                                 Address(StackPointer, mir->spOffset()));
+#endif
     } else {
       masm.storeFloat32(ToFloatRegister(ins->arg()),
                         Address(StackPointer, mir->spOffset()));
