@@ -5443,7 +5443,13 @@ void MacroAssembler::divFloat32x4(FloatRegister lhs, FloatRegister rhs,
   as_xvdivsp(dest, lhs, rhs);
 }
 
-void MacroAssembler::dotInt8x16Int7x16ThenAdd(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+void MacroAssembler::dotInt8x16Int7x16ThenAdd(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) {
+  // dot_then_add(lhs, rhs, dest) = i16x8.dot(lhs, rhs) widened to i32x4 + dest.
+  ScratchSimd128Scope scratch(*this);
+  dotInt8x16Int7x16(lhs, rhs, scratch);
+  extAddPairwiseInt16x8(scratch, scratch);
+  addInt32x4(dest, scratch, dest);
+}
 
 void MacroAssembler::extractLaneInt16x8(uint32_t lane, FloatRegister src,
                                         Register dest) {

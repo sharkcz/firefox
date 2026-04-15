@@ -2835,6 +2835,9 @@ void CodeGenerator::visitWasmBinarySimd128(LWasmBinarySimd128* ins) {
     case wasm::SimdOp::I8x16Swizzle:
       masm.swizzleInt8x16(lhs, rhs, dest);
       break;
+    case wasm::SimdOp::I16x8RelaxedDotI8x16I7x16S:
+      masm.dotInt8x16Int7x16(lhs, rhs, dest);
+      break;
     default:
       MOZ_CRASH("PPC64: NYI SIMD binary op");
   }
