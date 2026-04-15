@@ -4594,7 +4594,35 @@ void MacroAssembler::truncSatFloat32x4ToInt32x4(FloatRegister src, FloatRegister
 
 void MacroAssembler::truncSatFloat64x2ToInt32x4(FloatRegister src, FloatRegister dest,
                                          FloatRegister temp) {
-  MOZ_CRASH("PPC64 SIMD: NYI truncSatFloat64x2ToInt32x4");
+  // Convert 2 f64 lanes to 2 i32 lanes (saturating truncation), zero lanes 2-3.
+  // fctiwz: f64→i32, truncate toward zero, saturate at INT32_MIN/MAX.
+  // NaN → INT32_MIN on PPC, but Wasm requires NaN → 0. Need fixup.
+  // fctiwz result is in both halves of 64-bit FPR (verified empirically).
+  UseScratchRegisterScope temps(asMasm());
+  ScratchSimd128Scope scratch(*this);
+  Register tmp = temps.Acquire();
+  ZeroSimd128(*this, dest);
+  // Lane 0
+  extractLaneFloat64x2(0, src, scratch);
+  as_fcmpu(scratch, scratch);  // NaN check: unordered if NaN
+  as_fctiwz(scratch, scratch);
+  as_mfvsrd(tmp, scratch);
+  // If NaN (unordered), set tmp to 0
+  Label notNaN0;
+  ma_b(DoubleOrdered, &notNaN0);
+  xs_li(tmp, 0);
+  bind(&notNaN0);
+  replaceLaneInt32x4(0, tmp, dest);
+  // Lane 1
+  extractLaneFloat64x2(1, src, scratch);
+  as_fcmpu(scratch, scratch);
+  as_fctiwz(scratch, scratch);
+  as_mfvsrd(tmp, scratch);
+  Label notNaN1;
+  ma_b(DoubleOrdered, &notNaN1);
+  xs_li(tmp, 0);
+  bind(&notNaN1);
+  replaceLaneInt32x4(1, tmp, dest);
 }
 
 void MacroAssembler::unsignedTruncSatFloat64x2ToInt32x4(FloatRegister src,
