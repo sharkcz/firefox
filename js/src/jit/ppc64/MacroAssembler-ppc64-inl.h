@@ -3806,18 +3806,36 @@ void MacroAssembler::swizzleInt8x16Relaxed(FloatRegister lhs, FloatRegister rhs,
 
 void MacroAssembler::extMulLowInt8x16(FloatRegister lhs, FloatRegister rhs,
                                  FloatRegister dest) {
-  ScratchSimd128Scope scratch(*this);
+  // Widen both, then multiply. Can't use ScratchSimd128Reg for the widened
+  // rhs because mulInt16x8 zeros f0 internally (for vmladduhm's addend).
+  // Save widened rhs to VR2 (VSR34) instead.
+  const uint8_t VR2 = 34;
   widenLowInt8x16(lhs, dest);
-  widenLowInt8x16(rhs, scratch);
-  mulInt16x8(dest, scratch, dest);
+  widenLowInt8x16(rhs, ScratchSimd128Reg);
+  as_xxlor_vsr(VR2, ScratchSimd128Reg.encoding(), ScratchSimd128Reg.encoding());
+  // mulInt16x8 will zero f0, then use EmitVmxTernary.
+  // But we need rhs in VR1 for the multiply. Let's inline the mul instead.
+  // vmladduhm VRT,VRA,VRB,VRC = VRA*VRB + VRC. With VRC=0, it's just VRA*VRB.
+  // VR0 = dest (widened lhs)
+  // VR2 = widened rhs (saved above)
+  as_xxlor_vsr(32, dest.encoding(), dest.encoding());  // VR0 = widened lhs
+  ZeroSimd128(*this, ScratchSimd128Reg);                // f0 = zero
+  as_xxlor_vsr(33, ScratchSimd128Reg.encoding(), ScratchSimd128Reg.encoding()); // VR1 = zero
+  as_vmladduhm(0, 0, 2, 1);                             // VR0 = VR0 * VR2 + VR1(zero)
+  as_xxlor_vsr(dest.encoding(), 32, 32);                // dest = VR0
 }
 
 void MacroAssembler::extMulHighInt8x16(FloatRegister lhs, FloatRegister rhs,
                                  FloatRegister dest) {
-  ScratchSimd128Scope scratch(*this);
+  const uint8_t VR2 = 34;
   widenHighInt8x16(lhs, dest);
-  widenHighInt8x16(rhs, scratch);
-  mulInt16x8(dest, scratch, dest);
+  widenHighInt8x16(rhs, ScratchSimd128Reg);
+  as_xxlor_vsr(VR2, ScratchSimd128Reg.encoding(), ScratchSimd128Reg.encoding());
+  as_xxlor_vsr(32, dest.encoding(), dest.encoding());
+  ZeroSimd128(*this, ScratchSimd128Reg);
+  as_xxlor_vsr(33, ScratchSimd128Reg.encoding(), ScratchSimd128Reg.encoding());
+  as_vmladduhm(0, 0, 2, 1);
+  as_xxlor_vsr(dest.encoding(), 32, 32);
 }
 
 void MacroAssembler::unsignedExtMulLowInt8x16(FloatRegister lhs, FloatRegister rhs,
@@ -4673,14 +4691,18 @@ void MacroAssembler::unsignedNarrowInt32x4(FloatRegister lhs, FloatRegister rhs,
 }
 
 void MacroAssembler::widenLowInt8x16(FloatRegister src, FloatRegister dest) {
+  // On PPC64 LE, raw vupklsb unpacks the LOW Wasm lanes (not vupkhsb).
+  // GCC vec_unpackh maps to vupklsb on LE (swapped from BE naming).
+  // Verified empirically: raw vupklsb([1..8,-1..-8]) = [1,2,3,4,5,6,7,8].
   EmitVmxUnary(*this,
-      [](Assembler& a, uint8_t vrt, uint8_t vrb) { a.as_vupkhsb(vrt, vrb); },
+      [](Assembler& a, uint8_t vrt, uint8_t vrb) { a.as_vupklsb(vrt, vrb); },
       src, dest);
 }
 
 void MacroAssembler::widenHighInt8x16(FloatRegister src, FloatRegister dest) {
+  // On PPC64 LE, raw vupkhsb unpacks the HIGH Wasm lanes.
   EmitVmxUnary(*this,
-      [](Assembler& a, uint8_t vrt, uint8_t vrb) { a.as_vupklsb(vrt, vrb); },
+      [](Assembler& a, uint8_t vrt, uint8_t vrb) { a.as_vupkhsb(vrt, vrb); },
       src, dest);
 }
 
@@ -4699,14 +4721,15 @@ void MacroAssembler::unsignedWidenHighInt8x16(FloatRegister src, FloatRegister d
 }
 
 void MacroAssembler::widenLowInt16x8(FloatRegister src, FloatRegister dest) {
+  // On PPC64 LE, raw vupklsh unpacks LOW Wasm lanes (GCC swaps h/l on LE).
   EmitVmxUnary(*this,
-      [](Assembler& a, uint8_t vrt, uint8_t vrb) { a.as_vupkhsh(vrt, vrb); },
+      [](Assembler& a, uint8_t vrt, uint8_t vrb) { a.as_vupklsh(vrt, vrb); },
       src, dest);
 }
 
 void MacroAssembler::widenHighInt16x8(FloatRegister src, FloatRegister dest) {
   EmitVmxUnary(*this,
-      [](Assembler& a, uint8_t vrt, uint8_t vrb) { a.as_vupklsh(vrt, vrb); },
+      [](Assembler& a, uint8_t vrt, uint8_t vrb) { a.as_vupkhsh(vrt, vrb); },
       src, dest);
 }
 
@@ -4725,8 +4748,9 @@ void MacroAssembler::unsignedWidenHighInt16x8(FloatRegister src, FloatRegister d
 }
 
 void MacroAssembler::widenLowInt32x4(FloatRegister src, FloatRegister dest) {
+  // On PPC64 LE, raw vupklsw unpacks LOW Wasm lanes.
   EmitVmxUnary(*this,
-      [](Assembler& a, uint8_t vrt, uint8_t vrb) { a.as_vupkhsw(vrt, vrb); },
+      [](Assembler& a, uint8_t vrt, uint8_t vrb) { a.as_vupklsw(vrt, vrb); },
       src, dest);
 }
 
@@ -4736,7 +4760,7 @@ void MacroAssembler::unsignedWidenLowInt32x4(FloatRegister src, FloatRegister de
 
 void MacroAssembler::widenHighInt32x4(FloatRegister src, FloatRegister dest) {
   EmitVmxUnary(*this,
-      [](Assembler& a, uint8_t vrt, uint8_t vrb) { a.as_vupklsw(vrt, vrb); },
+      [](Assembler& a, uint8_t vrt, uint8_t vrb) { a.as_vupkhsw(vrt, vrb); },
       src, dest);
 }
 
