@@ -2708,10 +2708,12 @@ void CodeGenerator::visitWasmBinarySimd128(LWasmBinarySimd128* ins) {
       masm.divFloat32x4(lhs, rhs, dest);
       break;
     case wasm::SimdOp::F32x4Min:
-      masm.minFloat32x4(lhs, rhs, dest);
+      masm.minFloat32x4(lhs, rhs, dest, ToFloatRegister(ins->getTemp(0)),
+                         ToFloatRegister(ins->getTemp(1)));
       break;
     case wasm::SimdOp::F32x4Max:
-      masm.maxFloat32x4(lhs, rhs, dest);
+      masm.maxFloat32x4(lhs, rhs, dest, ToFloatRegister(ins->getTemp(0)),
+                         ToFloatRegister(ins->getTemp(1)));
       break;
     case wasm::SimdOp::F32x4PMin:
       if (dest != lhs) masm.moveSimd128(lhs, dest);
@@ -2734,10 +2736,12 @@ void CodeGenerator::visitWasmBinarySimd128(LWasmBinarySimd128* ins) {
       masm.divFloat64x2(lhs, rhs, dest);
       break;
     case wasm::SimdOp::F64x2Min:
-      masm.minFloat64x2(lhs, rhs, dest);
+      masm.minFloat64x2(lhs, rhs, dest, ToFloatRegister(ins->getTemp(0)),
+                         ToFloatRegister(ins->getTemp(1)));
       break;
     case wasm::SimdOp::F64x2Max:
-      masm.maxFloat64x2(lhs, rhs, dest);
+      masm.maxFloat64x2(lhs, rhs, dest, ToFloatRegister(ins->getTemp(0)),
+                         ToFloatRegister(ins->getTemp(1)));
       break;
     case wasm::SimdOp::F64x2PMin:
       if (dest != lhs) masm.moveSimd128(lhs, dest);
@@ -2806,7 +2810,7 @@ void CodeGenerator::visitWasmBinarySimd128(LWasmBinarySimd128* ins) {
       break;
     // Dot product
     case wasm::SimdOp::I32x4DotI16x8S:
-      masm.dotInt8x16Int7x16(lhs, rhs, dest);
+      masm.widenDotInt16x8(lhs, rhs, dest);
       break;
     // Relaxed binary ops
     case wasm::SimdOp::F32x4RelaxedMin:

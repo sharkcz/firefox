@@ -291,9 +291,10 @@ class FloatRegisters {
   }
 };
 
-// SpillSlotSize stays at 8 (double) for most spills. SIMD 128-bit spills
-// use 2 consecutive slots. Matching this with ARM64 would require
-// extensive stack frame changes.
+// SpillSlotSize must stay at 8 for PPC64. Changing to 16 breaks the entire
+// stack frame layout and bailout recovery (all slot offsets change).
+// SIMD128 cycle breaking in MoveEmitter uses storeUnalignedSimd128 which
+// handles the 16-byte size internally via the stack reservation logic.
 static const uint32_t SpillSlotSize = sizeof(double);
 
 // PPC64 ELFv2 ABI: the callee saves LR at [caller_SP+16], CR at

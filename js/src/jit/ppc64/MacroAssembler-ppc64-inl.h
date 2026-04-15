@@ -3698,15 +3698,14 @@ void MacroAssembler::concatAndRightShiftSimd128(FloatRegister lhs,
     moveSimd128(rhs, dest);
     return;
   }
-  // vsldoi is VMX (VA-form) with an immediate — can't use EmitVmxBinary.
-  // Copy through VR space manually.
-  const uint8_t VR0 = 32, VR1 = 33;
-  as_xxlor_vsr(VR0, rhs.encoding(), rhs.encoding());
-  as_xxlor_vsr(VR1, lhs.encoding(), lhs.encoding());
-  // vsldoi VR0, VR0, VR1, shift — VR numbers 0 and 1 match f0/f1 encoding.
-  as_vsldoi(ScratchSimd128Reg, ScratchSimd128Reg,
-            FloatRegister(FloatRegisters::f1, FloatRegisters::Simd128), shift);
-  as_xxlor_vsr(dest.encoding(), VR0, VR0);
+  // vsldoi VRT,VRA,VRB,SH: result[i] = (VRA||VRB)[SH+i]
+  // VRA = high part = lhs, VRB = low part = rhs
+  FloatRegister vr0 = ScratchSimd128Reg;
+  FloatRegister vr1(FloatRegisters::f1, FloatRegisters::Simd128);
+  as_xxlor_vsr(32, lhs.encoding(), lhs.encoding());
+  as_xxlor_vsr(33, rhs.encoding(), rhs.encoding());
+  as_vsldoi(vr0, vr0, vr1, shift);
+  as_xxlor_vsr(dest.encoding(), 32, 32);
 }
 
 void MacroAssembler::leftShiftSimd128(Imm32 count, FloatRegister src,
@@ -4434,9 +4433,23 @@ void MacroAssembler::absFloat64x2(FloatRegister src, FloatRegister dest) {
 
 void MacroAssembler::extAddPairwiseInt8x16(FloatRegister src,
                                              FloatRegister dest) {
+  // result[k] = src[2k] + src[2k+1] for k=0..7 (i8 pairs → i16)
+  // vmulesbvmulosb give even/odd indexed products when multiplied by 1.
+  // Simpler: use vsum approach. Splat 1 to all bytes, then vmsummbm.
+  // vmsummbm(a, b, c): for each group of 4 bytes, sum a[i]*b[i] + c[word].
+  // But that sums 4 bytes, not 2.
+  // Correct approach: widen even/odd bytes, then add.
+  // On LE: vmulesb with splat(1) gives src[even_indices] as i16.
+  //         vmulosb with splat(1) gives src[odd_indices] as i16.
+  //         Adding gives src[2k] + src[2k+1] per halfword.
   ScratchSimd128Scope scratch(*this);
-  widenLowInt8x16(src, dest);
-  widenHighInt8x16(src, scratch);
+  UseScratchRegisterScope temps(asMasm());
+  Register tmp = temps.Acquire();
+  movePtr(ImmWord(0x01), tmp);
+  splatX16(tmp, scratch);
+  FloatRegister ones = scratch;
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulesb), src, ones, dest);
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulosb), src, ones, scratch);
   addInt16x8(dest, scratch, dest);
 }
 
@@ -4447,9 +4460,17 @@ void MacroAssembler::unsignedExtAddPairwiseInt8x16(FloatRegister src,
 
 void MacroAssembler::extAddPairwiseInt16x8(FloatRegister src,
                                              FloatRegister dest) {
+  // result[k] = src[2k] + src[2k+1] for k=0..3 (i16 pairs → i32)
+  // Multiply by splat(1) via vmulesh/vmulosh to get even/odd i32 products,
+  // then add.
   ScratchSimd128Scope scratch(*this);
-  widenLowInt16x8(src, dest);
-  widenHighInt16x8(src, scratch);
+  UseScratchRegisterScope temps(asMasm());
+  Register tmp = temps.Acquire();
+  movePtr(ImmWord(0x01), tmp);
+  splatX8(tmp, scratch);
+  FloatRegister ones = scratch;
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulesh), src, ones, dest);
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulosh), src, ones, scratch);
   addInt32x4(dest, scratch, dest);
 }
 
@@ -4678,13 +4699,10 @@ void MacroAssembler::unsignedWidenHighInt32x4(FloatRegister src, FloatRegister d
 
 void MacroAssembler::pseudoMinFloat32x4(FloatRegister rhsOrRhsDest,
                                  FloatRegister lhsOrLhsDest) {
-  // pseudoMin: result = min(first, second), stored in first param.
-  // xvcmpgt(scratch, first, second): true when first > second.
-  // xxsel(first, first, second, scratch): XC=1→second, XC=0→first.
   ScratchSimd128Scope scratch(*this);
   as_xvcmpgtsp(scratch, lhsOrLhsDest, rhsOrRhsDest);
-  // XC=1(lhs>rhs): XB=rhs(smaller). XC=0(lhs<=rhs): XA=lhs(smaller/equal).
-  as_xxsel(rhsOrRhsDest, lhsOrLhsDest, rhsOrRhsDest, scratch);
+  // XC=1(lhs>rhs): select XB=rhs. XC=0(lhs<=rhs): select XA=lhs.
+  as_xxsel(lhsOrLhsDest, lhsOrLhsDest, rhsOrRhsDest, scratch);
 }
 
 void MacroAssembler::pseudoMinFloat32x4(FloatRegister lhs, FloatRegister rhs,
@@ -4700,8 +4718,7 @@ void MacroAssembler::pseudoMinFloat64x2(FloatRegister rhsOrRhsDest,
   // xxsel(first, first, second, scratch): XC=1→second, XC=0→first.
   ScratchSimd128Scope scratch(*this);
   as_xvcmpgtdp(scratch, lhsOrLhsDest, rhsOrRhsDest);
-  // XC=1(lhs>rhs): XB=rhs(smaller). XC=0(lhs<=rhs): XA=lhs(smaller/equal).
-  as_xxsel(rhsOrRhsDest, lhsOrLhsDest, rhsOrRhsDest, scratch);
+  as_xxsel(lhsOrLhsDest, lhsOrLhsDest, rhsOrRhsDest, scratch);
 }
 
 void MacroAssembler::pseudoMinFloat64x2(FloatRegister lhs, FloatRegister rhs,
@@ -4712,11 +4729,10 @@ void MacroAssembler::pseudoMinFloat64x2(FloatRegister lhs, FloatRegister rhs,
 
 void MacroAssembler::pseudoMaxFloat32x4(FloatRegister rhsOrRhsDest,
                                  FloatRegister lhsOrLhsDest) {
-  // pseudoMax: result = max(first, second), stored in first param.
   ScratchSimd128Scope scratch(*this);
   as_xvcmpgtsp(scratch, lhsOrLhsDest, rhsOrRhsDest);
-  // XC=1(rhs>lhs): XB=rhs(larger). XC=0(rhs<=lhs): XA=lhs(larger/equal).
-  as_xxsel(rhsOrRhsDest, rhsOrRhsDest, lhsOrLhsDest, scratch);
+  // XC=1(lhs>rhs): select XB=lhs(larger). XC=0(lhs<=rhs): select XA=rhs.
+  as_xxsel(lhsOrLhsDest, rhsOrRhsDest, lhsOrLhsDest, scratch);
 }
 
 void MacroAssembler::pseudoMaxFloat32x4(FloatRegister lhs, FloatRegister rhs,
@@ -4727,11 +4743,9 @@ void MacroAssembler::pseudoMaxFloat32x4(FloatRegister lhs, FloatRegister rhs,
 
 void MacroAssembler::pseudoMaxFloat64x2(FloatRegister rhsOrRhsDest,
                                  FloatRegister lhsOrLhsDest) {
-  // pseudoMax: result = max(first, second), stored in first param.
   ScratchSimd128Scope scratch(*this);
   as_xvcmpgtdp(scratch, lhsOrLhsDest, rhsOrRhsDest);
-  // XC=1(rhs>lhs): XB=rhs(larger). XC=0(rhs<=lhs): XA=lhs(larger/equal).
-  as_xxsel(rhsOrRhsDest, rhsOrRhsDest, lhsOrLhsDest, scratch);
+  as_xxsel(lhsOrLhsDest, rhsOrRhsDest, lhsOrLhsDest, scratch);
 }
 
 void MacroAssembler::pseudoMaxFloat64x2(FloatRegister lhs, FloatRegister rhs,
@@ -4893,10 +4907,12 @@ void MacroAssembler::rotateRightSimd128(FloatRegister src, FloatRegister dest,
     moveSimd128(src, dest);
     return;
   }
-  const uint8_t VR0 = 32;
-  as_xxlor_vsr(VR0, src.encoding(), src.encoding());
-  as_vsldoi(ScratchSimd128Reg, ScratchSimd128Reg, ScratchSimd128Reg, shift);
-  as_xxlor_vsr(dest.encoding(), VR0, VR0);
+  // vsldoi VRT,VRA,VRB,SH: concatenate VRA||VRB, take bytes [SH..SH+15].
+  // Rotate right by N = vsldoi(src, src, 16-N).
+  FloatRegister vr0 = ScratchSimd128Reg;
+  as_xxlor_vsr(32, src.encoding(), src.encoding());
+  as_vsldoi(vr0, vr0, vr0, 16 - shift);
+  as_xxlor_vsr(dest.encoding(), 32, 32);
 }
 
 void MacroAssembler::mulInt64x2(FloatRegister lhs, FloatRegister rhs,
@@ -5649,7 +5665,17 @@ void MacroAssembler::subSatInt8x16(FloatRegister lhs, FloatRegister rhs, FloatRe
   EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsubsbs), lhs, rhs, dest);
 }
 
-void MacroAssembler::widenDotInt16x8(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) { MOZ_CRASH("PPC64 SIMD: NYI"); }
+void MacroAssembler::widenDotInt16x8(FloatRegister lhs, FloatRegister rhs,
+                                     FloatRegister dest) {
+  // i32x4.dot_i16x8_s: result[k] = lhs[2k]*rhs[2k] + lhs[2k+1]*rhs[2k+1]
+  // vmulesh gives even-indexed i16 products as i32.
+  // vmulosh gives odd-indexed i16 products as i32.
+  // Adding gives the dot product of adjacent pairs.
+  ScratchSimd128Scope scratch(*this);
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulesh), lhs, rhs, dest);
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulosh), lhs, rhs, scratch);
+  addInt32x4(dest, scratch, dest);
+}
 
 
 

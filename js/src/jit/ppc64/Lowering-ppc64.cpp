@@ -855,7 +855,11 @@ void LIRGenerator::visitWasmBinarySimd128(MWasmBinarySimd128* ins) {
   LDefinition temp0 = LDefinition::BogusTemp();
   LDefinition temp1 = LDefinition::BogusTemp();
 #ifdef ENABLE_WASM_SIMD
-  if (ins->simdOp() == wasm::SimdOp::I64x2Mul) {
+  if (ins->simdOp() == wasm::SimdOp::I64x2Mul ||
+      ins->simdOp() == wasm::SimdOp::F32x4Min ||
+      ins->simdOp() == wasm::SimdOp::F32x4Max ||
+      ins->simdOp() == wasm::SimdOp::F64x2Min ||
+      ins->simdOp() == wasm::SimdOp::F64x2Max) {
     temp0 = tempSimd128();
     temp1 = tempSimd128();
   }

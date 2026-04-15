@@ -476,10 +476,11 @@ void MacroAssembler::PushRegsInMask(LiveRegisterSet set) {
        iter.more(); ++iter) {
     FloatRegister reg = *iter;
     diff -= reg.size();
-    // Always use stfd for the scalar double part. stxvx on LE puts the
-    // scalar value at bytes 8-15, but the RegisterContent union expects
-    // the double at offset 0. Using stfd stores the 8-byte double at the
-    // correct position (bytes 0-7 of the RegisterContent slot).
+    // Use stfd for the scalar double part. NOT stxvx — on LE, stxvx puts the
+    // scalar value at bytes 8-15, but RegisterContent expects offset 0.
+    // TODO(S1): For Simd128 registers, only 8 of 16 bytes are saved. The upper
+    // 64 bits are lost. Fixing this requires careful design to avoid clobbering
+    // registers during the save/restore loop.
     storeDouble(reg.asDouble(), Address(StackPointer, diff));
   }
   MOZ_ASSERT(diff == 0);
