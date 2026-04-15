@@ -987,9 +987,14 @@ static SimdConstant ReconstructShuffleBytes(const SimdShuffle& s) {
   if (s.shuffleOp) {
     switch (*s.shuffleOp) {
       case SimdShuffleOp::CONCAT_RIGHT_SHIFT_8x16: {
-        uint8_t shift = s.control.asInt8x16()[0];
-        for (int i = 0; i < 16; i++)
-          bytes[i] = (i < shift) ? (32 - shift + i) : (i - shift);
+        // control[0] = suffix length. ARM64 uses 16-count as the EXT shift.
+        // Reconstruct raw byte indices: EXT(rhs, lhs, 16-count) =
+        // take (16-count) bytes from rhs end, then count bytes from lhs start.
+        uint8_t count = 16 - s.control.asInt8x16()[0];
+        for (int i = 0; i < 16; i++) {
+          int idx = i + count;
+          bytes[i] = (idx < 16) ? (idx + 16) : (idx - 16);
+        }
         return SimdConstant::CreateX16(bytes);
       }
       case SimdShuffleOp::BLEND_8x16: {
@@ -1033,16 +1038,31 @@ static SimdConstant ReconstructShuffleBytes(const SimdShuffle& s) {
         break;
     }
   }
-  // PERMUTE_8x16, SHUFFLE_BLEND_8x16, etc: control has raw byte indices.
-  return s.control;
+  // PERMUTE_8x16, SHUFFLE_BLEND_8x16, etc: control should have raw byte indices.
+  // Force to Int8x16 type to avoid assertions from mismatched types.
+  if (s.control.type() == SimdConstant::Int8x16) {
+    return s.control;
+  }
+  // Fallback: re-create as Int8x16 from raw bytes.
+  memcpy(bytes, s.control.bytes(), 16);
+  return SimdConstant::CreateX16(bytes);
 }
 
 void LIRGenerator::visitWasmShuffleSimd128(MWasmShuffleSimd128* ins) {
   MOZ_ASSERT(ins->type() == MIRType::Simd128);
-  SimdConstant ctrl = ReconstructShuffleBytes(ins->shuffle());
+  SimdShuffle s = ins->shuffle();
+  SimdConstant ctrl = ReconstructShuffleBytes(s);
+  // Handle operand swap: the analysis may swap lhs/rhs for certain patterns.
+  LAllocation lhs, rhs;
+  if (s.opd == SimdShuffle::Operand::BOTH_SWAPPED) {
+    lhs = useRegisterAtStart(ins->rhs());
+    rhs = useRegisterAtStart(ins->lhs());
+  } else {
+    lhs = useRegisterAtStart(ins->lhs());
+    rhs = useRegisterAtStart(ins->rhs());
+  }
   auto* lir = new (alloc()) LWasmShuffleSimd128(
-      useRegisterAtStart(ins->lhs()), useRegisterAtStart(ins->rhs()),
-      SimdShuffleOp::SHUFFLE_BLEND_8x16, ctrl);
+      lhs, rhs, SimdShuffleOp::SHUFFLE_BLEND_8x16, ctrl);
   define(lir, ins);
 }
 void LIRGenerator::visitWasmReplaceLaneSimd128(MWasmReplaceLaneSimd128* ins) {

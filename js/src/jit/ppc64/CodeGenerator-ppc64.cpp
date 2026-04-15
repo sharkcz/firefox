@@ -3069,7 +3069,7 @@ void CodeGenerator::visitWasmPermuteSimd128(LWasmPermuteSimd128* ins) {
       masm.moveSimd128(src, dest);
       return;
     case SimdPermuteOp::PERMUTE_32x4: {
-      const int32_t* words = ctrl.asInt32x4();
+      const int32_t* words = reinterpret_cast<const int32_t*>(ctrl.bytes());
       for (int i = 0; i < 4; i++)
         for (int j = 0; j < 4; j++)
           rawLanes[i * 4 + j] = words[i] * 4 + j;
@@ -3087,12 +3087,12 @@ void CodeGenerator::visitWasmPermuteSimd128(LWasmPermuteSimd128* ins) {
       break;
     }
     case SimdPermuteOp::BROADCAST_8x16: {
-      uint8_t lane = ctrl.asInt8x16()[0];
+      uint8_t lane = reinterpret_cast<const int8_t*>(ctrl.bytes())[0];
       for (int i = 0; i < 16; i++) rawLanes[i] = lane;
       break;
     }
     case SimdPermuteOp::BROADCAST_16x8: {
-      uint8_t lane = ctrl.asInt8x16()[0];
+      uint8_t lane = reinterpret_cast<const int8_t*>(ctrl.bytes())[0];
       for (int i = 0; i < 8; i++) {
         rawLanes[i * 2] = lane * 2;
         rawLanes[i * 2 + 1] = lane * 2 + 1;
@@ -3100,18 +3100,18 @@ void CodeGenerator::visitWasmPermuteSimd128(LWasmPermuteSimd128* ins) {
       break;
     }
     case SimdPermuteOp::ROTATE_RIGHT_8x16: {
-      uint8_t shift = ctrl.asInt8x16()[0];
+      uint8_t shift = reinterpret_cast<const int8_t*>(ctrl.bytes())[0];
       for (int i = 0; i < 16; i++) rawLanes[i] = (i + shift) % 16;
       break;
     }
     case SimdPermuteOp::SHIFT_LEFT_8x16: {
-      uint8_t shift = ctrl.asInt8x16()[0];
+      uint8_t shift = reinterpret_cast<const int8_t*>(ctrl.bytes())[0];
       for (int i = 0; i < 16; i++)
         rawLanes[i] = (i >= shift) ? (i - shift) : 0;
       break;
     }
     case SimdPermuteOp::SHIFT_RIGHT_8x16: {
-      uint8_t shift = ctrl.asInt8x16()[0];
+      uint8_t shift = reinterpret_cast<const int8_t*>(ctrl.bytes())[0];
       for (int i = 0; i < 16; i++)
         rawLanes[i] = (i + shift < 16) ? (i + shift) : 0;
       break;
@@ -3136,7 +3136,7 @@ void CodeGenerator::visitWasmPermuteSimd128(LWasmPermuteSimd128* ins) {
     }
     default: {
       // PERMUTE_8x16 and others: control has raw byte indices.
-      const int8_t* bytes = ctrl.asInt8x16();
+      const int8_t* bytes = reinterpret_cast<const int8_t*>(ctrl.bytes());
       for (int i = 0; i < 16; i++) rawLanes[i] = bytes[i];
       break;
     }
