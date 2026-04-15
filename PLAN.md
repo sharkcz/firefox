@@ -45,7 +45,7 @@ jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing we
 **Remaining work:**
 1. ~~Wasm SIMD support~~ — DONE (Tiers 0-10 implemented, 35+ bugs fixed)
 2. Enable SIMD at runtime and run tests with SIMD actually exercised (current tests skip via exit 59)
-3. Upstream submission — squash commits into reviewable patch series
+3. Upstream submission — squash commits into reviewable patch series (provide up-to-date patch for https://bugzilla.mozilla.org/show_bug.cgi?id=1860412)
 4. Clang full Firefox build — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang)
 
 ### Wasm SIMD Implementation Plan
