@@ -4858,15 +4858,17 @@ void MacroAssembler::pseudoMaxFloat64x2(FloatRegister lhs, FloatRegister rhs,
 void MacroAssembler::dotInt8x16Int7x16(FloatRegister lhs, FloatRegister rhs,
                                        FloatRegister dest) {
   // result[k] = lhs[2k]*rhs[2k] + lhs[2k+1]*rhs[2k+1] for k=0..7
-  // Strategy: widening multiply even/odd byte pairs → i16, then add.
-  // vmuleub/vmuloub give even/odd indexed products as i16.
-  // On LE: vmuleub gives elements 0,2,4,...,14; vmuloub gives 1,3,5,...,15.
-  // We need: (even[0]+odd[0]), (even[1]+odd[1]), ..., (even[7]+odd[7])
-  // = pairwise sum of adjacent products.
-  // Use vmulesbvmulosb for signed multiply (i8 × i7 → i16).
+  // vmulesb/vmulosb give even/odd byte products as i16. Sum = adjacent pairs.
+  // Save lhs/rhs to VR space to avoid dest aliasing.
+  as_xxlor_vsr(34, lhs.encoding(), lhs.encoding());  // VR2 = lhs
+  as_xxlor_vsr(35, rhs.encoding(), rhs.encoding());  // VR3 = rhs
+  // vmulesb on VR2,VR3 → VR0
+  as_vmulesb(0, 2, 3);
+  as_xxlor_vsr(dest.encoding(), 32, 32);  // dest = even products
+  // vmulosb on VR2,VR3 → VR0
+  as_vmulosb(0, 2, 3);
   ScratchSimd128Scope scratch(*this);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulesb), lhs, rhs, dest);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulosb), lhs, rhs, scratch);
+  as_xxlor_vsr(scratch.encoding(), 32, 32);  // scratch = odd products
   addInt16x8(dest, scratch, dest);
 }
 

@@ -10593,7 +10593,7 @@ bool BaseCompiler::emitVectorLaneSelect() {
   freeV128(lhs);
   freeV128(mask);
   pushV128(rhsDest);
-#    elif defined(JS_CODEGEN_ARM64)
+#    elif defined(JS_CODEGEN_ARM64) || defined(JS_CODEGEN_PPC64)
   RegV128 maskDest = popV128();
   RegV128 rhs = popV128();
   RegV128 lhs = popV128();
