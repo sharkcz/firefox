@@ -2901,6 +2901,11 @@ void BaseCompiler::loadExtend(MemoryAccessDesc* access, Scalar::Type viewType) {
   RegI64 rs = popI64();
   RegV128 rd = needV128();
   masm.moveGPR64ToDouble(rs, rd);
+#ifdef JS_CODEGEN_PPC64
+  // mtvsrd places value in BE dw0 (= LE dw1). widenLow* operates on LE dw0.
+  // Swap dwords to move loaded data to the correct half.
+  masm.as_xxpermdi(rd, rd, rd, 2);
+#endif
   switch (viewType) {
     case Scalar::Int8:
       masm.widenLowInt8x16(rd, rd);

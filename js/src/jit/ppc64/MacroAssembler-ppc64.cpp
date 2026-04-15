@@ -3238,10 +3238,42 @@ void MacroAssemblerPPC64Compat::wasmLoadImpl(
       as_extsw(output.gpr(), output.gpr());
       break;
     case Scalar::Float64:
-      as_lfdx(output.fpu(), memoryBase, ptr);
+      if (access.isZeroExtendSimd128Load()) {
+        // v128.load64_zero: load 64 bits into lane 0, zero lane 1.
+        // lfd loads into BE dw0 (=LE dw1). Zero dest, then merge.
+        as_lfdx(output.fpu(), memoryBase, ptr);
+        // Swap dwords so loaded value is in LE dw0, then zero LE dw1.
+        // xxpermdi(dest, dest, dest, 2) swaps dwords.
+        // But we need upper half zeroed. Use xxlxor to zero a reg,
+        // then xxpermdi to place loaded value in dw0 with zero in dw1.
+        // xxpermdi(dest, zero, dest, 0) = {zero[dw0], dest[dw0]}
+        // = {0, loaded_value} in BE = {loaded_value, 0} in LE.
+        as_xxlxor(ScratchSimd128Reg, ScratchSimd128Reg, ScratchSimd128Reg);
+        as_xxpermdi(output.fpu(), ScratchSimd128Reg, output.fpu(), 0);
+      } else {
+        as_lfdx(output.fpu(), memoryBase, ptr);
+      }
       break;
     case Scalar::Float32:
-      as_lfsx(output.fpu(), memoryBase, ptr);
+      if (access.isZeroExtendSimd128Load()) {
+        // v128.load32_zero: load 32 raw bits into lane 0, zero the rest.
+        UseScratchRegisterScope temps(asMasm());
+        Register tmp = temps.Acquire();
+        as_lwzx(tmp, memoryBase, ptr);
+        as_xxlxor(output.fpu(), output.fpu(), output.fpu());
+        if (HasPOWER9()) {
+          as_mtvsrws(ScratchSimd128Reg, tmp);
+          as_xxinsertw(output.fpu(), ScratchSimd128Reg, 12);
+        } else {
+          // POWER8: mtvsrd puts value in BE dw0 low 32 bits.
+          // xxpermdi(dest, zero, scratch, 0) = {zero[dw0], scratch[dw0]}
+          // in BE, placing the value in LE word 0 with the rest zero.
+          as_mtvsrd(ScratchSimd128Reg, tmp);
+          as_xxpermdi(output.fpu(), output.fpu(), ScratchSimd128Reg, 0);
+        }
+      } else {
+        as_lfsx(output.fpu(), memoryBase, ptr);
+      }
       break;
     case Scalar::Simd128:
       if (HasPOWER9()) {
