@@ -4751,9 +4751,12 @@ void MacroAssembler::unsignedWidenHighInt32x4(FloatRegister src, FloatRegister d
 
 void MacroAssembler::pseudoMinFloat32x4(FloatRegister rhsOrRhsDest,
                                  FloatRegister lhsOrLhsDest) {
+  // pmin: result[i] = rhs[i] < lhs[i] ? rhs[i] : lhs[i]
+  // xvcmpgtsp(mask, lhs, rhs) → 1 where lhs > rhs (i.e., rhs < lhs)
+  // xxsel: mask=1 → XB=rhs. mask=0 → XA=lhs.
+  // Result goes to lhsOrLhsDest (second param).
   ScratchSimd128Scope scratch(*this);
   as_xvcmpgtsp(scratch, lhsOrLhsDest, rhsOrRhsDest);
-  // XC=1(lhs>rhs): select XB=rhs. XC=0(lhs<=rhs): select XA=lhs.
   as_xxsel(lhsOrLhsDest, lhsOrLhsDest, rhsOrRhsDest, scratch);
 }
 

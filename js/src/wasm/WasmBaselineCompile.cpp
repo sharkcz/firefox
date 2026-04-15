@@ -9424,6 +9424,22 @@ static void MaxF64x2(MacroAssembler& masm, RegV128 rs, RegV128 rsd,
   masm.maxFloat64x2(rsd, rs, rsd, temp1, temp2);
 }
 
+#  if defined(JS_CODEGEN_PPC64)
+// PPC64: use non-RhsDestOp convention (first=rhs, second=lhsDest),
+// matching the pseudoMin/Max function signature.
+static void PMinF32x4(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
+  masm.pseudoMinFloat32x4(rs, rsd);
+}
+static void PMinF64x2(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
+  masm.pseudoMinFloat64x2(rs, rsd);
+}
+static void PMaxF32x4(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
+  masm.pseudoMaxFloat32x4(rs, rsd);
+}
+static void PMaxF64x2(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
+  masm.pseudoMaxFloat64x2(rs, rsd);
+}
+#  else
 static void PMinF32x4(MacroAssembler& masm, RegV128 rsd, RegV128 rs,
                       RhsDestOp) {
   masm.pseudoMinFloat32x4(rsd, rs);
@@ -9443,6 +9459,7 @@ static void PMaxF64x2(MacroAssembler& masm, RegV128 rsd, RegV128 rs,
                       RhsDestOp) {
   masm.pseudoMaxFloat64x2(rsd, rs);
 }
+#  endif
 #  elif defined(JS_CODEGEN_ARM64)
 static void MinF32x4(MacroAssembler& masm, RegV128 rs, RegV128 rsd) {
   masm.minFloat32x4(rs, rsd);
