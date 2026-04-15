@@ -2901,17 +2901,22 @@ void CodeGenerator::visitWasmBinarySimd128WithConstant(
           UseScratchRegisterScope temps(masm);
           Register a = temps.Acquire();
           Register b = temps.Acquire();
+          // Save both lhs and scratch(constant) to VR space before clobbering.
           masm.as_xxlor_vsr(32, lhs.encoding(), lhs.encoding());
+          masm.as_xxlor_vsr(33, scratch.encoding(), scratch.encoding());
           masm.extractLaneInt64x2(0, lhs, Register64(a));
           masm.extractLaneInt64x2(0, scratch, Register64(b));
           masm.as_mulld(a, a, b);
           masm.as_mtvsrd(dest, a);
-          masm.as_xxlor_vsr(ScratchSimd128Reg.encoding(), 32, 32);
-          masm.extractLaneInt64x2(1, ScratchSimd128Reg, Register64(a));
+          // Restore lhs and scratch from VR space for lane 1.
+          FloatRegister lhsSaved(FloatRegisters::f1, FloatRegisters::Simd128);
+          masm.as_xxlor_vsr(lhsSaved.encoding(), 32, 32);
+          masm.as_xxlor_vsr(scratch.encoding(), 33, 33);
+          masm.extractLaneInt64x2(1, lhsSaved, Register64(a));
           masm.extractLaneInt64x2(1, scratch, Register64(b));
           masm.as_mulld(a, a, b);
-          masm.as_mtvsrd(ScratchSimd128Reg, a);
-          masm.as_xxpermdi(dest, ScratchSimd128Reg, dest, 0);
+          masm.as_mtvsrd(scratch, a);
+          masm.as_xxpermdi(dest, scratch, dest, 0);
           break;
         }
         case wasm::SimdOp::V128AndNot:
