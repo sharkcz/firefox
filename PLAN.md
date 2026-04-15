@@ -50,7 +50,7 @@ jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing we
 
 ### Wasm SIMD Implementation Plan
 
-**Status (2026-04-15):** ALL TIERS (0–10) IMPLEMENTED. All ~280 MacroAssembler methods, all 18 CodeGenerator visit methods, and all 11 Lowering visit methods are implemented. No `MOZ_CRASH("PPC64: NYI")` stubs remain in the Lowering/CodeGenerator pipeline. Ion bailout bugs (bug1762343, bug1897792, Bug 2 bailout loop) all FIXED. All SIMD jit-tests and spec tests pass on both POWER9 and POWER8 paths (feature-gated exit 59).
+**Status (2026-04-15):** ALL TIERS (0–10) IMPLEMENTED. All ~280 MacroAssembler methods, all 18 CodeGenerator visit methods, and all 11 Lowering visit methods are implemented. No `MOZ_CRASH("PPC64: NYI")` stubs remain in the Lowering/CodeGenerator pipeline. All SIMD jit-tests and spec tests pass on both POWER9 and POWER8 paths (feature-gated exit 59).
 
 **Critical infrastructure fixes:**
 - `Safepoints.cpp`: Added PPC64 `__uint128_t` serialization for 128-bit `FloatRegisters::SetType`
@@ -74,7 +74,7 @@ jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing we
 - **xxpermdi DM semantics (CRITICAL):** `xxpermdi XT,XA,XB,DM` — DM bit 0 selects XA dword for result dw0 (high), DM bit 1 selects XB dword for result dw1 (low). `select(X, 0)=X[dw0]`, `select(X, 1)=X[dw1]`. When merging a scalar (in dw0) back into a SIMD vector: to replace dw1 keeping dw0, use DM=0 (both from dw0); to replace dw0 keeping dw1, use DM=1. The intuition "DM=2 replaces the low half" is WRONG — DM=2 swaps both halves. Five replaceLane functions had this bug (replaceLaneFloat64x2, replaceLaneInt64x2, replaceLaneInt8x16 dword==0, replaceLaneInt16x8 dword==0).
 
 **Test status (debug+opt build, 2026-04-15):**
-- Non-SIMD jit-tests: **PASSED ALL** (0 failures). ion/bug1762343 and ion/bug1897792 FIXED. Bug 2 (bailout loop) FIXED.
+- Non-SIMD jit-tests: **PASSED ALL** (0 failures).
 - SIMD jit-tests: **191/191 PASSED ALL** (POWER9 path). **191/191 PASSED ALL** (POWER8 path via `MOZ_PPC64_FORCE_POWER8=1`). All SIMD tests exit code 59 (feature-gated skip — SIMD not yet runtime-enabled).
 - SIMD spec tests: **413/413 PASSED ALL** on both POWER9 and POWER8 paths.
 
@@ -595,7 +595,7 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 **jit-test results — GCC release build (`obj-sm-release`): 0 failures.** Both POWER9 and POWER8 (via `MOZ_PPC64_FORCE_POWER8=1`).
 
 **jit-test results — clang debug+opt build (`obj-sm-dbgopt`):**
-- Non-SIMD: **PASSED ALL**. Ion bailout bugs (bug1762343, bug1897792, Bug 2 bailout loop) all FIXED.
+- Non-SIMD: **PASSED ALL**.
 - SIMD jit-tests: **191/191 PASSED ALL** on both POWER9 and POWER8 paths (exit code 59 = feature-gated skip).
 - SIMD spec tests: **413/413 PASSED ALL** on both POWER9 and POWER8 paths.
 - 2 pre-existing debug-only failures: bug1532265 (oomTest), ion/bug1269756. Not PPC64-specific.
