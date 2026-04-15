@@ -3060,6 +3060,7 @@ inline void MacroAssembler::cmp32Set(Assembler::Condition cond, Address lhs,
   ma_cmp_set(dest, c);
 }
 
+//{{{ check_macroassembler_style
 // ===============================================================
 // SIMD load/store (128-bit)
 
@@ -4927,10 +4928,8 @@ void MacroAssembler::popcntInt8x16(FloatRegister src, FloatRegister dest) {
 
 void MacroAssembler::bitmaskInt8x16(FloatRegister src, Register dest,
                              FloatRegister temp) {
-  // Extract sign bits from each 8-bit lane.
   UseScratchRegisterScope temps(asMasm());
   Register tmp = temps.Acquire();
-  Register tmp2 = temps.Acquire();
   xs_li(dest, 0);
   // Process each lane
   unsignedExtractLaneInt8x16(0, src, tmp);
@@ -5000,10 +4999,8 @@ void MacroAssembler::bitmaskInt8x16(FloatRegister src, Register dest,
 
 void MacroAssembler::bitmaskInt16x8(FloatRegister src, Register dest,
                              FloatRegister temp) {
-  // Extract sign bits from each 16-bit lane.
   UseScratchRegisterScope temps(asMasm());
   Register tmp = temps.Acquire();
-  Register tmp2 = temps.Acquire();
   xs_li(dest, 0);
   // Process each lane
   unsignedExtractLaneInt16x8(0, src, tmp);
@@ -5041,10 +5038,8 @@ void MacroAssembler::bitmaskInt16x8(FloatRegister src, Register dest,
 
 void MacroAssembler::bitmaskInt32x4(FloatRegister src, Register dest,
                              FloatRegister temp) {
-  // Extract sign bits from each 32-bit lane.
   UseScratchRegisterScope temps(asMasm());
   Register tmp = temps.Acquire();
-  Register tmp2 = temps.Acquire();
   xs_li(dest, 0);
   // Process each lane
   extractLaneInt32x4(0, src, tmp);
@@ -5449,7 +5444,6 @@ void MacroAssembler::swizzleInt8x16(FloatRegister lhs, FloatRegister rhs,
   splatX4(tmp, scratch);
   
   // oob_indicator = vsububs(rhs, splat(15)) → nonzero if rhs >= 16  
-  FloatRegister oobTemp = ScratchSimd128Reg; // WARNING: same as scratch via scope
   // Can't use ScratchSimd128Reg when ScratchSimd128Scope is active.
   // Use VR2 (VSR34) as extra temp via xxlor_vsr.
   const uint8_t VR0 = 32, VR1 = 33, VR2 = 34;
@@ -5737,6 +5731,8 @@ void MacroAssembler::fmaFloat64x2(FloatRegister src1, FloatRegister src2,
                                   FloatRegister srcDest) {
   as_xvmaddadp(srcDest, src1, src2);
 }
+
+//}}} check_macroassembler_style
 
 }  // namespace jit
 }  // namespace js

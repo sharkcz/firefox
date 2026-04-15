@@ -537,17 +537,17 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // ===============================================================
   // Stack manipulation functions -- single registers/values.
 
-  void Push(const Operand op) DEFINED_ON(x86_shared, ppc64);
+  void Push(const Operand op) DEFINED_ON(x86_shared);
   void Push(Register reg) PER_SHARED_ARCH;
   void Push(Register reg1, Register reg2, Register reg3, Register reg4)
-      DEFINED_ON(arm64, ppc64);
+      DEFINED_ON(arm64);
   void Push(const Imm32 imm) PER_SHARED_ARCH;
   void Push(const ImmWord imm) PER_SHARED_ARCH;
   void Push(const ImmPtr imm) PER_SHARED_ARCH;
   void Push(const ImmGCPtr ptr) PER_SHARED_ARCH;
   void Push(FloatRegister reg) PER_SHARED_ARCH;
   void PushBoxed(FloatRegister reg) PER_ARCH;
-  void PushFlags() DEFINED_ON(x86_shared, ppc64);
+  void PushFlags() DEFINED_ON(x86_shared);
   void Push(PropertyKey key, Register scratchReg);
   void Push(const Address& addr);
   void Push(TypedOrValueRegister v);
@@ -562,12 +562,12 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   using MacroAssemblerSpecific::push;
 
-  void Pop(const Operand op) DEFINED_ON(x86_shared, ppc64);
+  void Pop(const Operand op) DEFINED_ON(x86_shared);
   void Pop(Register reg) PER_SHARED_ARCH;
   void Pop(FloatRegister t) PER_SHARED_ARCH;
   void Pop(const ValueOperand& val) PER_SHARED_ARCH;
   void Pop(const Register64 reg);
-  void PopFlags() DEFINED_ON(x86_shared, ppc64);
+  void PopFlags() DEFINED_ON(x86_shared);
   void PopStackPtr()
       DEFINED_ON(arm, mips64, x86_shared, loong64, riscv64, ppc64, wasm32);
 
@@ -622,8 +622,8 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // Push the return address and make a call. On platforms where this function
   // is not defined, push the link register (pushReturnAddress) at the entry
   // point of the callee.
-  void callAndPushReturnAddress(Register reg) DEFINED_ON(x86_shared, ppc64);
-  void callAndPushReturnAddress(Label* label) DEFINED_ON(x86_shared, ppc64);
+  void callAndPushReturnAddress(Register reg) DEFINED_ON(x86_shared);
+  void callAndPushReturnAddress(Label* label) DEFINED_ON(x86_shared);
 
   // These do not adjust framePushed().
   void pushReturnAddress()
@@ -1119,13 +1119,13 @@ class MacroAssembler : public MacroAssemblerSpecific {
   inline void add32(Imm32 imm, Register src, Register dest) PER_SHARED_ARCH;
   inline void add32(Imm32 imm, const Address& dest) PER_SHARED_ARCH;
   inline void add32(Imm32 imm, const AbsoluteAddress& dest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline void addPtr(Register src, Register dest) PER_ARCH;
   inline void addPtr(Register src1, Register src2, Register dest)
-      DEFINED_ON(arm64, ppc64);
+      DEFINED_ON(arm64);
   inline void addPtr(Imm32 imm, Register dest) PER_ARCH;
-  inline void addPtr(Imm32 imm, Register src, Register dest) DEFINED_ON(arm64, ppc64);
+  inline void addPtr(Imm32 imm, Register src, Register dest) DEFINED_ON(arm64);
   inline void addPtr(ImmWord imm, Register dest) PER_ARCH;
   inline void addPtr(ImmPtr imm, Register dest);
   inline void addPtr(Imm32 imm, const Address& dest) PER_ARCH;
@@ -1171,7 +1171,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
   inline void mul32(Imm32 imm, Register srcDest) PER_SHARED_ARCH;
 
   inline void mul32(Register src1, Register src2, Register dest, Label* onOver)
-      DEFINED_ON(arm64, ppc64);
+      DEFINED_ON(arm64);
 
   // Return the high word of the unsigned multiplication into |dest|.
   inline void mulHighUnsigned32(Imm32 imm, Register src,
@@ -1191,9 +1191,9 @@ class MacroAssembler : public MacroAssemblerSpecific {
   inline void mul64(const Register64& src, const Register64& dest,
                     const Register temp) PER_ARCH;
   inline void mul64(const Register64& src1, const Register64& src2,
-                    const Register64& dest) DEFINED_ON(arm64, ppc64);
+                    const Register64& dest) DEFINED_ON(arm64);
   inline void mul64(Imm64 src1, const Register64& src2, const Register64& dest)
-      DEFINED_ON(arm64, ppc64);
+      DEFINED_ON(arm64);
 
   inline void mulBy3(Register src, Register dest) PER_ARCH;
 
@@ -1218,7 +1218,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // As above, but lhs and dest must be eax and tempEdx must be edx.
   inline void quotient32(Register lhs, Register rhs, Register dest,
                          Register tempEdx, bool isUnsigned)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   // Perform an integer division, returning the remainder part.
   // rhs must not be zero, and the division must not overflow.
@@ -1235,7 +1235,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // As above, but lhs and dest must be eax and tempEdx must be edx.
   inline void remainder32(Register lhs, Register rhs, Register dest,
                           Register tempEdx, bool isUnsigned)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   // Perform an integer division, returning the integer part rounded toward
   // zero. rhs must not be zero, and the division must not overflow.
@@ -1552,7 +1552,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
                        Label* label) PER_SHARED_ARCH;
 
   inline void branch32(Condition cond, Register lhs, const Address& rhs,
-                       Label* label) DEFINED_ON(arm64, ppc64);
+                       Label* label) DEFINED_ON(arm64);
 
   inline void branch32(Condition cond, const Address& lhs, Register rhs,
                        Label* label) PER_SHARED_ARCH;
@@ -1570,9 +1570,9 @@ class MacroAssembler : public MacroAssemblerSpecific {
                        Label* label) PER_SHARED_ARCH;
 
   inline void branch32(Condition cond, const Operand& lhs, Register rhs,
-                       Label* label) DEFINED_ON(x86_shared, ppc64);
+                       Label* label) DEFINED_ON(x86_shared);
   inline void branch32(Condition cond, const Operand& lhs, Imm32 rhs,
-                       Label* label) DEFINED_ON(x86_shared, ppc64);
+                       Label* label) DEFINED_ON(x86_shared);
 
   inline void branch32(Condition cond, wasm::SymbolicAddress lhs, Imm32 rhs,
                        Label* label) PER_ARCH;
@@ -2080,7 +2080,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
  private:
   template <typename T, typename S>
   inline void branchPtrImpl(Condition cond, const T& lhs, const S& rhs,
-                            Label* label) DEFINED_ON(x86_shared, ppc64);
+                            Label* label) DEFINED_ON(x86_shared);
 
   void branchPtrInNurseryChunkImpl(Condition cond, Register ptr, Label* label)
       DEFINED_ON(x86);
@@ -2290,7 +2290,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
   inline FaultingCodeOffset storeDouble(FloatRegister src,
                                         const BaseIndex& dest) PER_SHARED_ARCH;
   inline FaultingCodeOffset storeDouble(FloatRegister src, const Operand& dest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   template <class T>
   inline void boxDouble(FloatRegister src, const T& dest);
@@ -2302,7 +2302,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
   inline FaultingCodeOffset storeFloat32(FloatRegister src,
                                          const BaseIndex& dest) PER_SHARED_ARCH;
   inline FaultingCodeOffset storeFloat32(FloatRegister src, const Operand& dest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline FaultingCodeOffset storeFloat16(FloatRegister src, const Address& dest,
                                          Register scratch) PER_SHARED_ARCH;
@@ -2375,13 +2375,13 @@ class MacroAssembler : public MacroAssemblerSpecific {
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void splatX16(uint32_t srcLane, FloatRegister src, FloatRegister dest)
-      DEFINED_ON(arm64, ppc64);
+      DEFINED_ON(arm64);
 
   inline void splatX8(Register src, FloatRegister dest)
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void splatX8(uint32_t srcLane, FloatRegister src, FloatRegister dest)
-      DEFINED_ON(arm64, ppc64);
+      DEFINED_ON(arm64);
 
   inline void splatX4(Register src, FloatRegister dest)
       DEFINED_ON(x86_shared, arm64, ppc64);
@@ -2428,21 +2428,21 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // Replace lane value
 
   inline void replaceLaneInt8x16(unsigned lane, FloatRegister lhs, Register rhs,
-                                 FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                                 FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void replaceLaneInt8x16(unsigned lane, Register rhs,
                                  FloatRegister lhsDest)
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void replaceLaneInt16x8(unsigned lane, FloatRegister lhs, Register rhs,
-                                 FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                                 FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void replaceLaneInt16x8(unsigned lane, Register rhs,
                                  FloatRegister lhsDest)
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void replaceLaneInt32x4(unsigned lane, FloatRegister lhs, Register rhs,
-                                 FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                                 FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void replaceLaneInt32x4(unsigned lane, Register rhs,
                                  FloatRegister lhsDest)
@@ -2458,7 +2458,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   inline void replaceLaneFloat32x4(unsigned lane, FloatRegister lhs,
                                    FloatRegister rhs, FloatRegister dest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline void replaceLaneFloat32x4(unsigned lane, FloatRegister rhs,
                                    FloatRegister lhsDest)
@@ -2466,7 +2466,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   inline void replaceLaneFloat64x2(unsigned lane, FloatRegister lhs,
                                    FloatRegister rhs, FloatRegister dest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline void replaceLaneFloat64x2(unsigned lane, FloatRegister rhs,
                                    FloatRegister lhsDest)
@@ -2489,7 +2489,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // on x86_shared: it is required that lhs == dest.
   inline void blendInt8x16(const uint8_t lanes[16], FloatRegister lhs,
                            FloatRegister rhs, FloatRegister dest,
-                           FloatRegister temp) DEFINED_ON(x86_shared, ppc64);
+                           FloatRegister temp) DEFINED_ON(x86_shared);
 
   // Lane values must be 0 (select from lhs) or FF (select from rhs).
   // The behavior is undefined for lane values that are neither 0 nor FF.
@@ -2547,7 +2547,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   // lane values 0..15
   inline void permuteInt8x16(const uint8_t lanes[16], FloatRegister src,
-                             FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
+                             FloatRegister dest) DEFINED_ON(x86_shared, arm64);
 
   // lane values 0..7
   inline void permuteInt16x8(const uint16_t lanes[8], FloatRegister src,
@@ -2555,15 +2555,15 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   // lane values 0..3 [sic].
   inline void permuteHighInt16x8(const uint16_t lanes[4], FloatRegister src,
-                                 FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                                 FloatRegister dest) DEFINED_ON(x86_shared);
 
   // lane values 0..3.
   inline void permuteLowInt16x8(const uint16_t lanes[4], FloatRegister src,
-                                FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                                FloatRegister dest) DEFINED_ON(x86_shared);
 
   // lane values 0..3
   inline void permuteInt32x4(const uint32_t lanes[4], FloatRegister src,
-                             FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
+                             FloatRegister dest) DEFINED_ON(x86_shared, arm64);
 
   // Funnel shift by immediate count:
   //   low_16_bytes_of((lhs ++ rhs) >> shift*8), shift must be < 16
@@ -2627,25 +2627,25 @@ class MacroAssembler : public MacroAssemblerSpecific {
                          FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void addInt8x16(FloatRegister lhs, const SimdConstant& rhs,
-                         FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                         FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void addInt16x8(FloatRegister lhs, FloatRegister rhs,
                          FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void addInt16x8(FloatRegister lhs, const SimdConstant& rhs,
-                         FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                         FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void addInt32x4(FloatRegister lhs, FloatRegister rhs,
                          FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void addInt32x4(FloatRegister lhs, const SimdConstant& rhs,
-                         FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                         FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void addInt64x2(FloatRegister lhs, FloatRegister rhs,
                          FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void addInt64x2(FloatRegister lhs, const SimdConstant& rhs,
-                         FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                         FloatRegister dest) DEFINED_ON(x86_shared);
 
   // Integer Subtract
 
@@ -2653,22 +2653,22 @@ class MacroAssembler : public MacroAssemblerSpecific {
                          FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void subInt8x16(FloatRegister lhs, const SimdConstant& rhs,
-                         FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                         FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void subInt16x8(FloatRegister lhs, FloatRegister rhs,
                          FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void subInt16x8(FloatRegister lhs, const SimdConstant& rhs,
-                         FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                         FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void subInt32x4(FloatRegister lhs, const SimdConstant& rhs,
-                         FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                         FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void subInt32x4(FloatRegister lhs, FloatRegister rhs,
                          FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void subInt64x2(FloatRegister lhs, const SimdConstant& rhs,
-                         FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                         FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void subInt64x2(FloatRegister lhs, FloatRegister rhs,
                          FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
@@ -2679,22 +2679,22 @@ class MacroAssembler : public MacroAssemblerSpecific {
                          FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void mulInt16x8(FloatRegister lhs, const SimdConstant& rhs,
-                         FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                         FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void mulInt32x4(FloatRegister lhs, FloatRegister rhs,
                          FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void mulInt32x4(FloatRegister lhs, const SimdConstant& rhs,
-                         FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                         FloatRegister dest) DEFINED_ON(x86_shared);
 
   // On x86_shared, it is required lhs == dest
   inline void mulInt64x2(FloatRegister lhs, FloatRegister rhs,
                          FloatRegister dest, FloatRegister temp)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline void mulInt64x2(FloatRegister lhs, const SimdConstant& rhs,
                          FloatRegister dest, FloatRegister temp)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline void mulInt64x2(FloatRegister lhs, FloatRegister rhs,
                          FloatRegister dest, FloatRegister temp1,
@@ -2774,27 +2774,27 @@ class MacroAssembler : public MacroAssemblerSpecific {
                             FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void addSatInt8x16(FloatRegister lhs, const SimdConstant& rhs,
-                            FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                            FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void unsignedAddSatInt8x16(FloatRegister lhs, FloatRegister rhs,
                                     FloatRegister dest)
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void unsignedAddSatInt8x16(FloatRegister lhs, const SimdConstant& rhs,
-                                    FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                                    FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void addSatInt16x8(FloatRegister lhs, FloatRegister rhs,
                             FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void addSatInt16x8(FloatRegister lhs, const SimdConstant& rhs,
-                            FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                            FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void unsignedAddSatInt16x8(FloatRegister lhs, FloatRegister rhs,
                                     FloatRegister dest)
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void unsignedAddSatInt16x8(FloatRegister lhs, const SimdConstant& rhs,
-                                    FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                                    FloatRegister dest) DEFINED_ON(x86_shared);
 
   // Saturating integer subtract
 
@@ -2802,27 +2802,27 @@ class MacroAssembler : public MacroAssemblerSpecific {
                             FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void subSatInt8x16(FloatRegister lhs, const SimdConstant& rhs,
-                            FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                            FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void unsignedSubSatInt8x16(FloatRegister lhs, FloatRegister rhs,
                                     FloatRegister dest)
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void unsignedSubSatInt8x16(FloatRegister lhs, const SimdConstant& rhs,
-                                    FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                                    FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void subSatInt16x8(FloatRegister lhs, FloatRegister rhs,
                             FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void subSatInt16x8(FloatRegister lhs, const SimdConstant& rhs,
-                            FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                            FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void unsignedSubSatInt16x8(FloatRegister lhs, FloatRegister rhs,
                                     FloatRegister dest)
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void unsignedSubSatInt16x8(FloatRegister lhs, const SimdConstant& rhs,
-                                    FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                                    FloatRegister dest) DEFINED_ON(x86_shared);
 
   // Lane-wise integer minimum
 
@@ -2830,40 +2830,40 @@ class MacroAssembler : public MacroAssemblerSpecific {
                          FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void minInt8x16(FloatRegister lhs, const SimdConstant& rhs,
-                         FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                         FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void unsignedMinInt8x16(FloatRegister lhs, FloatRegister rhs,
                                  FloatRegister dest)
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void unsignedMinInt8x16(FloatRegister lhs, const SimdConstant& rhs,
-                                 FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                                 FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void minInt16x8(FloatRegister lhs, FloatRegister rhs,
                          FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void minInt16x8(FloatRegister lhs, const SimdConstant& rhs,
-                         FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                         FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void unsignedMinInt16x8(FloatRegister lhs, FloatRegister rhs,
                                  FloatRegister dest)
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void unsignedMinInt16x8(FloatRegister lhs, const SimdConstant& rhs,
-                                 FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                                 FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void minInt32x4(FloatRegister lhs, FloatRegister rhs,
                          FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void minInt32x4(FloatRegister lhs, const SimdConstant& rhs,
-                         FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                         FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void unsignedMinInt32x4(FloatRegister lhs, FloatRegister rhs,
                                  FloatRegister dest)
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void unsignedMinInt32x4(FloatRegister lhs, const SimdConstant& rhs,
-                                 FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                                 FloatRegister dest) DEFINED_ON(x86_shared);
 
   // Lane-wise integer maximum
 
@@ -2871,40 +2871,40 @@ class MacroAssembler : public MacroAssemblerSpecific {
                          FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void maxInt8x16(FloatRegister lhs, const SimdConstant& rhs,
-                         FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                         FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void unsignedMaxInt8x16(FloatRegister lhs, FloatRegister rhs,
                                  FloatRegister dest)
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void unsignedMaxInt8x16(FloatRegister lhs, const SimdConstant& rhs,
-                                 FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                                 FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void maxInt16x8(FloatRegister lhs, FloatRegister rhs,
                          FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void maxInt16x8(FloatRegister lhs, const SimdConstant& rhs,
-                         FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                         FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void unsignedMaxInt16x8(FloatRegister lhs, FloatRegister rhs,
                                  FloatRegister dest)
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void unsignedMaxInt16x8(FloatRegister lhs, const SimdConstant& rhs,
-                                 FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                                 FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void maxInt32x4(FloatRegister lhs, FloatRegister rhs,
                          FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void maxInt32x4(FloatRegister lhs, const SimdConstant& rhs,
-                         FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                         FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void unsignedMaxInt32x4(FloatRegister lhs, FloatRegister rhs,
                                  FloatRegister dest)
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void unsignedMaxInt32x4(FloatRegister lhs, const SimdConstant& rhs,
-                                 FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                                 FloatRegister dest) DEFINED_ON(x86_shared);
 
   // Lane-wise integer rounding average
 
@@ -2934,7 +2934,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // masked; shifts of zero will work but may or may not generate code.
 
   inline void leftShiftInt8x16(Register rhs, FloatRegister lhsDest,
-                               FloatRegister temp) DEFINED_ON(x86_shared, ppc64);
+                               FloatRegister temp) DEFINED_ON(x86_shared);
 
   inline void leftShiftInt8x16(FloatRegister lhs, Register rhs,
                                FloatRegister dest) DEFINED_ON(arm64, ppc64);
@@ -2944,7 +2944,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void leftShiftInt16x8(Register rhs, FloatRegister lhsDest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline void leftShiftInt16x8(FloatRegister lhs, Register rhs,
                                FloatRegister dest) DEFINED_ON(arm64, ppc64);
@@ -2954,7 +2954,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void leftShiftInt32x4(Register rhs, FloatRegister lhsDest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline void leftShiftInt32x4(FloatRegister lhs, Register rhs,
                                FloatRegister dest) DEFINED_ON(arm64, ppc64);
@@ -2964,7 +2964,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void leftShiftInt64x2(Register rhs, FloatRegister lhsDest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline void leftShiftInt64x2(FloatRegister lhs, Register rhs,
                                FloatRegister dest) DEFINED_ON(arm64, ppc64);
@@ -2977,7 +2977,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // masked; shifts of zero will work but may or may not generate code.
 
   inline void rightShiftInt8x16(Register rhs, FloatRegister lhsDest,
-                                FloatRegister temp) DEFINED_ON(x86_shared, ppc64);
+                                FloatRegister temp) DEFINED_ON(x86_shared);
 
   inline void rightShiftInt8x16(FloatRegister lhs, Register rhs,
                                 FloatRegister dest) DEFINED_ON(arm64, ppc64);
@@ -2988,7 +2988,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   inline void unsignedRightShiftInt8x16(Register rhs, FloatRegister lhsDest,
                                         FloatRegister temp)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline void unsignedRightShiftInt8x16(FloatRegister lhs, Register rhs,
                                         FloatRegister dest) DEFINED_ON(arm64, ppc64);
@@ -2998,7 +2998,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void rightShiftInt16x8(Register rhs, FloatRegister lhsDest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline void rightShiftInt16x8(FloatRegister lhs, Register rhs,
                                 FloatRegister dest) DEFINED_ON(arm64, ppc64);
@@ -3008,7 +3008,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void unsignedRightShiftInt16x8(Register rhs, FloatRegister lhsDest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline void unsignedRightShiftInt16x8(FloatRegister lhs, Register rhs,
                                         FloatRegister dest) DEFINED_ON(arm64, ppc64);
@@ -3018,7 +3018,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void rightShiftInt32x4(Register rhs, FloatRegister lhsDest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline void rightShiftInt32x4(FloatRegister lhs, Register rhs,
                                 FloatRegister dest) DEFINED_ON(arm64, ppc64);
@@ -3028,7 +3028,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void unsignedRightShiftInt32x4(Register rhs, FloatRegister lhsDest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline void unsignedRightShiftInt32x4(FloatRegister lhs, Register rhs,
                                         FloatRegister dest) DEFINED_ON(arm64, ppc64);
@@ -3038,7 +3038,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void rightShiftInt64x2(Register rhs, FloatRegister lhsDest,
-                                FloatRegister temp) DEFINED_ON(x86_shared, ppc64);
+                                FloatRegister temp) DEFINED_ON(x86_shared);
 
   inline void rightShiftInt64x2(Imm32 count, FloatRegister src,
                                 FloatRegister dest)
@@ -3048,7 +3048,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
                                 FloatRegister dest) DEFINED_ON(arm64, ppc64);
 
   inline void unsignedRightShiftInt64x2(Register rhs, FloatRegister lhsDest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline void unsignedRightShiftInt64x2(FloatRegister lhs, Register rhs,
                                         FloatRegister dest) DEFINED_ON(arm64, ppc64);
@@ -3060,16 +3060,16 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // Sign replication operation
 
   inline void signReplicationInt8x16(FloatRegister src, FloatRegister dest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline void signReplicationInt16x8(FloatRegister src, FloatRegister dest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline void signReplicationInt32x4(FloatRegister src, FloatRegister dest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline void signReplicationInt64x2(FloatRegister src, FloatRegister dest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   // Bitwise and, or, xor, not
 
@@ -3081,7 +3081,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void bitwiseAndSimd128(FloatRegister lhs, const SimdConstant& rhs,
-                                FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                                FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void bitwiseOrSimd128(FloatRegister rhs, FloatRegister lhsDest)
       DEFINED_ON(x86_shared, arm64, ppc64);
@@ -3091,7 +3091,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void bitwiseOrSimd128(FloatRegister lhs, const SimdConstant& rhs,
-                               FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                               FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void bitwiseXorSimd128(FloatRegister rhs, FloatRegister lhsDest)
       DEFINED_ON(x86_shared, arm64, ppc64);
@@ -3101,7 +3101,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void bitwiseXorSimd128(FloatRegister lhs, const SimdConstant& rhs,
-                                FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                                FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void bitwiseNotSimd128(FloatRegister src, FloatRegister dest)
       DEFINED_ON(x86_shared, arm64, ppc64);
@@ -3118,13 +3118,13 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   inline void bitwiseNotAndSimd128(FloatRegister lhs, FloatRegister rhs,
                                    FloatRegister lhsDest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   // Bitwise select
 
   inline void bitwiseSelectSimd128(FloatRegister mask, FloatRegister onTrue,
                                    FloatRegister onFalse, FloatRegister dest,
-                                   FloatRegister temp) DEFINED_ON(x86_shared, ppc64);
+                                   FloatRegister temp) DEFINED_ON(x86_shared);
 
   inline void bitwiseSelectSimd128(FloatRegister onTrue, FloatRegister onFalse,
                                    FloatRegister maskDest) DEFINED_ON(arm64, ppc64);
@@ -3159,25 +3159,25 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // Bitmask, ie extract and compress high bits of all lanes
 
   inline void bitmaskInt8x16(FloatRegister src, Register dest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline void bitmaskInt8x16(FloatRegister src, Register dest,
                              FloatRegister temp) DEFINED_ON(arm64, ppc64);
 
   inline void bitmaskInt16x8(FloatRegister src, Register dest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline void bitmaskInt16x8(FloatRegister src, Register dest,
                              FloatRegister temp) DEFINED_ON(arm64, ppc64);
 
   inline void bitmaskInt32x4(FloatRegister src, Register dest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline void bitmaskInt32x4(FloatRegister src, Register dest,
                              FloatRegister temp) DEFINED_ON(arm64, ppc64);
 
   inline void bitmaskInt64x2(FloatRegister src, Register dest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline void bitmaskInt64x2(FloatRegister src, Register dest,
                              FloatRegister temp) DEFINED_ON(arm64, ppc64);
@@ -3191,7 +3191,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // On x86_shared, limited to !=, ==, <=, >
   inline void compareInt8x16(Assembler::Condition cond, FloatRegister lhs,
                              const SimdConstant& rhs, FloatRegister dest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   // On arm64, use any integer comparison condition.
   inline void compareInt8x16(Assembler::Condition cond, FloatRegister lhs,
@@ -3209,7 +3209,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // On x86_shared, limited to !=, ==, <=, >
   inline void compareInt16x8(Assembler::Condition cond, FloatRegister lhs,
                              const SimdConstant& rhs, FloatRegister dest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   // On x86_shared, limited to !=, ==, <=, >
   inline void compareInt32x4(Assembler::Condition cond, FloatRegister rhs,
@@ -3218,7 +3218,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   inline void compareInt32x4(Assembler::Condition cond, FloatRegister lhs,
                              const SimdConstant& rhs, FloatRegister dest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   // On arm64, use any integer comparison condition.
   inline void compareInt32x4(Assembler::Condition cond, FloatRegister lhs,
@@ -3228,13 +3228,13 @@ class MacroAssembler : public MacroAssemblerSpecific {
   inline void compareForEqualityInt64x2(Assembler::Condition cond,
                                         FloatRegister lhs, FloatRegister rhs,
                                         FloatRegister dest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline void compareForOrderingInt64x2(Assembler::Condition cond,
                                         FloatRegister lhs, FloatRegister rhs,
                                         FloatRegister dest, FloatRegister temp1,
                                         FloatRegister temp2)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline void compareInt64x2(Assembler::Condition cond, FloatRegister rhs,
                              FloatRegister lhsDest) DEFINED_ON(arm64, ppc64);
@@ -3250,7 +3250,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // On x86_shared, limited to ==, !=, <, <=
   inline void compareFloat32x4(Assembler::Condition cond, FloatRegister lhs,
                                const SimdConstant& rhs, FloatRegister dest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   // On x86_shared, limited to ==, !=, <, <=
   // On arm64, use any float-point comparison condition.
@@ -3265,7 +3265,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // On x86_shared, limited to ==, !=, <, <=
   inline void compareFloat64x2(Assembler::Condition cond, FloatRegister lhs,
                                const SimdConstant& rhs, FloatRegister dest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   // On x86_shared, limited to ==, !=, <, <=
   // On arm64, use any float-point comparison condition.
@@ -3276,7 +3276,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // Load
 
   inline void loadUnalignedSimd128(const Operand& src, FloatRegister dest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline FaultingCodeOffset loadUnalignedSimd128(const Address& src,
                                                  FloatRegister dest)
@@ -3362,13 +3362,13 @@ class MacroAssembler : public MacroAssemblerSpecific {
                            FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void addFloat32x4(FloatRegister lhs, const SimdConstant& rhs,
-                           FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                           FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void addFloat64x2(FloatRegister lhs, FloatRegister rhs,
                            FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void addFloat64x2(FloatRegister lhs, const SimdConstant& rhs,
-                           FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                           FloatRegister dest) DEFINED_ON(x86_shared);
 
   // Floating subtract
 
@@ -3376,13 +3376,13 @@ class MacroAssembler : public MacroAssemblerSpecific {
                            FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void subFloat32x4(FloatRegister lhs, const SimdConstant& rhs,
-                           FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                           FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void subFloat64x2(FloatRegister lhs, FloatRegister rhs,
                            FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void subFloat64x2(FloatRegister lhs, const SimdConstant& rhs,
-                           FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                           FloatRegister dest) DEFINED_ON(x86_shared);
 
   // Floating division
 
@@ -3390,13 +3390,13 @@ class MacroAssembler : public MacroAssemblerSpecific {
                            FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void divFloat32x4(FloatRegister lhs, const SimdConstant& rhs,
-                           FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                           FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void divFloat64x2(FloatRegister lhs, FloatRegister rhs,
                            FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void divFloat64x2(FloatRegister lhs, const SimdConstant& rhs,
-                           FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                           FloatRegister dest) DEFINED_ON(x86_shared);
 
   // Floating Multiply
 
@@ -3404,13 +3404,13 @@ class MacroAssembler : public MacroAssemblerSpecific {
                            FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void mulFloat32x4(FloatRegister lhs, const SimdConstant& rhs,
-                           FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                           FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void mulFloat64x2(FloatRegister lhs, FloatRegister rhs,
                            FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void mulFloat64x2(FloatRegister lhs, const SimdConstant& rhs,
-                           FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                           FloatRegister dest) DEFINED_ON(x86_shared);
 
   // Pairwise add
 
@@ -3504,26 +3504,26 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // Integer to integer narrowing
 
   inline void narrowInt16x8(FloatRegister lhs, const SimdConstant& rhs,
-                            FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                            FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void narrowInt16x8(FloatRegister lhs, FloatRegister rhs,
                             FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void unsignedNarrowInt16x8(FloatRegister lhs, const SimdConstant& rhs,
-                                    FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                                    FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void unsignedNarrowInt16x8(FloatRegister lhs, FloatRegister rhs,
                                     FloatRegister dest)
       DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void narrowInt32x4(FloatRegister lhs, const SimdConstant& rhs,
-                            FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                            FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void narrowInt32x4(FloatRegister lhs, FloatRegister rhs,
                             FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void unsignedNarrowInt32x4(FloatRegister lhs, const SimdConstant& rhs,
-                                    FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                                    FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void unsignedNarrowInt32x4(FloatRegister lhs, FloatRegister rhs,
                                     FloatRegister dest)
@@ -3613,7 +3613,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
                               FloatRegister dest) DEFINED_ON(x86_shared, arm64, ppc64);
 
   inline void widenDotInt16x8(FloatRegister lhs, const SimdConstant& rhs,
-                              FloatRegister dest) DEFINED_ON(x86_shared, ppc64);
+                              FloatRegister dest) DEFINED_ON(x86_shared);
 
   inline void dotInt8x16Int7x16(FloatRegister lhs, FloatRegister rhs,
                                 FloatRegister dest)
@@ -3708,12 +3708,12 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // Undefined behaviour when truncation is outside Int64 range.
   // Needs a temp register if SSE3 is not present.
   inline void truncateFloat32ToInt64(Address src, Address dest, Register temp)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
   inline void truncateFloat32ToUInt64(Address src, Address dest, Register temp,
                                       FloatRegister floatTemp)
       DEFINED_ON(x86, x64);
   inline void truncateDoubleToInt64(Address src, Address dest, Register temp)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
   inline void truncateDoubleToUInt64(Address src, Address dest, Register temp,
                                      FloatRegister floatTemp)
       DEFINED_ON(x86, x64);
@@ -3825,13 +3825,13 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // register for the offset if the offset is large, and instructions to set it
   // up.
   void wasmLoad(const wasm::MemoryAccessDesc& access, Register memoryBase,
-                Register ptr, AnyRegister output) DEFINED_ON(arm64, ppc64);
+                Register ptr, AnyRegister output) DEFINED_ON(arm64);
   void wasmLoadI64(const wasm::MemoryAccessDesc& access, Register memoryBase,
-                   Register ptr, Register64 output) DEFINED_ON(arm64, ppc64);
+                   Register ptr, Register64 output) DEFINED_ON(arm64);
   void wasmStore(const wasm::MemoryAccessDesc& access, AnyRegister value,
-                 Register memoryBase, Register ptr) DEFINED_ON(arm64, ppc64);
+                 Register memoryBase, Register ptr) DEFINED_ON(arm64);
   void wasmStoreI64(const wasm::MemoryAccessDesc& access, Register64 value,
-                    Register memoryBase, Register ptr) DEFINED_ON(arm64, ppc64);
+                    Register memoryBase, Register ptr) DEFINED_ON(arm64);
 
   // `ptr` will always be updated.
   void wasmUnalignedLoad(const wasm::MemoryAccessDesc& access,
@@ -4371,7 +4371,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   void atomicFetchOp(Scalar::Type type, Synchronization sync, AtomicOp op,
                      Imm32 value, const Address& mem, Register temp,
-                     Register output) DEFINED_ON(x86_shared, ppc64);
+                     Register output) DEFINED_ON(x86_shared);
 
   void atomicFetchOp(Scalar::Type type, Synchronization sync, AtomicOp op,
                      Register value, const BaseIndex& mem, Register temp,
@@ -4379,7 +4379,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   void atomicFetchOp(Scalar::Type type, Synchronization sync, AtomicOp op,
                      Imm32 value, const BaseIndex& mem, Register temp,
-                     Register output) DEFINED_ON(x86_shared, ppc64);
+                     Register output) DEFINED_ON(x86_shared);
 
   void atomicFetchOp(Scalar::Type type, Synchronization sync, AtomicOp op,
                      Register value, const Address& mem, Register valueTemp,
@@ -4524,7 +4524,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   void wasmAtomicFetchOp(const wasm::MemoryAccessDesc& access, AtomicOp op,
                          Imm32 value, const Address& mem, Register temp,
-                         Register output) DEFINED_ON(x86_shared, ppc64);
+                         Register output) DEFINED_ON(x86_shared);
 
   void wasmAtomicFetchOp(const wasm::MemoryAccessDesc& access, AtomicOp op,
                          Register value, const BaseIndex& mem, Register temp,
@@ -4532,7 +4532,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   void wasmAtomicFetchOp(const wasm::MemoryAccessDesc& access, AtomicOp op,
                          Imm32 value, const BaseIndex& mem, Register temp,
-                         Register output) DEFINED_ON(x86_shared, ppc64);
+                         Register output) DEFINED_ON(x86_shared);
 
   void wasmAtomicFetchOp(const wasm::MemoryAccessDesc& access, AtomicOp op,
                          Register value, const Address& mem, Register valueTemp,
@@ -4557,7 +4557,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   void wasmAtomicEffectOp(const wasm::MemoryAccessDesc& access, AtomicOp op,
                           Imm32 value, const Address& mem, Register temp)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   void wasmAtomicEffectOp(const wasm::MemoryAccessDesc& access, AtomicOp op,
                           Register value, const BaseIndex& mem, Register temp)
@@ -4565,7 +4565,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   void wasmAtomicEffectOp(const wasm::MemoryAccessDesc& access, AtomicOp op,
                           Imm32 value, const BaseIndex& mem, Register temp)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   void wasmAtomicEffectOp(const wasm::MemoryAccessDesc& access, AtomicOp op,
                           Register value, const Address& mem,
@@ -4658,7 +4658,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   void wasmAtomicEffectOp64(const wasm::MemoryAccessDesc& access, AtomicOp op,
                             Register64 value, const BaseIndex& mem,
-                            Register64 temp) DEFINED_ON(arm64, ppc64);
+                            Register64 temp) DEFINED_ON(arm64);
 
   // ========================================================================
   // JS atomic operations.
@@ -4735,12 +4735,12 @@ class MacroAssembler : public MacroAssemblerSpecific {
   void atomicFetchOpJS(Scalar::Type arrayType, Synchronization sync,
                        AtomicOp op, Imm32 value, const Address& mem,
                        Register temp1, Register temp2, AnyRegister output)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   void atomicFetchOpJS(Scalar::Type arrayType, Synchronization sync,
                        AtomicOp op, Imm32 value, const BaseIndex& mem,
                        Register temp1, Register temp2, AnyRegister output)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   void atomicFetchOpJS(Scalar::Type arrayType, Synchronization sync,
                        AtomicOp op, Register value, const Address& mem,
@@ -4764,11 +4764,11 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   void atomicEffectOpJS(Scalar::Type arrayType, Synchronization sync,
                         AtomicOp op, Imm32 value, const Address& mem,
-                        Register temp) DEFINED_ON(x86_shared, ppc64);
+                        Register temp) DEFINED_ON(x86_shared);
 
   void atomicEffectOpJS(Scalar::Type arrayType, Synchronization sync,
                         AtomicOp op, Imm32 value, const BaseIndex& mem,
-                        Register temp) DEFINED_ON(x86_shared, ppc64);
+                        Register temp) DEFINED_ON(x86_shared);
 
   void atomicEffectOpJS(Scalar::Type arrayType, Synchronization sync,
                         AtomicOp op, Register value, const Address& mem,

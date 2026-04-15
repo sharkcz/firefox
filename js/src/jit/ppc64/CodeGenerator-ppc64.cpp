@@ -2881,11 +2881,6 @@ void CodeGenerator::visitWasmBinarySimd128WithConstant(
           masm.mulInt32x4(lhs, scratch, dest);
           break;
         case wasm::SimdOp::I64x2Mul: {
-          // mulInt64x2 needs temps. Use VR0/VR1 as SIMD temps.
-          FloatRegister temp1 = ScratchSimd128Reg; // Already used by scratch!
-          // Can't use ScratchSimd128Reg. Use dest as a temp since
-          // mulInt64x2 writes to dest anyway. Save lhs to VR first.
-          // Actually just use the scalar approach directly.
           UseScratchRegisterScope temps(masm);
           Register a = temps.Acquire();
           Register b = temps.Acquire();
