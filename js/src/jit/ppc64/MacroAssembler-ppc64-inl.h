@@ -3315,27 +3315,26 @@ void MacroAssembler::loadConstantSimd128(const SimdConstant& v,
 // For doubleword ops, BE dword index = 1 - wasm_dword.
 
 void MacroAssembler::splatX16(Register src, FloatRegister dest) {
-  // VMX vspltb operates on VR0-31 (VSR32-63), but our FPRs are VSR0-31.
-  // Must use GPR manipulation + VSX instructions only.
+  // Replicate low byte to all 32 bits, then splatX4.
+  // Uses 1 GPR temp + clobbers src. Callers must not need src after.
   UseScratchRegisterScope temps(asMasm());
   Register tmp = temps.Acquire();
-  Register scratch = temps.Acquire();
-  as_rldicl(tmp, src, 0, 56);
-  x_slwi(scratch, tmp, 8);
-  as_or_(tmp, tmp, scratch);
-  x_slwi(scratch, tmp, 16);
-  as_or_(tmp, tmp, scratch);
+  as_rldicl(tmp, src, 0, 56);       // tmp = src & 0xFF
+  x_slwi(src, tmp, 8);              // src = byte << 8
+  as_or_(tmp, tmp, src);            // tmp = byte | (byte << 8)
+  x_slwi(src, tmp, 16);             // src = hword << 16
+  as_or_(tmp, tmp, src);            // tmp = byte|byte|byte|byte
   splatX4(tmp, dest);
 }
 
 void MacroAssembler::splatX8(Register src, FloatRegister dest) {
-  // Same issue: vsplth is VMX. Build word with halfword replicated, then splatX4.
+  // Build word with halfword replicated in 1 temp, then splatX4.
+  // Only uses 1 GPR temp to avoid scratch pool exhaustion in callers.
   UseScratchRegisterScope temps(asMasm());
   Register tmp = temps.Acquire();
-  Register scratch = temps.Acquire();
-  as_rldicl(tmp, src, 0, 48);
-  x_slwi(scratch, tmp, 16);
-  as_or_(tmp, tmp, scratch);
+  as_rldicl(tmp, src, 0, 48);       // tmp = src & 0xFFFF
+  as_rldicr(tmp, tmp, 16, 47);      // tmp = (src & 0xFFFF) << 16
+  as_or_(tmp, tmp, src);            // tmp = ((src & 0xFFFF) << 16) | src
   splatX4(tmp, dest);
 }
 

@@ -121,9 +121,15 @@ struct ScratchDoubleScope : public AutoFloatRegisterScope {
       : AutoFloatRegisterScope(masm, ScratchDoubleReg) {}
 };
 
-struct ScratchSimd128Scope : public AutoFloatRegisterScope {
-  explicit ScratchSimd128Scope(MacroAssembler& masm)
-      : AutoFloatRegisterScope(masm, ScratchSimd128Reg) {}
+// PPC64: ScratchSimd128Scope is a simple register wrapper, NOT a scoped
+// acquire/release. On PPC64, ScratchSimd128Reg (f0) is non-allocatable and
+// always available. Many SIMD functions call other SIMD functions that also
+// need f0, creating nested "scopes". Using AutoFloatRegisterScope would
+// assert on double-acquire in debug builds. Since f0 is never allocated by
+// the register allocator, nesting is safe.
+struct ScratchSimd128Scope : public FloatRegister {
+  explicit ScratchSimd128Scope(MacroAssembler&)
+      : FloatRegister(ScratchSimd128Reg) {}
 };
 
 class Assembler;
