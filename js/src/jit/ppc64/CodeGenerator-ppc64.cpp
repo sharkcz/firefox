@@ -2716,12 +2716,10 @@ void CodeGenerator::visitWasmBinarySimd128(LWasmBinarySimd128* ins) {
                          ToFloatRegister(ins->getTemp(1)));
       break;
     case wasm::SimdOp::F32x4PMin:
-      if (dest != lhs) masm.moveSimd128(lhs, dest);
-      masm.pseudoMinFloat32x4(rhs, dest);
+      masm.pseudoMinFloat32x4(lhs, rhs, dest);
       break;
     case wasm::SimdOp::F32x4PMax:
-      if (dest != lhs) masm.moveSimd128(lhs, dest);
-      masm.pseudoMaxFloat32x4(rhs, dest);
+      masm.pseudoMaxFloat32x4(lhs, rhs, dest);
       break;
     case wasm::SimdOp::F64x2Add:
       masm.addFloat64x2(lhs, rhs, dest);
@@ -2744,12 +2742,10 @@ void CodeGenerator::visitWasmBinarySimd128(LWasmBinarySimd128* ins) {
                          ToFloatRegister(ins->getTemp(1)));
       break;
     case wasm::SimdOp::F64x2PMin:
-      if (dest != lhs) masm.moveSimd128(lhs, dest);
-      masm.pseudoMinFloat64x2(rhs, dest);
+      masm.pseudoMinFloat64x2(lhs, rhs, dest);
       break;
     case wasm::SimdOp::F64x2PMax:
-      if (dest != lhs) masm.moveSimd128(lhs, dest);
-      masm.pseudoMaxFloat64x2(rhs, dest);
+      masm.pseudoMaxFloat64x2(lhs, rhs, dest);
       break;
     // Narrow
     case wasm::SimdOp::I8x16NarrowI16x8S:

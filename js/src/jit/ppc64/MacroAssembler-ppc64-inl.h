@@ -4762,15 +4762,16 @@ void MacroAssembler::pseudoMinFloat32x4(FloatRegister rhsOrRhsDest,
 
 void MacroAssembler::pseudoMinFloat32x4(FloatRegister lhs, FloatRegister rhs,
                                  FloatRegister dest) {
-  moveSimd128(lhs, dest);
-  pseudoMinFloat32x4(rhs, dest);
+  // pmin(lhs, rhs) = rhs < lhs ? rhs : lhs
+  // Inline to handle dest aliasing with either operand.
+  ScratchSimd128Scope scratch(*this);
+  as_xvcmpgtsp(scratch, lhs, rhs);
+  // mask=1 where lhs > rhs. XC=1 → select XB=rhs. XC=0 → select XA=lhs.
+  as_xxsel(dest, lhs, rhs, scratch);
 }
 
 void MacroAssembler::pseudoMinFloat64x2(FloatRegister rhsOrRhsDest,
                                  FloatRegister lhsOrLhsDest) {
-  // pseudoMin: result = min(first, second), stored in first param.
-  // xvcmpgt(scratch, first, second): true when first > second.
-  // xxsel(first, first, second, scratch): XC=1→second, XC=0→first.
   ScratchSimd128Scope scratch(*this);
   as_xvcmpgtdp(scratch, lhsOrLhsDest, rhsOrRhsDest);
   as_xxsel(lhsOrLhsDest, lhsOrLhsDest, rhsOrRhsDest, scratch);
@@ -4778,15 +4779,13 @@ void MacroAssembler::pseudoMinFloat64x2(FloatRegister rhsOrRhsDest,
 
 void MacroAssembler::pseudoMinFloat64x2(FloatRegister lhs, FloatRegister rhs,
                                  FloatRegister dest) {
-  moveSimd128(lhs, dest);
-  pseudoMinFloat64x2(rhs, dest);
+  ScratchSimd128Scope scratch(*this);
+  as_xvcmpgtdp(scratch, lhs, rhs);
+  as_xxsel(dest, lhs, rhs, scratch);
 }
 
 void MacroAssembler::pseudoMaxFloat32x4(FloatRegister rhsOrRhsDest,
                                  FloatRegister lhsOrLhsDest) {
-  // pmax(lhs, rhs) = lhs < rhs ? rhs : lhs
-  // Compare: rhs > lhs → mask=1 where lhs < rhs
-  // xxsel: XC=1 → select XB=rhs. XC=0 → select XA=lhs.
   ScratchSimd128Scope scratch(*this);
   as_xvcmpgtsp(scratch, rhsOrRhsDest, lhsOrLhsDest);
   as_xxsel(lhsOrLhsDest, lhsOrLhsDest, rhsOrRhsDest, scratch);
@@ -4794,8 +4793,11 @@ void MacroAssembler::pseudoMaxFloat32x4(FloatRegister rhsOrRhsDest,
 
 void MacroAssembler::pseudoMaxFloat32x4(FloatRegister lhs, FloatRegister rhs,
                                  FloatRegister dest) {
-  moveSimd128(lhs, dest);
-  pseudoMaxFloat32x4(rhs, dest);
+  // pmax(lhs, rhs) = lhs < rhs ? rhs : lhs
+  ScratchSimd128Scope scratch(*this);
+  as_xvcmpgtsp(scratch, rhs, lhs);
+  // mask=1 where rhs > lhs (lhs < rhs). XC=1 → select XB=rhs. XC=0 → select XA=lhs.
+  as_xxsel(dest, lhs, rhs, scratch);
 }
 
 void MacroAssembler::pseudoMaxFloat64x2(FloatRegister rhsOrRhsDest,
@@ -4807,8 +4809,9 @@ void MacroAssembler::pseudoMaxFloat64x2(FloatRegister rhsOrRhsDest,
 
 void MacroAssembler::pseudoMaxFloat64x2(FloatRegister lhs, FloatRegister rhs,
                                  FloatRegister dest) {
-  moveSimd128(lhs, dest);
-  pseudoMaxFloat64x2(rhs, dest);
+  ScratchSimd128Scope scratch(*this);
+  as_xvcmpgtdp(scratch, rhs, lhs);
+  as_xxsel(dest, lhs, rhs, scratch);
 }
 
 void MacroAssembler::dotInt8x16Int7x16(FloatRegister lhs, FloatRegister rhs,
