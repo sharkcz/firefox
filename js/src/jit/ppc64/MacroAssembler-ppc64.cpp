@@ -476,12 +476,15 @@ void MacroAssembler::PushRegsInMask(LiveRegisterSet set) {
        iter.more(); ++iter) {
     FloatRegister reg = *iter;
     diff -= reg.size();
-    // Use stfd for the scalar double part. NOT stxvx — on LE, stxvx puts the
-    // scalar value at bytes 8-15, but RegisterContent expects offset 0.
-    // TODO(S1): For Simd128 registers, only 8 of 16 bytes are saved. The upper
-    // 64 bits are lost. Fixing this requires careful design to avoid clobbering
-    // registers during the save/restore loop.
+    // stfd saves scalar double (dw0) at offset 0. For Simd128 registers,
+    // also save dw1 (upper 64 bits) at offset 8 using xxpermdi swap.
+    // The xxpermdi temporarily modifies the register but swaps it back.
     storeDouble(reg.asDouble(), Address(StackPointer, diff));
+    if (reg.isSimd128()) {
+      as_xxpermdi(reg, reg, reg, 2);  // swap dw0 and dw1
+      storeDouble(reg.asDouble(), Address(StackPointer, diff + 8));
+      as_xxpermdi(reg, reg, reg, 2);  // swap back to restore
+    }
   }
   MOZ_ASSERT(diff == 0);
 }
@@ -504,6 +507,18 @@ void MacroAssembler::PopRegsInMaskIgnore(LiveRegisterSet set,
     diff -= reg.size();
     if (!ignore.has(reg)) {
       loadDouble(Address(StackPointer, diff), reg.asDouble());
+      if (reg.isSimd128()) {
+        // Restore dw1 from offset+8. Load into VR0 (VSR32) as temp,
+        // then merge: reg[dw0]=scalar(just loaded), VR0[dw0]=dw1_saved.
+        // Use xxpermdi to combine.
+        loadDouble(Address(StackPointer, diff + 8), ScratchDoubleReg);
+        // reg has [dw0_correct, dw1_garbage]
+        // ScratchDoubleReg (f0) has [dw1_correct, garbage]
+        // xxpermdi(reg, reg, f0, 1): [reg.dw0, f0.dw1]... no, we want
+        // [reg.dw0, f0.dw0]. dm=0: [reg.dw0, f0.dw0]. But f0 has
+        // dw1_correct in dw0 position (loaded via lfd). So:
+        as_xxpermdi(reg, reg, ScratchDoubleReg, 0);
+      }
     }
   }
   MOZ_ASSERT(diff == 0);
