@@ -503,7 +503,9 @@ BufferOffset Assembler::as_mfcr(Register rd) {
 
 BufferOffset Assembler::as_mfocrf(Register rd, CRegisterID crfs) {
   spew("mfocrf\t%3s,cr%d", rd.name(), crfs);
-  return writeInst(PPC_mfocrf | rd.code() << 21 | crfs << 12);
+  // FXM is a one-hot 8-bit mask at bits 12-19. Bit (7-crfs) selects the CR.
+  return writeInst(PPC_mfocrf | rd.code() << 21 |
+                   (1 << (7 - crfs)) << 12);
 }
 
 BufferOffset Assembler::as_mcrxrx(CRegisterID cr) {
@@ -747,16 +749,18 @@ static uint32_t DForm(uint32_t op, FloatRegister frt, Register ra,
   BufferOffset Assembler::as_##op(Register ra, Register rs, Register rb, \
                                   uint8_t mb) {                          \
     spew(#op "\t%3s,%3s,%3s,%d", ra.name(), rs.name(), rb.name(), mb);   \
+    MOZ_ASSERT(mb < 64);                                                 \
     return writeInst(PPC_##op | rs.code() << 21 | ra.code() << 16 |      \
-                     rb.code() << 11 | mb << 6);                         \
+                     rb.code() << 11 | ((mb & 0x1f) << 6) | (mb & 0x20)); \
   }
 
 #define DEF_MDSFORM_RC(op)                                                    \
   BufferOffset Assembler::as_##op##_rc(Register ra, Register rs, Register rb, \
                                        uint8_t mb) {                          \
     spew(#op ".\t%3s,%3s,%3s,%d", ra.name(), rs.name(), rb.name(), mb);       \
+    MOZ_ASSERT(mb < 64);                                                      \
     return writeInst(PPC_##op | rs.code() << 21 | ra.code() << 16 |           \
-                     rb.code() << 11 | mb << 6 | 1);                          \
+                     rb.code() << 11 | ((mb & 0x1f) << 6) | (mb & 0x20) | 1); \
   }
 
 // MD-form: rotate/shift with immediate sh + mb (64-bit).
@@ -1722,7 +1726,8 @@ BufferOffset Assembler::as_tw(uint8_t to, Register ra, Register rb) {
 
 BufferOffset Assembler::as_twi(uint8_t to, Register ra, int16_t si) {
   spew("twi\t%d,%3s,%d", to, ra.name(), si);
-  return writeInst(PPC_twi | (uint32_t)to << 21 | ra.code() << 16 | si);
+  return writeInst(PPC_twi | (uint32_t)to << 21 | ra.code() << 16 |
+                   ((uint16_t)si & 0xFFFF));
 }
 
 BufferOffset Assembler::as_stop() {
