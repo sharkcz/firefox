@@ -1949,6 +1949,8 @@ void CodeGenerator::visitWasmSelect(LWasmSelect* ins) {
       masm.moveFloat32(ToFloatRegister(falseExpr), out);
     } else if (mirType == MIRType::Double) {
       masm.moveDouble(ToFloatRegister(falseExpr), out);
+    } else if (mirType == MIRType::Simd128) {
+      masm.moveSimd128(ToFloatRegister(falseExpr), out);
     } else {
       MOZ_CRASH("unhandled type in visitWasmSelect!");
     }
@@ -1961,6 +1963,8 @@ void CodeGenerator::visitWasmSelect(LWasmSelect* ins) {
       masm.loadFloat32(ToAddress(falseExpr), out);
     } else if (mirType == MIRType::Double) {
       masm.loadDouble(ToAddress(falseExpr), out);
+    } else if (mirType == MIRType::Simd128) {
+      masm.loadUnalignedSimd128(ToAddress(falseExpr), out);
     } else {
       MOZ_CRASH("unhandled type in visitWasmSelect!");
     }

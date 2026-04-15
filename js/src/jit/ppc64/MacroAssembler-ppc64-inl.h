@@ -3372,7 +3372,23 @@ void MacroAssembler::splatX2(FloatRegister src, FloatRegister dest) {
 }
 
 
-// Helper: splat Imm32 into all word lanes of a SIMD register.
+// Helpers: splat Imm32 into SIMD register at various element widths.
+// VMX shift instructions read the shift count from EACH element independently,
+// so the count must be replicated to every byte/halfword/word as appropriate.
+static void SplatImm8(MacroAssembler& masm, Imm32 imm, FloatRegister dest) {
+  UseScratchRegisterScope temps(masm);
+  Register tmp = temps.Acquire();
+  masm.movePtr(ImmWord(uint32_t(imm.value) & 0xFF), tmp);
+  masm.splatX16(tmp, dest);
+}
+
+static void SplatImm16(MacroAssembler& masm, Imm32 imm, FloatRegister dest) {
+  UseScratchRegisterScope temps(masm);
+  Register tmp = temps.Acquire();
+  masm.movePtr(ImmWord(uint32_t(imm.value) & 0xFFFF), tmp);
+  masm.splatX8(tmp, dest);
+}
+
 static void SplatImm32(MacroAssembler& masm, Imm32 imm, FloatRegister dest) {
   UseScratchRegisterScope temps(masm);
   Register tmp = temps.Acquire();
@@ -3728,12 +3744,14 @@ void MacroAssembler::rightShiftSimd128(Imm32 count, FloatRegister src,
 
 void MacroAssembler::zeroExtend8x16To16x8(FloatRegister src, FloatRegister dest) {
   widenLowInt8x16(src, dest);
-  // Mask out sign-extended bits for unsigned widen.
+  // Mask each i16 lane with 0x00ff to clear sign-extended bits.
+  // Must use splatX8 (halfword splat), NOT splatX4 (word splat).
+  // splatX4(0xff) produces [0x000000ff]*4 which zeroes every other halfword.
   ScratchSimd128Scope scratch(*this);
   UseScratchRegisterScope temps(asMasm());
   Register tmp = temps.Acquire();
   movePtr(ImmWord(0xff), tmp);
-  splatX4(tmp, scratch);
+  splatX8(tmp, scratch);
   bitwiseAndSimd128(scratch, dest);
 }
 
@@ -4107,14 +4125,14 @@ void MacroAssembler::absInt64x2(FloatRegister src, FloatRegister dest) {
 void MacroAssembler::leftShiftInt8x16(Imm32 count, FloatRegister src,
                                             FloatRegister dest) {
   ScratchSimd128Scope scratch(*this);
-  SplatImm32(*this, count, scratch);
+  SplatImm8(*this, count, scratch);
   EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vslb), src, scratch, dest);
 }
 
 void MacroAssembler::leftShiftInt16x8(Imm32 count, FloatRegister src,
                                             FloatRegister dest) {
   ScratchSimd128Scope scratch(*this);
-  SplatImm32(*this, count, scratch);
+  SplatImm16(*this, count, scratch);
   EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vslh), src, scratch, dest);
 }
 
@@ -4135,28 +4153,28 @@ void MacroAssembler::leftShiftInt64x2(Imm32 count, FloatRegister src,
 void MacroAssembler::rightShiftInt8x16(Imm32 count, FloatRegister src,
                                              FloatRegister dest) {
   ScratchSimd128Scope scratch(*this);
-  SplatImm32(*this, count, scratch);
+  SplatImm8(*this, count, scratch);
   EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsrab), src, scratch, dest);
 }
 
 void MacroAssembler::unsignedRightShiftInt8x16(Imm32 count, FloatRegister src,
                                                      FloatRegister dest) {
   ScratchSimd128Scope scratch(*this);
-  SplatImm32(*this, count, scratch);
+  SplatImm8(*this, count, scratch);
   EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsrb), src, scratch, dest);
 }
 
 void MacroAssembler::rightShiftInt16x8(Imm32 count, FloatRegister src,
                                              FloatRegister dest) {
   ScratchSimd128Scope scratch(*this);
-  SplatImm32(*this, count, scratch);
+  SplatImm16(*this, count, scratch);
   EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsrah), src, scratch, dest);
 }
 
 void MacroAssembler::unsignedRightShiftInt16x8(Imm32 count, FloatRegister src,
                                                      FloatRegister dest) {
   ScratchSimd128Scope scratch(*this);
-  SplatImm32(*this, count, scratch);
+  SplatImm16(*this, count, scratch);
   EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsrh), src, scratch, dest);
 }
 
@@ -4608,7 +4626,7 @@ void MacroAssembler::unsignedWidenHighInt8x16(FloatRegister src, FloatRegister d
   UseScratchRegisterScope temps(asMasm());
   Register tmp = temps.Acquire();
   movePtr(ImmWord(0xff), tmp);
-  splatX4(tmp, scratch);
+  splatX8(tmp, scratch);
   bitwiseAndSimd128(scratch, dest);
 }
 
@@ -4730,11 +4748,16 @@ void MacroAssembler::pseudoMaxFloat64x2(FloatRegister lhs, FloatRegister rhs,
 
 void MacroAssembler::dotInt8x16Int7x16(FloatRegister lhs, FloatRegister rhs,
                                        FloatRegister dest) {
-  // i16x8.dot(a, b) = sum pairs of a[2k]*b[2k] + a[2k+1]*b[2k+1]
-  // Use extended multiply + pairwise add.
+  // result[k] = lhs[2k]*rhs[2k] + lhs[2k+1]*rhs[2k+1] for k=0..7
+  // Strategy: widening multiply even/odd byte pairs → i16, then add.
+  // vmuleub/vmuloub give even/odd indexed products as i16.
+  // On LE: vmuleub gives elements 0,2,4,...,14; vmuloub gives 1,3,5,...,15.
+  // We need: (even[0]+odd[0]), (even[1]+odd[1]), ..., (even[7]+odd[7])
+  // = pairwise sum of adjacent products.
+  // Use vmulesbvmulosb for signed multiply (i8 × i7 → i16).
   ScratchSimd128Scope scratch(*this);
-  extMulLowInt8x16(lhs, rhs, dest);   // low products (i16)
-  extMulHighInt8x16(lhs, rhs, scratch); // high products (i16)
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulesb), lhs, rhs, dest);
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulosb), lhs, rhs, scratch);
   addInt16x8(dest, scratch, dest);
 }
 
@@ -5641,14 +5664,14 @@ void MacroAssembler::widenDotInt16x8(FloatRegister lhs, FloatRegister rhs, Float
 void MacroAssembler::leftShiftInt8x16(FloatRegister lhs, Register rhs,
                                             FloatRegister dest) {
   ScratchSimd128Scope scratch(*this);
-  splatX4(rhs, scratch);
+  splatX16(rhs, scratch);
   EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vslb), lhs, scratch, dest);
 }
 
 void MacroAssembler::leftShiftInt16x8(FloatRegister lhs, Register rhs,
                                             FloatRegister dest) {
   ScratchSimd128Scope scratch(*this);
-  splatX4(rhs, scratch);
+  splatX8(rhs, scratch);
   EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vslh), lhs, scratch, dest);
 }
 
@@ -5669,14 +5692,14 @@ void MacroAssembler::leftShiftInt64x2(FloatRegister lhs, Register rhs,
 void MacroAssembler::rightShiftInt8x16(FloatRegister lhs, Register rhs,
                                              FloatRegister dest) {
   ScratchSimd128Scope scratch(*this);
-  splatX4(rhs, scratch);
+  splatX16(rhs, scratch);
   EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsrab), lhs, scratch, dest);
 }
 
 void MacroAssembler::rightShiftInt16x8(FloatRegister lhs, Register rhs,
                                              FloatRegister dest) {
   ScratchSimd128Scope scratch(*this);
-  splatX4(rhs, scratch);
+  splatX8(rhs, scratch);
   EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsrah), lhs, scratch, dest);
 }
 
@@ -5697,14 +5720,14 @@ void MacroAssembler::rightShiftInt64x2(FloatRegister lhs, Register rhs,
 void MacroAssembler::unsignedRightShiftInt8x16(FloatRegister lhs, Register rhs,
                                                      FloatRegister dest) {
   ScratchSimd128Scope scratch(*this);
-  splatX4(rhs, scratch);
+  splatX16(rhs, scratch);
   EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsrb), lhs, scratch, dest);
 }
 
 void MacroAssembler::unsignedRightShiftInt16x8(FloatRegister lhs, Register rhs,
                                                      FloatRegister dest) {
   ScratchSimd128Scope scratch(*this);
-  splatX4(rhs, scratch);
+  splatX8(rhs, scratch);
   EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsrh), lhs, scratch, dest);
 }
 
