@@ -918,10 +918,32 @@ void LIRGenerator::visitWasmShiftSimd128(MWasmShiftSimd128* ins) {
 }
 void LIRGenerator::visitWasmShuffleSimd128(MWasmShuffleSimd128* ins) {
   MOZ_ASSERT(ins->type() == MIRType::Simd128);
+  // PPC64: the shuffle analysis transforms the control bytes into
+  // platform-specific patterns (word indices for PERMUTE_32x4, etc.).
+  // Our shuffleInt8x16 expects raw Wasm byte lane indices (0-31).
+  // Reconstruct raw byte lanes from the analysis result.
+  SimdShuffle s = ins->shuffle();
+  SimdConstant ctrl = s.control;
+  if (s.permuteOp && *s.permuteOp == SimdPermuteOp::PERMUTE_32x4) {
+    // control has 4 i32 word indices. Expand to 16 byte indices.
+    const int32_t* words = ctrl.asInt32x4();
+    int8_t bytes[16];
+    for (int i = 0; i < 4; i++) {
+      int base = words[i] * 4;
+      for (int j = 0; j < 4; j++) bytes[i * 4 + j] = base + j;
+    }
+    ctrl = SimdConstant::CreateX16(bytes);
+  } else if (s.permuteOp && *s.permuteOp == SimdPermuteOp::MOVE) {
+    // Identity — use raw [0..15].
+    int8_t bytes[16];
+    for (int i = 0; i < 16; i++) bytes[i] = i;
+    ctrl = SimdConstant::CreateX16(bytes);
+  }
+  // For SHUFFLE_BLEND_8x16 and other byte-level patterns, control is
+  // already byte indices (masked to 0-15 for permute, 0-31 for shuffle).
   auto* lir = new (alloc()) LWasmShuffleSimd128(
       useRegisterAtStart(ins->lhs()), useRegisterAtStart(ins->rhs()),
-      ins->shuffle().shuffleOp.valueOr(SimdShuffleOp::SHUFFLE_BLEND_8x16),
-      ins->shuffle().control);
+      SimdShuffleOp::SHUFFLE_BLEND_8x16, ctrl);
   define(lir, ins);
 }
 void LIRGenerator::visitWasmReplaceLaneSimd128(MWasmReplaceLaneSimd128* ins) {

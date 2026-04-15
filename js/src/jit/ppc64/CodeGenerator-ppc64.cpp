@@ -3057,14 +3057,91 @@ void CodeGenerator::visitWasmShuffleSimd128(LWasmShuffleSimd128* ins) {
   FloatRegister lhs = ToFloatRegister(ins->lhs());
   FloatRegister rhs = ToFloatRegister(ins->rhs());
   FloatRegister dest = ToFloatRegister(ins->output());
-  const uint8_t* lanes = reinterpret_cast<const uint8_t*>(ins->control().bytes());
+  SimdConstant ctrl = ins->control();
+  const uint8_t* lanes = reinterpret_cast<const uint8_t*>(ctrl.bytes());
   masm.shuffleInt8x16(lanes, lhs, rhs, dest);
 }
 void CodeGenerator::visitWasmPermuteSimd128(LWasmPermuteSimd128* ins) {
   FloatRegister src = ToFloatRegister(ins->src());
   FloatRegister dest = ToFloatRegister(ins->output());
-  const uint8_t* lanes = reinterpret_cast<const uint8_t*>(ins->control().bytes());
-  masm.shuffleInt8x16(lanes, src, src, dest);
+  // PPC64: the shuffle analysis transforms control bytes into specialized
+  // formats. Reconstruct raw Wasm byte indices for our vperm implementation.
+  SimdConstant ctrl = ins->control();
+  uint8_t rawLanes[16];
+  switch (ins->op()) {
+    case SimdPermuteOp::MOVE:
+      masm.moveSimd128(src, dest);
+      return;
+    case SimdPermuteOp::PERMUTE_32x4: {
+      const int32_t* words = ctrl.asInt32x4();
+      for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 4; j++)
+          rawLanes[i * 4 + j] = words[i] * 4 + j;
+      break;
+    }
+    case SimdPermuteOp::PERMUTE_16x8: {
+      const int16_t* halfs = ctrl.asInt16x8();
+      for (int i = 0; i < 8; i++)
+        for (int j = 0; j < 2; j++)
+          rawLanes[i * 2 + j] = (halfs[i] & 0x7) * 2 + j;
+      break;
+    }
+    case SimdPermuteOp::BROADCAST_8x16: {
+      uint8_t lane = ctrl.asInt8x16()[0];
+      for (int i = 0; i < 16; i++) rawLanes[i] = lane;
+      break;
+    }
+    case SimdPermuteOp::BROADCAST_16x8: {
+      uint8_t lane = ctrl.asInt8x16()[0];
+      for (int i = 0; i < 8; i++) {
+        rawLanes[i * 2] = lane * 2;
+        rawLanes[i * 2 + 1] = lane * 2 + 1;
+      }
+      break;
+    }
+    case SimdPermuteOp::ROTATE_RIGHT_8x16: {
+      uint8_t shift = ctrl.asInt8x16()[0];
+      for (int i = 0; i < 16; i++) rawLanes[i] = (i + shift) % 16;
+      break;
+    }
+    case SimdPermuteOp::SHIFT_LEFT_8x16: {
+      uint8_t shift = ctrl.asInt8x16()[0];
+      for (int i = 0; i < 16; i++)
+        rawLanes[i] = (i >= shift) ? (i - shift) : 0;
+      break;
+    }
+    case SimdPermuteOp::SHIFT_RIGHT_8x16: {
+      uint8_t shift = ctrl.asInt8x16()[0];
+      for (int i = 0; i < 16; i++)
+        rawLanes[i] = (i + shift < 16) ? (i + shift) : 0;
+      break;
+    }
+    case SimdPermuteOp::REVERSE_16x8: {
+      for (int i = 0; i < 8; i++) {
+        rawLanes[i * 2] = (7 - i) * 2;
+        rawLanes[i * 2 + 1] = (7 - i) * 2 + 1;
+      }
+      break;
+    }
+    case SimdPermuteOp::REVERSE_32x4: {
+      for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 4; j++)
+          rawLanes[i * 4 + j] = (3 - i) * 4 + j;
+      break;
+    }
+    case SimdPermuteOp::REVERSE_64x2: {
+      for (int i = 0; i < 8; i++) rawLanes[i] = i + 8;
+      for (int i = 8; i < 16; i++) rawLanes[i] = i - 8;
+      break;
+    }
+    default: {
+      // PERMUTE_8x16 and others: control has raw byte indices.
+      const int8_t* bytes = ctrl.asInt8x16();
+      for (int i = 0; i < 16; i++) rawLanes[i] = bytes[i];
+      break;
+    }
+  }
+  masm.shuffleInt8x16(rawLanes, src, src, dest);
 }
 void CodeGenerator::visitWasmReplaceLaneSimd128(LWasmReplaceLaneSimd128* ins) {
   FloatRegister lhsDest = ToFloatRegister(ins->output());
