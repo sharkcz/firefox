@@ -4971,22 +4971,38 @@ void MacroAssembler::mulInt64x2(FloatRegister lhs, FloatRegister rhs,
                                 FloatRegister dest, FloatRegister temp1,
                                 FloatRegister temp2) {
   // i64x2.mul: no single VMX instruction. Use GPR scalar multiply.
-  // Save lhs to temp2 in case dest aliases lhs or rhs.
+  // Save lhs and rhs to VR space (VSR32-33) to avoid aliasing issues.
+  // dest, temp1, temp2 may all alias lhs/rhs.
   UseScratchRegisterScope temps(asMasm());
   Register a = temps.Acquire();
   Register b = temps.Acquire();
-  moveSimd128(lhs, temp2);
-  // Lane 0
-  extractLaneInt64x2(0, temp2, Register64(a));
-  extractLaneInt64x2(0, rhs, Register64(b));
+  as_xxlor_vsr(32, lhs.encoding(), lhs.encoding());
+  as_xxlor_vsr(33, rhs.encoding(), rhs.encoding());
+  // Lane 0: extract from VR space via mfvsrd (reads dw0 = lane 1)
+  // For lane 0 (dw1), need xxpermdi swap first.
+  // Actually, use extractLane which handles this correctly.
+  // But extractLane may clobber ScratchSimd128Reg.
+  // Safest: extract directly from VR copies.
+  // mfvsrd gets dw0 = lane 1. For lane 0, need mfvsrld or swap+mfvsrd.
+  if (HasPOWER9()) {
+    as_mfvsrld(a, lhs);
+    as_mfvsrld(b, rhs);
+  } else {
+    ScratchSimd128Scope scratch(*this);
+    as_xxpermdi(scratch, lhs, lhs, 2);
+    as_mfvsrd(a, scratch);
+    as_xxpermdi(scratch, rhs, rhs, 2);
+    as_mfvsrd(b, scratch);
+  }
   as_mulld(a, a, b);
   as_mtvsrd(dest, a);
-  // Lane 1
-  extractLaneInt64x2(1, temp2, Register64(a));
-  extractLaneInt64x2(1, rhs, Register64(b));
+  // Lane 1: mfvsrd gets dw0 = lane 1. Restore from VR space.
+  as_xxlor_vsr(temp1.encoding(), 32, 32);
+  as_mfvsrd(a, temp1);
+  as_xxlor_vsr(temp1.encoding(), 33, 33);
+  as_mfvsrd(b, temp1);
   as_mulld(a, a, b);
   as_mtvsrd(temp1, a);
-  // Merge
   as_xxpermdi(dest, temp1, dest, 0);
 }
 

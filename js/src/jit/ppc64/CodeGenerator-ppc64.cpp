@@ -2901,19 +2901,23 @@ void CodeGenerator::visitWasmBinarySimd128WithConstant(
           UseScratchRegisterScope temps(masm);
           Register a = temps.Acquire();
           Register b = temps.Acquire();
-          // Save both lhs and scratch(constant) to VR space before clobbering.
+          // Save both operands to VR space — extract clobbers FPRs.
           masm.as_xxlor_vsr(32, lhs.encoding(), lhs.encoding());
           masm.as_xxlor_vsr(33, scratch.encoding(), scratch.encoding());
+          // Lane 0
           masm.extractLaneInt64x2(0, lhs, Register64(a));
           masm.extractLaneInt64x2(0, scratch, Register64(b));
           masm.as_mulld(a, a, b);
           masm.as_mtvsrd(dest, a);
-          // Restore lhs and scratch from VR space for lane 1.
-          FloatRegister lhsSaved(FloatRegisters::f1, FloatRegisters::Simd128);
-          masm.as_xxlor_vsr(lhsSaved.encoding(), 32, 32);
+          // Lane 1 — re-extract from VR space to avoid clobbering dest.
+          masm.as_mfvsrd(a, FloatRegister(FloatRegisters::f0, FloatRegisters::Double));
+          // VR0 (VSR32) has lhs, VR1 (VSR33) has scratch.
+          // Extract lane 1 = dw0 via mfvsrd from VR space directly.
+          // mfvsrd extracts dw0. For VR0: xxlor_vsr(scratch, 32, 32) then mfvsrd.
+          masm.as_xxlor_vsr(scratch.encoding(), 32, 32);
+          masm.as_mfvsrd(a, scratch);
           masm.as_xxlor_vsr(scratch.encoding(), 33, 33);
-          masm.extractLaneInt64x2(1, lhsSaved, Register64(a));
-          masm.extractLaneInt64x2(1, scratch, Register64(b));
+          masm.as_mfvsrd(b, scratch);
           masm.as_mulld(a, a, b);
           masm.as_mtvsrd(scratch, a);
           masm.as_xxpermdi(dest, scratch, dest, 0);
