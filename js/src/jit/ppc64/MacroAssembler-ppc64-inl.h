@@ -269,14 +269,14 @@ void MacroAssembler::orPtr(Imm32 imm, Register dest) {
   uint32_t uimm = uint32_t(imm.value);
   uint16_t lo = uimm & 0xFFFF;
   uint16_t hi = (uimm >> 16) & 0xFFFF;
-  if (hi == 0) {
+  if (imm.value >= 0 && hi == 0) {
     as_ori(dest, dest, lo);
-  } else if (lo == 0) {
+  } else if (imm.value >= 0 && lo == 0) {
     as_oris(dest, dest, hi);
   } else {
     UseScratchRegisterScope temps(asMasm());
     Register scratch = temps.Acquire();
-    movePtr(ImmWord(uimm), scratch);
+    movePtr(ImmWord(uintptr_t(intptr_t(imm.value))), scratch);
     as_or_(dest, dest, scratch);
   }
 }
@@ -304,18 +304,12 @@ void MacroAssembler::xorPtr(Imm32 imm, Register dest) {
   uint32_t uimm = uint32_t(imm.value);
   uint16_t lo = uimm & 0xFFFF;
   uint16_t hi = (uimm >> 16) & 0xFFFF;
-  if (hi == 0) {
+  if (imm.value >= 0 && hi == 0) {
     as_xori(dest, dest, lo);
-  } else if (lo == 0) {
-    // No xoris that helps here; use scratch.
-    UseScratchRegisterScope temps(asMasm());
-    Register scratch = temps.Acquire();
-    movePtr(ImmWord(uimm), scratch);
-    as_xor_(dest, dest, scratch);
   } else {
     UseScratchRegisterScope temps(asMasm());
     Register scratch = temps.Acquire();
-    movePtr(ImmWord(uimm), scratch);
+    movePtr(ImmWord(uintptr_t(intptr_t(imm.value))), scratch);
     as_xor_(dest, dest, scratch);
   }
 }

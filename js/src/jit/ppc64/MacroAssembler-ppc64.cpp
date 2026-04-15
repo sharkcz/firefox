@@ -871,9 +871,32 @@ void MacroAssembler::convertInt64ToDouble(Register64 src, FloatRegister dest) {
 void MacroAssembler::nearbyIntDouble(RoundingMode mode, FloatRegister src,
                                      FloatRegister dest) {
   switch (mode) {
-    case RoundingMode::NearestTiesToEven:
-      as_frin(dest, src);
+    case RoundingMode::NearestTiesToEven: {
+      // PPC64's frin rounds ties away from zero, NOT to even (ISA v3.1).
+      // Use fctid+fcfid which uses FPSCR RN (default = round-to-nearest-even).
+      // Guard: if |src| >= 2^52, value is already integral (or NaN/Inf) —
+      // just copy src. This preserves NaN, Inf, and -0.
+      // Check via integer exponent extraction to avoid FP temp conflicts.
+      Label done;
+      UseScratchRegisterScope temps(*this);
+      Register scratch = temps.Acquire();
+      moveDouble(src, ScratchDoubleReg);
+      if (src != dest) {
+        moveDouble(src, dest);
+      }
+      as_mfvsrd(scratch, ScratchDoubleReg);
+      x_srdi(scratch, scratch, 52);
+      as_andi_rc(scratch, scratch, 0x7FF);
+      // Biased exponent >= 1075 (= 1023+52) means |val| >= 2^52.
+      // Also catches Inf (exp=2047) and NaN (exp=2047).
+      ma_cmp(scratch, Imm32(1075), Assembler::GreaterThanOrEqual);
+      ma_b(Assembler::GreaterThanOrEqual, &done);
+      as_fctid(dest, ScratchDoubleReg);
+      as_fcfid(dest, dest);
+      as_fcpsgn(dest, ScratchDoubleReg, dest);
+      bind(&done);
       break;
+    }
     case RoundingMode::TowardsZero:
       as_friz(dest, src);
       break;

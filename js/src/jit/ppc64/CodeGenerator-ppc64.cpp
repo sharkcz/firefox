@@ -900,21 +900,28 @@ void CodeGenerator::visitUDivOrMod(LUDivOrMod* ins) {
   masm.move32To64ZeroExtend(lhs, Register64(lhs));
   masm.move32To64ZeroExtend(rhs, Register64(rhs));
 
-  // Compute unsigned modulo first (needed for both div and mod paths).
-  if (HasPOWER9()) {
-    masm.as_moduw(output, lhs, rhs);
-  } else {
-    masm.as_divwu(temp, lhs, rhs);
-    masm.as_mullw(temp, temp, rhs);
-    masm.as_subf(output, temp, lhs);
-  }
-
-  // If this is a division, check remainder and compute quotient.
   if (ins->mir()->isDiv()) {
+    // Division path: compute quotient. Check remainder if needed.
     if (!ins->mir()->toDiv()->canTruncateRemainder()) {
-      bailoutCmp32(Assembler::NotEqual, output, Imm32(0), ins->snapshot());
+      if (HasPOWER9()) {
+        masm.as_moduw(temp, lhs, rhs);
+      } else {
+        masm.as_divwu(temp, lhs, rhs);
+        masm.as_mullw(temp, temp, rhs);
+        masm.as_subf(temp, temp, lhs);
+      }
+      bailoutCmp32(Assembler::NotEqual, temp, Imm32(0), ins->snapshot());
     }
     masm.as_divwu(output, lhs, rhs);
+  } else {
+    // Modulo path.
+    if (HasPOWER9()) {
+      masm.as_moduw(output, lhs, rhs);
+    } else {
+      masm.as_divwu(temp, lhs, rhs);
+      masm.as_mullw(temp, temp, rhs);
+      masm.as_subf(output, temp, lhs);
+    }
   }
 
   masm.as_extsw(output, output);
@@ -1823,9 +1830,11 @@ void CodeGenerator::visitAsmJSLoadHeap(LAsmJSLoadHeap* ins) {
       masm.as_lhzx(ToRegister(output), HeapReg, scratch);
       break;
     case Scalar::Int32:
-    case Scalar::Uint32:
       masm.as_lwzx(ToRegister(output), HeapReg, scratch);
       masm.as_extsw(ToRegister(output), ToRegister(output));
+      break;
+    case Scalar::Uint32:
+      masm.as_lwzx(ToRegister(output), HeapReg, scratch);
       break;
     case Scalar::Float64:
       masm.as_lfdx(ToFloatRegister(output), HeapReg, scratch);
