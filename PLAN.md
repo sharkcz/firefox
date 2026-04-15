@@ -81,52 +81,60 @@ jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing we
 - SIMD jit-tests: **140/191 pass** (73%), 51 fail across 13 unique test files.
 - SIMD spec tests: **271/413 pass** (66%), 142 fail across 22 unique spec files.
 
-**SIMD failure categorization (jit-tests, 13 unique files, 51 variants):**
+**Comprehensive code audit (2026-04-15, 11 parallel review agents + ISA verification):**
 
-| Category | Tests | Variants | Error | Root Cause |
-|----------|-------|----------|-------|------------|
-| **Assertion: RegisterSets** | ad-hack-extra, ad-hack-simple-unops, simd_conversions (spec) | 10+ | `!this->has(reg)` at RegisterSets.h:910 | Double-adding a register to a set during SIMD register allocation. Both baseline and Ion. |
-| **MOZ_CRASH: visitWasmSelect** | select.js, simd_select (spec) | 5 | `unhandled type in visitWasmSelect!` at CodeGenerator-ppc64.cpp:1953 | Missing `MIRType::Simd128` case in `visitWasmSelect`. |
-| **Wrong result: min/max NaN** | ad-hack-simple-binops1 | 3 | `got 10000000000, expected NaN` | PPC64 min/max returns non-NaN when one operand is NaN. Wasm requires NaN propagation. |
-| **Wrong result: neg(-0)** | ad-hack-simple-binops2 | 5 | `got 1, expected -1` (baseline: `got NaN, expected 10000000000`) | Likely `negFloat32x4`/`negFloat64x2` not preserving -0 sign, or min/max -0 handling. |
-| **Wrong result: i64 mul** | ad-hack-simple-binops0 | 3 | `got 2n, expected 4n` | `i64x2.mul` producing wrong results under Ion. |
-| **Wrong result: store/dot** | ad-hack.js | 5 | `got 78, expected 2016` | First failure in comprehensive test, likely v128.store or dot product. |
-| **Wrong result: bitmask** | ion-analysis.js | 3 | `got 0, expected 4` | Bitmask extraction returning wrong value. Ion-only. |
-| **Wrong result: relaxed min/max** | bug1946618.js | 5 | `got 0, expected 65535` | Relaxed min/max NaN semantics. All tiers. |
-| **Wrong result: high bits** | volatile-high-bits-arm64.js | 3 | `got "0", expected "ffff2222ffff1111"` | High bits of SIMD register zeroed after scalar FP ops. Ion-only. |
-| **Wrong result: FMA** | relaxed-fma.js | 5 | `got 0, expected 1` | FMA/FNMA producing zero instead of fused result. |
-| **Wrong result: pmaddubsw** | pmaddubsw-x64-ion-codegen.js | 3 | `got 3590, expected 11` | `i16x8.dot_i8x16_i7x16_s` wrong result. Ion-only. |
-| **MOZ_CRASH: NYI** | simd_i32x4_dot (spec) | 1 | `NYI` at MacroAssembler-ppc64-inl.h:5635 | Unimplemented `dotInt8x16Int7x16AddToInt32x4`. |
-| **Non-PPC64** | non262/shell.js | 3 | Assertion counts | Likely upstream/non-SIMD. |
+All findings fact-checked against Power ISA and/or empirical C tests on PPC64 hardware. Agent claims that contradicted ISA behavior were rejected (3 of 6 agent "critical" findings were false positives in the first round).
 
-**SIMD spec test failures (22 unique files, 142 variants):**
+**SIMD bugs — active (causing test failures):**
 
-| Category | Spec Files | Root Cause |
-|----------|-----------|------------|
-| **Bit shift** | simd_i8x16_arith2, simd_i16x8_arith2, simd_i32x4_arith2 | Variable shift amounts wrong (e.g. `got [0,c0,0,1,...]` vs `[0,80,0,2,...]`) |
-| **ExtMul** | simd_i16x8_extmul_i8x16, simd_i32x4_extmul_i16x8, simd_i64x2_extmul_i32x4 | Extended multiply producing wrong lane results |
-| **ExtAddPairwise** | simd_i16x8_extadd_pairwise_i8x16, simd_i32x4_extadd_pairwise_i16x8 | Pairwise add wrong results |
-| **Dot product** | simd_i32x4_dot_i16x8 | NYI (`dotInt8x16Int7x16AddToInt32x4`) + assertion |
-| **Conversions** | simd_conversions | RegisterSets assertion crash |
-| **TruncSat** | simd_i32x4_trunc_sat_f64x2 | Float→int truncation wrong |
-| **Load/Store lane** | simd_load{8,16,32,64}_lane, simd_store{8,16,32,64}_lane | Scratch register exhaustion / assertion failures |
-| **Select** | simd_select | Missing Simd128 case in visitWasmSelect |
-| **Memory multi** | simd_memory-multi | Assertion failure |
-| **Lane ops** | simd_lane | `i8x16.swizzle` returning all zeros |
-| **Float min/max NaN** | (via harness errors) | `-0` and NaN not handled correctly in float ops |
+| # | Bug | File:Line | Verified | Impact |
+|---|-----|-----------|----------|--------|
+| S1 | **PushRegsInMask saves only 8/16 bytes for Simd128** — `stfd` saves scalar double but Simd128 needs full 128-bit save via `storeUnalignedSimd128` | MacroAssembler-ppc64.cpp:483 | Code review | HIGH — upper 64 bits lost on bailout/GC |
+| S2 | **Ion min/max calls 3-arg (no NaN fixup)** — CodeGenerator dispatches `F32x4Min`/`F32x4Max`/`F64x2Min`/`F64x2Max` to bare `xvminsp`/`xvmaxsp`. Wasm requires NaN propagation (5-arg version with temps). Lowering doesn't allocate temps. | CodeGenerator:2702,2728; Lowering:853 | ISA test | HIGH — NaN not propagated |
+| S3 | **pseudoMin/Max result in wrong register** — 2-arg `pseudoMinFloat32x4(rhs, lhsDest)` writes result to `rhs` via `xxsel`, but caller expects result in `lhsDest`. All 4 variants affected. | MacroAssembler-ppc64-inl.h:4693 | Code review | HIGH — wrong values |
+| S4 | **extAddPairwiseInt8x16/16x8 wrong algorithm** — computes `src[k]+src[k+8]` instead of adjacent-pair `src[2k]+src[2k+1]`. Uses widenLow+widenHigh+add (element-wise) instead of pairwise. | MacroAssembler-ppc64-inl.h:4441,4454 | Code review | HIGH — wrong results |
+| S5 | **I32x4DotI16x8S calls wrong function** — dispatches to `dotInt8x16Int7x16` (i8→i16 dot) instead of `widenDotInt16x8` (i16→i32 dot). `widenDotInt16x8` is NYI. | CodeGenerator:2800 | Code review | HIGH — wrong element widths |
+| S6 | **rotateRightSimd128 is a no-op** — `vsldoi` operates on `ScratchSimd128Reg` instead of `src`/VR0. Copies unmodified src to dest. | MacroAssembler-ppc64-inl.h:4904 | Code review | MEDIUM |
+| S7 | **Nested ScratchSimd128Scope** in `absInt8x16`/`absInt16x8`/`absInt32x4`, all `unsignedExtMul*` variants (8+ functions) — double-acquire of same scratch register. | MacroAssembler-ppc64-inl.h:4080+ | Code review | MEDIUM — assert in debug |
+| S8 | **concatAndRightShiftSimd128 wrong vsldoi operand order** — lhs/rhs swapped and shift amount should be `16-shift` | MacroAssembler-ppc64-inl.h:3710 | Code review | MEDIUM |
+| S9 | **MoveEmitter SpillSlotSize=8 but SIMD128 needs 16** — cycle-breaking `storeUnalignedSimd128` writes 16 bytes into 8-byte slot → stack overflow | MoveEmitter-ppc64.cpp:130 | Code review (ARM64 uses 16) | MEDIUM — stack corruption on move cycles |
+| S10 | **loadConstantSimd128 POWER8 clobber** — when `dest==ScratchSimd128Reg`, second `mtvsrd` clobbers first | MacroAssembler-ppc64-inl.h:3306 | Code review | LOW — rare case |
+| S11 | **unsignedTruncSatFloat64x2ToInt32x4 missing u32 saturation** — `fctiduz` gives u64, but only low 32 bits stored. Values > 2^32 truncate instead of saturating to 0xFFFFFFFF. | MacroAssembler-ppc64-inl.h:4526 | Code review | LOW |
+| S12 | **I64x2Mul in visitWasmBinarySimd128WithConstant corrupts constant** — restores lhs to ScratchSimd128Reg, overwriting the constant | CodeGenerator:2896 | Code review | LOW — constant path only |
 
-**Priority for fixing (by impact):**
-1. **RegisterSets assertion** — crashes multiple tests, affects baseline+Ion
-2. **visitWasmSelect Simd128** — trivial fix (add case)
-3. **Load/Store lane scratch exhaustion** — register pressure issue
-4. **Float min/max NaN propagation** — affects many operations
-5. **Bit shift correctness** — affects arith2 spec tests
-6. **ExtMul/ExtAddPairwise lane mapping** — LE element order
-7. **Bitmask extraction** — ion-analysis.js
-8. **High bits preservation** — volatile-high-bits test
-9. **FMA/dot product** — relaxed SIMD ops
+**Non-SIMD bugs found in audit:**
 
-**Total bugs fixed: 35+ across 26+ commits.**
+| # | Bug | File:Line | Verified | Impact |
+|---|-----|-----------|----------|--------|
+| N1 | **orPtr/xorPtr zero-extends Imm32 instead of sign-extending** — `andPtr` correctly sign-extends via `intptr_t` cast, but `orPtr`/`xorPtr` use `uint32_t`. `orPtr(Imm32(-1), reg)` only sets low 32 bits. | MacroAssembler-ppc64-inl.h:269,304 | Code review | LOW — may never be called with negative Imm32 |
+| N2 | **nearbyIntDouble uses frin for NearestTiesToEven** — `frin` rounds ties away from zero per ISA. IEEE 754 requires round-half-to-even. `nearbyInt(0.5)` → 1.0 instead of 0.0. | MacroAssembler-ppc64.cpp:875 | ISA manual | LOW — limited call sites |
+| N3 | **visitUDivOrMod lhs clobbered when output==lhs** — modulo writes to output before division reads lhs. No LIR constraint prevents output==lhs. | CodeGenerator:904 | Code review | LOW — depends on regalloc |
+| N4 | **visitAsmJSLoadHeap extsw on Uint32** — `lwzx` zero-extends, then `extsw` sign-extends. Values ≥ 0x80000000 become negative. | CodeGenerator:1828 | Code review | LOW — asm.js specific |
+
+**Latent encoding bugs (not yet triggered):**
+
+| # | Bug | File:Line | When triggered |
+|---|-----|-----------|----------------|
+| E1 | MDS-form mb field: `mb<<6` wrong for mb≥32 | Assembler-ppc64.cpp:746 | If rldcl/rldcr called with mb≥32 |
+| E2 | mfocrf FXM: raw CR# instead of one-hot mask | Assembler-ppc64.cpp:506 | Never called |
+| E3 | as_twi sign extension: negative si corrupts upper bits | Assembler-ppc64.cpp:1725 | Never called |
+
+**NYI stubs reachable from CodeGenerator (will MOZ_CRASH):**
+- `widenDotInt16x8` (needed for I32x4DotI16x8S)
+- `unsignedExtAddPairwiseInt8x16`, `unsignedExtAddPairwiseInt16x8`
+- `truncSatFloat64x2ToInt32x4`
+- `unsignedNarrowInt16x8`, `unsignedNarrowInt32x4`
+- Relaxed min/max 3-arg overloads
+
+**Priority for fixing:**
+1. **S1 (PushRegsInMask 128-bit save)** + **S9 (MoveEmitter slot size)** — infrastructure, affects all SIMD
+2. **S2 (Ion min/max NaN)** + **S3 (pseudoMin/Max dest)** — affects many float tests
+3. **S4 (extAddPairwise)** + **S5 (I32x4DotI16x8S wrong dispatch)** — wrong algorithms
+4. **S6-S8** — rotateRight, nested scratch, concatAndRightShift
+5. **NYI stubs** — implement widenDotInt16x8, unsigned narrow, truncSat
+6. **N1-N4** — non-SIMD, lower priority (all tests currently pass)
+
+**Total bugs found: 12 SIMD active + 4 non-SIMD + 3 latent encoding = 19 issues.**
 
 **Target:** PPC64LE initially. On LE, register lane order matches Wasm SIMD's LE convention — standard VSX loads/stores produce correct results without byte-swap. BE support may follow — key changes: LE lane mapping (`dw0 = lane 1, dw1 = lane 0`) reverses to (`dw0 = lane 0, dw1 = lane 1`), and xxpermdi DM values, xxspltw/xxinsertw lane index formulas would need adaptation.
 
