@@ -3739,16 +3739,14 @@ void MacroAssembler::rightShiftSimd128(Imm32 count, FloatRegister src,
 }
 
 void MacroAssembler::zeroExtend8x16To16x8(FloatRegister src, FloatRegister dest) {
-  widenLowInt8x16(src, dest);
-  // Mask each i16 lane with 0x00ff to clear sign-extended bits.
-  // Must use splatX8 (halfword splat), NOT splatX4 (word splat).
-  // splatX4(0xff) produces [0x000000ff]*4 which zeroes every other halfword.
-  ScratchSimd128Scope scratch(*this);
-  UseScratchRegisterScope temps(asMasm());
-  Register tmp = temps.Acquire();
-  movePtr(ImmWord(0xff), tmp);
-  splatX8(tmp, scratch);
-  bitwiseAndSimd128(scratch, dest);
+  // Unsigned widen low: interleave low bytes with zero bytes.
+  // On LE, vmrglb(zero, src) interleaves the low 8 bytes of src with zeros.
+  const uint8_t VR0 = 32, VR1 = 33;
+  as_xxlor_vsr(VR0, src.encoding(), src.encoding());
+  as_xxlxor(dest, dest, dest);  // dest = zero
+  as_xxlor_vsr(VR1, dest.encoding(), dest.encoding());
+  as_vmrglb(0, 1, 0);  // VR0 = merge_low(zero, src) = zero-extended
+  as_xxlor_vsr(dest.encoding(), VR0, VR0);
 }
 
 void MacroAssembler::zeroExtend8x16To32x4(FloatRegister src, FloatRegister dest) {
@@ -3762,14 +3760,13 @@ void MacroAssembler::zeroExtend8x16To64x2(FloatRegister src, FloatRegister dest)
 }
 
 void MacroAssembler::zeroExtend16x8To32x4(FloatRegister src, FloatRegister dest) {
-  widenLowInt16x8(src, dest);
-  // Mask out sign-extended bits for unsigned widen.
-  ScratchSimd128Scope scratch(*this);
-  UseScratchRegisterScope temps(asMasm());
-  Register tmp = temps.Acquire();
-  movePtr(ImmWord(0xffff), tmp);
-  splatX4(tmp, scratch);
-  bitwiseAndSimd128(scratch, dest);
+  // Unsigned widen low: interleave low halfwords with zero halfwords.
+  const uint8_t VR0 = 32, VR1 = 33;
+  as_xxlor_vsr(VR0, src.encoding(), src.encoding());
+  as_xxlxor(dest, dest, dest);
+  as_xxlor_vsr(VR1, dest.encoding(), dest.encoding());
+  as_vmrglh(0, 1, 0);
+  as_xxlor_vsr(dest.encoding(), VR0, VR0);
 }
 
 void MacroAssembler::zeroExtend16x8To64x2(FloatRegister src, FloatRegister dest) {
@@ -3778,13 +3775,13 @@ void MacroAssembler::zeroExtend16x8To64x2(FloatRegister src, FloatRegister dest)
 }
 
 void MacroAssembler::zeroExtend32x4To64x2(FloatRegister src, FloatRegister dest) {
-  widenLowInt32x4(src, dest);
-  ScratchSimd128Scope scratch(*this);
-  UseScratchRegisterScope temps(asMasm());
-  Register tmp = temps.Acquire();
-  movePtr(ImmWord(uint64_t(0xffffffff)), tmp);
-  splatX2(Register64(tmp), scratch);
-  bitwiseAndSimd128(scratch, dest);
+  // Unsigned widen low: interleave low words with zero words.
+  const uint8_t VR0 = 32, VR1 = 33;
+  as_xxlor_vsr(VR0, src.encoding(), src.encoding());
+  as_xxlxor(dest, dest, dest);
+  as_xxlor_vsr(VR1, dest.encoding(), dest.encoding());
+  as_vmrglw(0, 1, 0);
+  as_xxlor_vsr(dest.encoding(), VR0, VR0);
 }
 
 void MacroAssembler::reverseInt16x8(FloatRegister src, FloatRegister dest) {
@@ -4791,13 +4788,13 @@ void MacroAssembler::unsignedWidenLowInt8x16(FloatRegister src, FloatRegister de
 }
 
 void MacroAssembler::unsignedWidenHighInt8x16(FloatRegister src, FloatRegister dest) {
-  widenHighInt8x16(src, dest);
-  ScratchSimd128Scope scratch(*this);
-  UseScratchRegisterScope temps(asMasm());
-  Register tmp = temps.Acquire();
-  movePtr(ImmWord(0xff), tmp);
-  splatX8(tmp, scratch);
-  bitwiseAndSimd128(scratch, dest);
+  // Unsigned widen high: interleave high bytes with zero bytes.
+  const uint8_t VR0 = 32, VR1 = 33;
+  as_xxlor_vsr(VR0, src.encoding(), src.encoding());
+  as_xxlxor(dest, dest, dest);
+  as_xxlor_vsr(VR1, dest.encoding(), dest.encoding());
+  as_vmrghb(0, 1, 0);
+  as_xxlor_vsr(dest.encoding(), VR0, VR0);
 }
 
 void MacroAssembler::widenLowInt16x8(FloatRegister src, FloatRegister dest) {
@@ -4818,13 +4815,12 @@ void MacroAssembler::unsignedWidenLowInt16x8(FloatRegister src, FloatRegister de
 }
 
 void MacroAssembler::unsignedWidenHighInt16x8(FloatRegister src, FloatRegister dest) {
-  widenHighInt16x8(src, dest);
-  ScratchSimd128Scope scratch(*this);
-  UseScratchRegisterScope temps(asMasm());
-  Register tmp = temps.Acquire();
-  movePtr(ImmWord(0xffff), tmp);
-  splatX4(tmp, scratch);
-  bitwiseAndSimd128(scratch, dest);
+  const uint8_t VR0 = 32, VR1 = 33;
+  as_xxlor_vsr(VR0, src.encoding(), src.encoding());
+  as_xxlxor(dest, dest, dest);
+  as_xxlor_vsr(VR1, dest.encoding(), dest.encoding());
+  as_vmrghh(0, 1, 0);
+  as_xxlor_vsr(dest.encoding(), VR0, VR0);
 }
 
 void MacroAssembler::widenLowInt32x4(FloatRegister src, FloatRegister dest) {
@@ -4845,13 +4841,12 @@ void MacroAssembler::widenHighInt32x4(FloatRegister src, FloatRegister dest) {
 }
 
 void MacroAssembler::unsignedWidenHighInt32x4(FloatRegister src, FloatRegister dest) {
-  widenHighInt32x4(src, dest);
-  ScratchSimd128Scope scratch(*this);
-  UseScratchRegisterScope temps(asMasm());
-  Register tmp = temps.Acquire();
-  movePtr(ImmWord(uint64_t(0xffffffff)), tmp);
-  splatX2(Register64(tmp), scratch);
-  bitwiseAndSimd128(scratch, dest);
+  const uint8_t VR0 = 32, VR1 = 33;
+  as_xxlor_vsr(VR0, src.encoding(), src.encoding());
+  as_xxlxor(dest, dest, dest);
+  as_xxlor_vsr(VR1, dest.encoding(), dest.encoding());
+  as_vmrghw(0, 1, 0);
+  as_xxlor_vsr(dest.encoding(), VR0, VR0);
 }
 
 void MacroAssembler::pseudoMinFloat32x4(FloatRegister rhsOrRhsDest,
