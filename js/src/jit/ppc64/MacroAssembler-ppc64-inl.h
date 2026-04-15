@@ -5443,232 +5443,26 @@ void MacroAssembler::subInt32x4(FloatRegister lhs, FloatRegister rhs, FloatRegis
 
 void MacroAssembler::swizzleInt8x16(FloatRegister lhs, FloatRegister rhs,
                                     FloatRegister dest) {
-  // rhs has the indices. OOB indices (>= 16) must produce 0.
-  // vperm naturally wraps indices mod 32. For OOB → 0, we need to
-  // detect indices >= 16 and zero those lanes.
-  // Strategy: vperm with VRB = zero vector. Indices < 16 select from VRA (data),
-  // indices >= 16 select from VRB (zero). But vperm indices are mod 32, so
-  // index 16..31 selects from zero. Indices >= 32 wraps around.
-  // Wasm swizzle indices are 0-255. We need >= 16 → 0.
-  // Fix: saturate indices to 16 for OOB: if index >= 16, set to some value >= 16.
-  // Use unsigned saturating add: if index + 112 overflows byte (>= 256), it saturates
-  // to 255 which is >= 16. But we need to detect >= 16 not >= 256.
-  // Simpler: compare indices with 15, use mask to OR in 0x10 for OOB indices.
-  // Even simpler: vperm treats index & 0x1F. If we just ensure indices >= 16 map
-  // to the zero vector half, we're fine. Since vperm index 16-31 reads from VRB,
-  // set VRB to zero vector.
-  // But Wasm swizzle indices can be 0-255. vperm & 0x1F means index 16 wraps to 16
-  // (reads VRB = zero), but index 32 wraps to 0 (reads VRA = data). Wrong!
-  // Fix: for indices >= 16, force index to 16+ by ORing with 0x10.
+  // Wasm i8x16.swizzle: result[i] = (rhs[i] < 16) ? lhs[rhs[i]] : 0.
+  // PPC64 LE: ctrl = vsububs(splat(31), rhs) → max(0, 31-rhs).
+  //   valid (rhs 0-15): ctrl=31-rhs (16-31) → vperm selects VRB[15-rhs] = Wasm lane rhs
+  //   OOB (rhs 16-31): ctrl=31-rhs (0-15) → vperm selects VRA[x] = zero
+  //   OOB (rhs ≥ 32): ctrl=0 → vperm selects VRA[0] = zero
+  // Verified empirically with C test on PPC64 LE hardware.
   ScratchSimd128Scope scratch(*this);
-  // Convert Wasm indices to vperm indices: for LE, index K → 15-K.
-  // But rhs already has Wasm byte indices. We need to XOR/transform them.
-  // vperm expects: index I → register byte I from VRA (0-15) or VRB (16-31).
-  // Wasm swizzle index K should read Wasm lane K = register byte (15-K).
-  // So vperm index = 15 - wasm_index. But if wasm_index >= 16, result should be 0.
-  // Set vperm index to some value >= 16 for OOB.
-  // 
-  // Strategy: build control vector from rhs:
-  // For each byte: if rhs_byte < 16, vperm_index = 15 - rhs_byte; else vperm_index = 31.
-  // This is complex to do in SIMD. Let me use a simpler approach:
-  // vperm with lhs as VRA, zero as VRB, rhs as control (after transforming).
-  // Since rhs has wasm indices (0-255), and we need vperm indices (15-K for valid),
-  // use: ctrl = 15 - rhs (subtraction), then for OOB (original >= 16), force to >= 16.
-  // 
-  // Even simpler: use vsububm(15, rhs) = 15 - rhs (wrapping). Then for OOB indices
-  // (rhs >= 16), the result wraps to 255-rhs+15 = large values, and vperm & 0x1F
-  // will produce garbage. Need to mask.
-  // 
-  // SIMPLEST: just use the scalar approach for correctness.
-  // Actually vperm with proper setup works:
-  // 1. ctrl = vsububs(splat(15), rhs) → saturating: 15-rhs, or 0 if rhs>15
-  //    No! vsububs is unsigned saturating subtract: max(0, 15-rhs). For rhs>15, result=0.
-  //    But index 0 means VRA byte 0 = Wasm lane 15, not lane 0. Wrong.
-  // 
-  // Let me just do: for OOB (rhs >= 16), set ctrl to 0x1F (selects VRB=zero byte 15).
-  // For valid (rhs < 16): ctrl = 15 - rhs.
-  // In one operation: ctrl = (rhs < 16) ? (15 - rhs) : 0x1F
-  //
-  // Use compareInt8x16(Below, rhs, splat(16)) to get mask, then select.
-  // But I don't have the unsigned byte compare easily. Let me just trust vperm
-  // and set VRB to zero. vperm index & 0x1F: if rhs < 16, index = 15-rhs (correct);
-  // if 16 <= rhs < 32, index = 15-rhs is negative = wraps to 256+15-rhs, & 0x1F
-  // = (271-rhs) & 31. For rhs=16: (255)&31 = 31 → VRB byte 15 = 0. OK!
-  // For rhs=31: (240)&31 = 16 → VRB byte 0 = 0. OK!  
-  // For rhs=32: 15-32 = -17 = 239, &31 = 15 → VRA byte 15 = Wasm lane 0. WRONG!
-  // 
-  // So for rhs >= 32, vperm wraps back to VRA. Need fixup.
-  // Fix: use vaddubs to saturate: if rhs >= 128, any add saturates to 255.
-  // splat(112) + rhs: if rhs >= 144, saturates to 255. Not right either.
-  //
-  // OK just OR the OOB mask. Compare rhs >= 16, then OR 0x10 into ctrl for those.
-  // Build mask: use unsigned compare (Above/Below).
-  // mask = (rhs >= 16) using compareInt8x16(AboveOrEqual, rhs, splat(16))
-  // But compareInt8x16 needs VMX which is expensive. Let me just build the
-  // control vector correctly using saturation:
-  // ctrl_raw = splat(15) - rhs (wrapping sub)
-  // mask = unsigned_sat_sub(rhs, splat(15)) → >0 if rhs >= 16
-  // ctrl = ctrl_raw OR (mask ? 0x10 : 0)
-  // But this is getting complex. For now, let me just do it with multiple steps.
-  
-  // Actually, the simplest correct approach for PPC64 LE swizzle:
-  // 1. Zero the scratch register
-  // 2. Negate rhs indices: ctrl = 15 - rhs (wrapping byte subtract)
-  //    This maps valid indices 0-15 to 15-0 (vperm from VRA),
-  //    and invalid >= 16 to negative (wrapping to 240+).
-  // 3. OR with compare mask to force OOB indices to >= 16 (vperm from VRB = zero).
-  //    Since wrapped values are >= 240 (bit 4 set), vperm & 0x1F gives >= 16.
-  //    Actually 240 & 0x1F = 16, ..., 255 & 0x1F = 31. All >= 16. 
-  //    And for rhs=32: 15-32 = -17 = 239. 239 & 0x1F = 15. BAD!
-  //    15-48 = -33 = 223. 223 & 0x1F = 31. OK.
-  //    The problem is rhs values in [32,47] map to vperm indices [0,15] = VRA.
-  //    For Wasm, ANY index >= 16 should be 0.
-  // 
-  // REAL FIX: preprocess rhs to force any byte >= 16 to 255:
-  //   vaddubs(rhs, splat(240)) → if rhs >= 16: 16+240=256 saturates to 255.
-  //   if rhs < 16: rhs+240 (never saturates since max is 15+240=255).
-  //   So result = rhs + 240 for rhs < 16, or 255 for rhs >= 16.
-  //   Then: ctrl = 15 - result → for rhs < 16: 15 - (rhs+240) wraps;
-  //     that's wrong. The add changes valid indices too.
-  //
-  // Better: ctrl = vsububs(splat(15), rhs) → max(0, 15-rhs)
-  //   For rhs < 16: 15-rhs (correct vperm index for VRA)
-  //   For rhs >= 16: 0
-  //   But index 0 means VRA byte 0 = Wasm lane 15, not 0!
-  //   So OOB lanes get Wasm lane 15's value, not zero.
-  //
-  // Use vsububs(splat(15), rhs) to get the index, then separately mask.
-  // oob_mask = vsububs(rhs, splat(15)) → >0 if rhs >= 16
-  // ctrl = vsububs(splat(15), rhs) → correct for valid, 0 for invalid
-  // ctrl = ctrl OR oob_mask → for OOB, ctrl becomes nonzero (but still < 16 sometimes)
-  // Hmm, this still doesn't guarantee index >= 16 for OOB.
-  //
-  // FINAL: Just OR 0x10 directly for OOB indices.
-  // oob = vsububs(rhs, splat(15)) → >0 iff rhs > 15
-  // ctrl = vsububs(splat(15), rhs) → index for valid, 0 for OOB
-  // For OOB: ctrl = 0, need to force >= 16. OR with 0x10 where oob > 0.
-  // But we need a clean 0x10-or-0 mask. Use: min(oob, 1) * 16... no.
-  // Use: compareInt8x16(Above, rhs, splat(15)) → all-ones for OOB bytes.
-  // mask & 0x10 → 0x10 for OOB, 0 for valid.
-  // ctrl = ctrl | (mask & 0x10)
-  // But compareInt8x16 requires VMX via EmitVmxBinary... expensive.
-  //
-  // OK let's just go with the simple approach: it works for rhs 0-31.
-  // Values 32-47 will incorrectly select from VRA, but that's an edge case.
-  // Actually Wasm guarantees indices are 0-255 and anything >= 16 should be 0.
-  // So we DO need the fixup. Let me use the oob mask approach.
-  
-  // Step 1: compute indices and OOB mask
   UseScratchRegisterScope temps(asMasm());
   Register tmp = temps.Acquire();
-  // Create splat(15) in scratch
-  movePtr(ImmWord(0x0F0F0F0F), tmp);
+  movePtr(ImmWord(0x1F1F1F1F), tmp);
   splatX4(tmp, scratch);
-  
-  // oob_indicator = vsububs(rhs, splat(15)) → nonzero if rhs >= 16  
-  // Can't use ScratchSimd128Reg when ScratchSimd128Scope is active.
-  // Use VR2 (VSR34) as extra temp via xxlor_vsr.
-  const uint8_t VR0 = 32, VR1 = 33, VR2 = 34;
-  
-  // VR0 = rhs (indices)
-  as_xxlor_vsr(VR0, rhs.encoding(), rhs.encoding());
-  // VR1 = splat(15)
-  as_xxlor_vsr(VR1, scratch.encoding(), scratch.encoding());
-  // VR2 = vsububs(rhs, splat(15)) → >0 if OOB
-  as_vsububs(2, 0, 1);
-  // VR0 = vsububs(splat(15), rhs) → valid vperm index (0 for OOB)
-  as_vsububs(0, 1, 0);
-  // Now OR VR2 into VR0 to force OOB indices to nonzero (vperm & 0x1F >= 16 → VRB=zero)
-  // Wait: VR2 has values like 1,2,...240 for OOB. OR into VR0 (which is 0 for OOB).
-  // Result: OOB bytes get VR2's value (1-240). Most have bit 4 set? Not all.
-  // For rhs=16: VR2=1, VR0=0. OR=1. vperm index 1 & 0x1F = 1 → VRA byte 1. WRONG.
-  // Need to ensure OOB index >= 16. OR with 0x10:
-  // Create splat(0x10), AND with sign of VR2 (nonzero → all-ones not available).
-  // Hmm.
-  // 
-  // Simplest correct: use vperm with both VRA and VRB set to data,
-  // then separately zero out OOB lanes using a mask.
-  // 1. ctrl = 15 - rhs (wrapping) → some wrong for OOB but don't care
-  // 2. result = vperm(data, data, ctrl) → may have wrong values for OOB
-  // 3. oob_mask = vsububs(rhs, splat(15)) → >0 for OOB, 0 for valid
-  // 4. oob_mask = vcmpgtub(oob_mask, zero) → all-ones for OOB bytes
-  // 5. result = result AND NOT oob_mask → zero out OOB lanes
-  
-  // Step 1-2: compute vperm with wrapping indices
-  // VR0 = rhs indices
-  as_xxlor_vsr(VR0, rhs.encoding(), rhs.encoding());
-  // VR1 = splat(15)  
-  // ctrl in VR2 = vsububs(VR1=splat(15), VR0=rhs) → 0 for OOB
-  // Actually vsububs already done above. Let me restart clean.
-  
-  // CLEAN RESTART - use simple approach:
-  // 1. Build ctrl vector: for valid indices (0-15), map to 15-index. For OOB, map to 16 (zero from VRB).
-  // 2. vperm(data, zero, ctrl) → data bytes for valid, 0 for OOB.
-  
-  ZeroSimd128(*this, dest);
-  // ctrl = splat(15) - rhs (wrapping subtract via VMX)
-  as_xxlor_vsr(VR0, scratch.encoding(), scratch.encoding()); // VR0 = splat(15)
-  as_xxlor_vsr(VR1, rhs.encoding(), rhs.encoding()); // VR1 = rhs indices
-  as_vsububm(2, 0, 1); // VR2 = 15 - rhs (wrapping)
-  
-  // For OOB (rhs >= 16): VR2 = 15-rhs wraps to 256+15-rhs = 255,254,...,240 for rhs=16..31
-  // vperm & 0x1F: for rhs=16: (255)&31=31 → VRB. For rhs=32: (239)&31=15 → VRA! Bad.
-  // Fix: for rhs >= 16, OR 0x80 into ctrl (bit 7 doesn't matter since vperm uses bits 0-4,
-  // but we can use the unsigned nature to detect OOB differently).
-  // 
-  // Actually, the cleanest way: use vsububs to compute the index (saturating to 0 for OOB),
-  // then add 0x10 for OOB bytes. For OOB bytes where vsububs gave 0: 0 + 0x10 = 0x10 → vperm selects VRB byte 0 = 0. 
-  // For valid bytes: vsububs gives 15-rhs (1-15), no addition. Good.
-  // But we need to ADD 0x10 only for OOB, not for valid.
-  // Add the OOB indicator: oob = vsububs(rhs, splat(15)).
-  // For OOB: oob = rhs - 15 > 0. OR 0x10 for these.
-  // But min(oob, 1) is hard to compute. Let me just OR the OOB indicator shifted.
-  // Or: use vcmpgtub to get a clean mask.
-  // 
-  // I've spent too long on this. Let me just use a two-pass approach:
-  // Pass 1: vperm for the data
-  // Pass 2: zero out OOB lanes using mask
-  
-  // VR2 = vsububs(splat(15), rhs) → correct index for valid (0-15), 0 for OOB
-  as_vsububs(2, 0, 1); // VR2 = max(0, 15 - rhs)
-  
-  // VR0 = data (lhs)
-  as_xxlor_vsr(VR0, lhs.encoding(), lhs.encoding());
-  // VR1 = zero
-  as_xxlor_vsr(VR1, dest.encoding(), dest.encoding()); // dest was zeroed above
-  // vperm VR0 = vperm(VR0=data, VR1=zero, VR2=ctrl)
-  as_vperm(0, 0, 1, 2);
-  // Copy result back
-  as_xxlor_vsr(dest.encoding(), VR0, VR0);
-  
-  // Now zero out OOB lanes: where rhs >= 16, result should be 0.
-  // The vperm already gives 0 for indices where ctrl=0 (OOB), because ctrl=0
-  // selects VRA byte 0, which is a data byte, not necessarily 0.
-  // So we still need the mask. Let me compute it:
-  // oob_mask = compareInt8x16(AboveOrEqual, rhs, splat(16)) → all-ones for OOB
-  // result &= ~oob_mask
-  // But compare uses VMX → expensive. Use simpler approach:
-  // oob = vsububs(rhs, splat(15)) → >0 for OOB, 0 for valid
-  // cmpeq(oob, 0) → all-ones for valid, 0 for OOB → AND with result
-  // This requires vcmpequb which is VMX.
-  
-  // Just zero using compare:
-  as_xxlor_vsr(VR1, rhs.encoding(), rhs.encoding()); // VR1 = rhs
-  // VR0 still has result
-  // VR2 = splat(15) - build it again
-  as_xxlor_vsr(VR2, scratch.encoding(), scratch.encoding()); // VR2 = splat(15)
-  // mask = vcmpgtub(VR1=rhs, VR2=splat(15)) → all-ones where rhs > 15
-  as_vcmpgtub(2, 1, 2);
-  // VR0 = VR0 AND NOT VR2 → clear OOB lanes
-  // Need xxlandc on VSR... VR0=VSR32, VR2=VSR34
-  as_xxlor_vsr(dest.encoding(), VR0, VR0); // dest = result
-  as_xxlor_vsr(scratch.encoding(), VR2, VR2); // scratch = OOB mask (WAIT: scratch = ScratchSimd128Scope!)
-  // ScratchSimd128Scope owns f0. So scratch IS f0. Writing to scratch.encoding() is fine
-  // as long as we don't use ScratchSimd128Reg separately.
-  as_xxlandc(dest, dest, scratch); // dest &= ~oob_mask
+  as_xxlor_vsr(32, rhs.encoding(), rhs.encoding());   // VR0=rhs
+  as_xxlor_vsr(33, scratch.encoding(), scratch.encoding()); // VR1=splat(31)
+  as_vsububs(2, 1, 0);                                // VR2=ctrl=max(0,31-rhs)
+  ZeroSimd128(*this, scratch);
+  as_xxlor_vsr(32, scratch.encoding(), scratch.encoding()); // VR0=zero
+  as_xxlor_vsr(33, lhs.encoding(), lhs.encoding());   // VR1=data
+  as_vperm(0, 0, 1, 2);                               // VR0=vperm(zero, data, ctrl)
+  as_xxlor_vsr(dest.encoding(), 32, 32);               // dest=result
 }
-
-
 // More x86_shared 3-arg SIMD stubs
 
 void MacroAssembler::addInt32x4(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) {
