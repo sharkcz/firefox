@@ -12,6 +12,8 @@
 #include "jit/MIR-wasm.h"
 #include "jit/MIR.h"
 #include "jit/ppc64/Assembler-ppc64.h"
+#include "wasm/WasmFeatures.h"  // for wasm::ReportSimdAnalysis
+
 #include "jit/shared/Lowering-shared-inl.h"
 
 using namespace js;
@@ -907,10 +909,16 @@ void LIRGenerator::visitWasmShiftSimd128(MWasmShiftSimd128* ins) {
         MOZ_CRASH("Unexpected shift operation");
     }
     int32_t shiftCount = ins->rhs()->toConstant()->toInt32() & shiftCountMask;
+#ifdef DEBUG
+    js::wasm::ReportSimdAnalysis("shift -> constant shift");
+#endif
     auto* lir = new (alloc())
         LWasmConstantShiftSimd128(useRegisterAtStart(ins->lhs()), shiftCount);
     define(lir, ins);
   } else {
+#ifdef DEBUG
+    js::wasm::ReportSimdAnalysis("shift -> variable shift");
+#endif
     auto* lir = new (alloc()) LWasmVariableShiftSimd128(
         useRegisterAtStart(ins->lhs()), useRegisterAtStart(ins->rhs()));
     define(lir, ins);
@@ -967,17 +975,20 @@ static SimdConstant ReconstructShuffleBytes(const SimdShuffle& s) {
         return SimdConstant::CreateX16(bytes);
       }
       case SimdPermuteOp::REVERSE_16x8:
+        // Reverse bytes within each 16-bit lane: [1,0,3,2,5,4,...]
         for (int i = 0; i < 8; i++) {
-          bytes[i*2] = (7-i)*2; bytes[i*2+1] = (7-i)*2+1;
+          bytes[i*2] = i*2+1; bytes[i*2+1] = i*2;
         }
         return SimdConstant::CreateX16(bytes);
       case SimdPermuteOp::REVERSE_32x4:
+        // Reverse bytes within each 32-bit lane: [3,2,1,0,7,6,5,4,...]
         for (int i = 0; i < 4; i++)
-          for (int j = 0; j < 4; j++) bytes[i*4+j] = (3-i)*4+j;
+          for (int j = 0; j < 4; j++) bytes[i*4+j] = i*4+(3-j);
         return SimdConstant::CreateX16(bytes);
       case SimdPermuteOp::REVERSE_64x2:
-        for (int i = 0; i < 8; i++) bytes[i] = i+8;
-        for (int i = 8; i < 16; i++) bytes[i] = i-8;
+        // Reverse bytes within each 64-bit lane: [7,6,5,4,3,2,1,0,15,...]
+        for (int i = 0; i < 2; i++)
+          for (int j = 0; j < 8; j++) bytes[i*8+j] = i*8+(7-j);
         return SimdConstant::CreateX16(bytes);
       default:
         break;
@@ -1051,19 +1062,39 @@ static SimdConstant ReconstructShuffleBytes(const SimdShuffle& s) {
 void LIRGenerator::visitWasmShuffleSimd128(MWasmShuffleSimd128* ins) {
   MOZ_ASSERT(ins->type() == MIRType::Simd128);
   SimdShuffle s = ins->shuffle();
-  SimdConstant ctrl = ReconstructShuffleBytes(s);
-  // Handle operand swap: the analysis may swap lhs/rhs for certain patterns.
-  LAllocation lhs, rhs;
-  if (s.opd == SimdShuffle::Operand::BOTH_SWAPPED) {
-    lhs = useRegisterAtStart(ins->rhs());
-    rhs = useRegisterAtStart(ins->lhs());
-  } else {
-    lhs = useRegisterAtStart(ins->lhs());
-    rhs = useRegisterAtStart(ins->rhs());
+  switch (s.opd) {
+    case SimdShuffle::Operand::LEFT:
+    case SimdShuffle::Operand::RIGHT: {
+      // Single-operand permute: the analysis has identified that only one
+      // input matters (the other is zero or unused).
+      LAllocation src;
+      if (s.opd == SimdShuffle::Operand::LEFT) {
+        src = useRegisterAtStart(ins->lhs());
+      } else {
+        src = useRegisterAtStart(ins->rhs());
+      }
+      auto* lir =
+          new (alloc()) LWasmPermuteSimd128(src, *s.permuteOp, s.control);
+      define(lir, ins);
+      break;
+    }
+    case SimdShuffle::Operand::BOTH:
+    case SimdShuffle::Operand::BOTH_SWAPPED: {
+      SimdConstant ctrl = ReconstructShuffleBytes(s);
+      LAllocation lhs, rhs;
+      if (s.opd == SimdShuffle::Operand::BOTH_SWAPPED) {
+        lhs = useRegisterAtStart(ins->rhs());
+        rhs = useRegisterAtStart(ins->lhs());
+      } else {
+        lhs = useRegisterAtStart(ins->lhs());
+        rhs = useRegisterAtStart(ins->rhs());
+      }
+      auto* lir = new (alloc()) LWasmShuffleSimd128(
+          lhs, rhs, *s.shuffleOp, ctrl);
+      define(lir, ins);
+      break;
+    }
   }
-  auto* lir = new (alloc()) LWasmShuffleSimd128(
-      lhs, rhs, SimdShuffleOp::SHUFFLE_BLEND_8x16, ctrl);
-  define(lir, ins);
 }
 void LIRGenerator::visitWasmReplaceLaneSimd128(MWasmReplaceLaneSimd128* ins) {
   MOZ_ASSERT(ins->type() == MIRType::Simd128);
@@ -1096,7 +1127,47 @@ void LIRGenerator::visitWasmUnarySimd128(MWasmUnarySimd128* ins) {
                         LDefinition::BogusTemp());
   define(lir, ins);
 }
+bool LIRGeneratorPPC64::canFoldReduceSimd128AndBranch(wasm::SimdOp op) {
+  switch (op) {
+    case wasm::SimdOp::V128AnyTrue:
+    case wasm::SimdOp::I8x16AllTrue:
+    case wasm::SimdOp::I16x8AllTrue:
+    case wasm::SimdOp::I32x4AllTrue:
+    case wasm::SimdOp::I64x2AllTrue:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool LIRGeneratorPPC64::canEmitWasmReduceSimd128AtUses(
+    MWasmReduceSimd128* ins) {
+  if (!ins->canEmitAtUses()) {
+    return false;
+  }
+  if (ins->type() != MIRType::Int32) {
+    return false;
+  }
+  if (!canFoldReduceSimd128AndBranch(ins->simdOp())) {
+    return false;
+  }
+  MUseIterator iter(ins->usesBegin());
+  if (iter == ins->usesEnd()) {
+    return true;
+  }
+  MNode* node = iter->consumer();
+  if (!node->isDefinition() || !node->toDefinition()->isTest()) {
+    return false;
+  }
+  iter++;
+  return iter == ins->usesEnd();
+}
+
 void LIRGenerator::visitWasmReduceSimd128(MWasmReduceSimd128* ins) {
+  if (canEmitWasmReduceSimd128AtUses(ins)) {
+    emitAtUses(ins);
+    return;
+  }
   if (ins->type() == MIRType::Int64) {
     auto* lir = new (alloc())
         LWasmReduceSimd128ToInt64(useRegisterAtStart(ins->input()));

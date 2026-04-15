@@ -4731,12 +4731,14 @@ void MacroAssembler::convertFloat32x4ToFloat64x2(FloatRegister src,
 
 void MacroAssembler::unsignedNarrowInt16x8(FloatRegister lhs, FloatRegister rhs,
                                     FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI unsignedNarrowInt16x8");
+  // On LE, VMX pack swaps operand order vs Wasm convention.
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vpkshus), rhs, lhs, dest);
 }
 
 void MacroAssembler::unsignedNarrowInt32x4(FloatRegister lhs, FloatRegister rhs,
                                     FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI unsignedNarrowInt32x4");
+  // On LE, VMX pack swaps operand order vs Wasm convention.
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vpkswus), rhs, lhs, dest);
 }
 
 void MacroAssembler::widenLowInt8x16(FloatRegister src, FloatRegister dest) {
@@ -5240,19 +5242,25 @@ void MacroAssembler::bitmaskInt32x4(FloatRegister src, Register dest,
   UseScratchRegisterScope temps(asMasm());
   Register tmp = temps.Acquire();
   xs_li(dest, 0);
-  // Process each lane
+  // Process each lane: extract sign bit (bit 31 of 32-bit word).
+  // extractLaneInt32x4 may leave stale upper 32 bits, so clear them
+  // with rldicl before the 64-bit shift.
   extractLaneInt32x4(0, src, tmp);
+  as_rldicl(tmp, tmp, 0, 32);  // zero-extend to 64 bits
   x_srdi(tmp, tmp, 31);
   as_or_(dest, dest, tmp);
   extractLaneInt32x4(1, src, tmp);
+  as_rldicl(tmp, tmp, 0, 32);
   x_srdi(tmp, tmp, 31);
   x_sldi(tmp, tmp, 1);
   as_or_(dest, dest, tmp);
   extractLaneInt32x4(2, src, tmp);
+  as_rldicl(tmp, tmp, 0, 32);
   x_srdi(tmp, tmp, 31);
   x_sldi(tmp, tmp, 2);
   as_or_(dest, dest, tmp);
   extractLaneInt32x4(3, src, tmp);
+  as_rldicl(tmp, tmp, 0, 32);
   x_srdi(tmp, tmp, 31);
   x_sldi(tmp, tmp, 3);
   as_or_(dest, dest, tmp);
@@ -5654,13 +5662,18 @@ void MacroAssembler::subSatInt8x16(FloatRegister lhs, FloatRegister rhs, FloatRe
 void MacroAssembler::widenDotInt16x8(FloatRegister lhs, FloatRegister rhs,
                                      FloatRegister dest) {
   // i32x4.dot_i16x8_s: result[k] = lhs[2k]*rhs[2k] + lhs[2k+1]*rhs[2k+1]
-  // vmulesh gives even-indexed i16 products as i32.
-  // vmulosh gives odd-indexed i16 products as i32.
+  // vmulesh gives even-indexed (BE) i16 products as i32.
+  // vmulosh gives odd-indexed (BE) i16 products as i32.
   // Adding gives the dot product of adjacent pairs.
-  ScratchSimd128Scope scratch(*this);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulesh), lhs, rhs, dest);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulosh), lhs, rhs, scratch);
-  addInt32x4(dest, scratch, dest);
+  // Save operands to VR2/VR3 to handle dest==lhs or dest==rhs aliasing.
+  const uint8_t VR0 = 32, VR1 = 33, VR2 = 34, VR3 = 35;
+  as_xxlor_vsr(VR2, lhs.encoding(), lhs.encoding());
+  as_xxlor_vsr(VR3, rhs.encoding(), rhs.encoding());
+  as_vmulesh(0, 2, 3);
+  as_xxlor_vsr(VR1, VR0, VR0);  // VR1 = vmulesh result
+  as_vmulosh(0, 2, 3);           // VR0 = vmulosh result
+  as_vadduwm(0, 1, 0);           // VR0 = VR1 + VR0
+  as_xxlor_vsr(dest.encoding(), VR0, VR0);
 }
 
 

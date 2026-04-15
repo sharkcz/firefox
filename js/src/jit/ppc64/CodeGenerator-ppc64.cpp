@@ -3108,34 +3108,49 @@ void CodeGenerator::visitWasmPermuteSimd128(LWasmPermuteSimd128* ins) {
       break;
     }
     case SimdPermuteOp::SHIFT_LEFT_8x16: {
+      // Shifted-out positions must be zero. Use index 16+ to pick from zero.
       uint8_t shift = reinterpret_cast<const int8_t*>(ctrl.bytes())[0];
       for (int i = 0; i < 16; i++)
-        rawLanes[i] = (i >= shift) ? (i - shift) : 0;
-      break;
+        rawLanes[i] = (i >= shift) ? (i - shift) : (16 + i);
+      goto needsZeroRhs;
     }
     case SimdPermuteOp::SHIFT_RIGHT_8x16: {
       uint8_t shift = reinterpret_cast<const int8_t*>(ctrl.bytes())[0];
       for (int i = 0; i < 16; i++)
-        rawLanes[i] = (i + shift < 16) ? (i + shift) : 0;
-      break;
+        rawLanes[i] = (i + shift < 16) ? (i + shift) : (16 + i);
+      goto needsZeroRhs;
     }
     case SimdPermuteOp::REVERSE_16x8: {
+      // Reverse bytes within each 16-bit lane: [1,0,3,2,5,4,...]
       for (int i = 0; i < 8; i++) {
-        rawLanes[i * 2] = (7 - i) * 2;
-        rawLanes[i * 2 + 1] = (7 - i) * 2 + 1;
+        rawLanes[i * 2] = i * 2 + 1;
+        rawLanes[i * 2 + 1] = i * 2;
       }
       break;
     }
     case SimdPermuteOp::REVERSE_32x4: {
+      // Reverse bytes within each 32-bit lane: [3,2,1,0,7,6,5,4,...]
       for (int i = 0; i < 4; i++)
         for (int j = 0; j < 4; j++)
-          rawLanes[i * 4 + j] = (3 - i) * 4 + j;
+          rawLanes[i * 4 + j] = i * 4 + (3 - j);
       break;
     }
     case SimdPermuteOp::REVERSE_64x2: {
-      for (int i = 0; i < 8; i++) rawLanes[i] = i + 8;
-      for (int i = 8; i < 16; i++) rawLanes[i] = i - 8;
+      // Reverse bytes within each 64-bit lane: [7,6,5,4,3,2,1,0,15,...]
+      for (int i = 0; i < 2; i++)
+        for (int j = 0; j < 8; j++)
+          rawLanes[i * 8 + j] = i * 8 + (7 - j);
       break;
+    }
+    case SimdPermuteOp::ZERO_EXTEND_8x16_TO_16x8:
+    case SimdPermuteOp::ZERO_EXTEND_8x16_TO_32x4:
+    case SimdPermuteOp::ZERO_EXTEND_8x16_TO_64x2:
+    case SimdPermuteOp::ZERO_EXTEND_16x8_TO_32x4:
+    case SimdPermuteOp::ZERO_EXTEND_16x8_TO_64x2:
+    case SimdPermuteOp::ZERO_EXTEND_32x4_TO_64x2: {
+      const int8_t* bytes = reinterpret_cast<const int8_t*>(ctrl.bytes());
+      for (int i = 0; i < 16; i++) rawLanes[i] = bytes[i];
+      goto needsZeroRhs;
     }
     default: {
       // PERMUTE_8x16 and others: control has raw byte indices.
@@ -3145,6 +3160,32 @@ void CodeGenerator::visitWasmPermuteSimd128(LWasmPermuteSimd128* ins) {
     }
   }
   masm.shuffleInt8x16(rawLanes, src, src, dest);
+  return;
+
+  needsZeroRhs: {
+    // rawLanes has indices: 0-15 from src, 16+ from zero vector.
+    // Build vperm control, handling dest==src aliasing.
+    // Save src to VR0 first, then zero dest to use as zero vector.
+    int8_t ctrlBytes[16];
+    for (unsigned i = 0; i < 16; i++) {
+      uint8_t idx = rawLanes[i];
+      if (idx < 16) {
+        ctrlBytes[i] = 15 - idx;        // from VRA (= src)
+      } else {
+        ctrlBytes[i] = 47 - idx;        // from VRB (= zero)
+      }
+    }
+    ScratchSimd128Scope scratch(masm);
+    masm.loadConstantSimd128(SimdConstant::CreateX16(ctrlBytes), scratch);
+    const uint8_t VR0 = 32, VR1 = 33, VR2 = 34;
+    masm.as_xxlor_vsr(VR0, src.encoding(), src.encoding());   // VR0 = src
+    masm.as_xxlxor(dest, dest, dest);                          // dest = zero (safe: src saved)
+    masm.as_xxlor_vsr(VR1, dest.encoding(), dest.encoding()); // VR1 = zero
+    masm.as_xxlor_vsr(VR2, scratch.encoding(), scratch.encoding());
+    masm.as_vperm(0, 0, 1, 2);          // VR0 = vperm(VR0=src, VR1=zero, VR2=ctrl)
+    masm.as_xxlor_vsr(dest.encoding(), VR0, VR0);
+    return;
+  }
 }
 void CodeGenerator::visitWasmReplaceLaneSimd128(LWasmReplaceLaneSimd128* ins) {
   FloatRegister lhsDest = ToFloatRegister(ins->output());
@@ -3449,6 +3490,30 @@ void CodeGenerator::visitWasmReduceAndBranchSimd128(
   switch (ins->simdOp()) {
     case wasm::SimdOp::V128AnyTrue:
       masm.anyTrueSimd128(src, tmp);
+      break;
+    case wasm::SimdOp::I8x16AllTrue:
+      masm.allTrueInt8x16(src, tmp);
+      break;
+    case wasm::SimdOp::I16x8AllTrue:
+      masm.allTrueInt16x8(src, tmp);
+      break;
+    case wasm::SimdOp::I32x4AllTrue:
+      masm.allTrueInt32x4(src, tmp);
+      break;
+    case wasm::SimdOp::I64x2AllTrue:
+      masm.allTrueInt64x2(src, tmp);
+      break;
+    case wasm::SimdOp::I8x16Bitmask:
+      masm.bitmaskInt8x16(src, tmp, ScratchSimd128Reg);
+      break;
+    case wasm::SimdOp::I16x8Bitmask:
+      masm.bitmaskInt16x8(src, tmp, ScratchSimd128Reg);
+      break;
+    case wasm::SimdOp::I32x4Bitmask:
+      masm.bitmaskInt32x4(src, tmp, ScratchSimd128Reg);
+      break;
+    case wasm::SimdOp::I64x2Bitmask:
+      masm.bitmaskInt64x2(src, tmp, ScratchSimd128Reg);
       break;
     default:
       MOZ_CRASH("PPC64: NYI SIMD reduce-and-branch op");

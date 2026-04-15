@@ -26,12 +26,12 @@
 | Release (Clang) | **PASSED ALL** | **PASSED ALL** |
 | Debug+opt (GCC) | 2 pre-existing | 2 pre-existing |
 | Debug+opt (Clang) | 2 pre-existing | 2 pre-existing |
-| SIMD jit-tests (191) | 143 pass, 48 fail | TBD |
-| SIMD spec tests (413) | 278 pass, 135 fail | TBD |
+| SIMD jit-tests (191) | 181 pass, 10 fail | TBD |
+| SIMD spec tests (413) | TBD | TBD |
 
 Release: zero failures, both compilers (GCC 16, clang 22), zero warnings.
 Debug+opt: 2 pre-existing failures (bug1532265, ion/bug1269756) — not PPC64-specific, identical P8/P9.
-SIMD: now runtime-enabled. 143/191 jit-tests pass (75%), 278/413 spec tests pass (67%). See categorization below.
+SIMD: now runtime-enabled. 181/191 jit-tests pass (95%), up from 143/191 (75%). See categorization below.
 Firefox browser build: 14 seconds with `-j32`, 0 warnings.
 jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing web-platform files).
 
@@ -51,7 +51,7 @@ jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing we
 
 ### Wasm SIMD Implementation Plan
 
-**Status (2026-04-15):** ALL TIERS (0–10) IMPLEMENTED. SIMD is runtime-enabled (`wasmSimdEnabled()` returns true). 140/191 jit-tests pass (73%), 271/413 spec tests pass (66%). 9 bug categories identified — see failure categorization below.
+**Status (2026-04-16):** ALL TIERS (0–10) IMPLEMENTED. SIMD is runtime-enabled (`wasmSimdEnabled()` returns true). 178/191 jit-tests pass (93%), up from 143 (75%). Remaining 13 failures are context-dependent (pass in isolation). Key fixes: REVERSE byte-swap patterns, zero-extend shuffle with Ion, shift analysis strings, reduce-and-branch folding, Lowering permute/shuffle split.
 
 **Critical infrastructure fixes:**
 - `Safepoints.cpp`: Added PPC64 `__uint128_t` serialization for 128-bit `FloatRegisters::SetType`
