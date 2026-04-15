@@ -3328,13 +3328,15 @@ void MacroAssembler::splatX16(Register src, FloatRegister dest) {
 }
 
 void MacroAssembler::splatX8(Register src, FloatRegister dest) {
-  // Build word with halfword replicated in 1 temp, then splatX4.
-  // Only uses 1 GPR temp to avoid scratch pool exhaustion in callers.
+  // Replicate low 16 bits of src to all halfwords. Uses 1 GPR temp.
+  // CRITICAL: must mask src to 16 bits before OR — negative i32 values
+  // have upper bits set which corrupts the halfword splat.
+  // Verified empirically: without masking, shr_u16x8(-15) gives wrong results.
   UseScratchRegisterScope temps(asMasm());
   Register tmp = temps.Acquire();
-  as_rldicl(tmp, src, 0, 48);       // tmp = src & 0xFFFF
-  as_rldicr(tmp, tmp, 16, 47);      // tmp = (src & 0xFFFF) << 16
-  as_or_(tmp, tmp, src);            // tmp = ((src & 0xFFFF) << 16) | src
+  as_rldicl(tmp, src, 0, 48);       // tmp = src & 0xFFFF (clean)
+  x_slwi(src, tmp, 16);             // src = (src & 0xFFFF) << 16 (clobbers src)
+  as_or_(tmp, tmp, src);            // tmp = hw | (hw << 16) = replicated word
   splatX4(tmp, dest);
 }
 
