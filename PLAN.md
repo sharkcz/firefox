@@ -26,12 +26,12 @@
 | Release (Clang) | **PASSED ALL** | **PASSED ALL** |
 | Debug+opt (GCC) | 2 pre-existing | 2 pre-existing |
 | Debug+opt (Clang) | 2 pre-existing | 2 pre-existing |
-| SIMD jit-tests (191) | 140 pass, 51 fail | TBD |
-| SIMD spec tests (413) | 271 pass, 142 fail | TBD |
+| SIMD jit-tests (191) | 143 pass, 48 fail | TBD |
+| SIMD spec tests (413) | 278 pass, 135 fail | TBD |
 
 Release: zero failures, both compilers (GCC 16, clang 22), zero warnings.
 Debug+opt: 2 pre-existing failures (bug1532265, ion/bug1269756) — not PPC64-specific, identical P8/P9.
-SIMD: now runtime-enabled. 140/191 jit-tests pass (73%), 271/413 spec tests pass (66%). See categorization below.
+SIMD: now runtime-enabled. 143/191 jit-tests pass (75%), 278/413 spec tests pass (67%). See categorization below.
 Firefox browser build: 14 seconds with `-j32`, 0 warnings.
 jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing web-platform files).
 
@@ -78,8 +78,8 @@ jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing we
 
 **Test status (debug+opt build, 2026-04-15, SIMD runtime-enabled):**
 - Non-SIMD jit-tests: **PASSED ALL** (0 failures).
-- SIMD jit-tests: **140/191 pass** (73%), 51 fail across 13 unique test files.
-- SIMD spec tests: **271/413 pass** (66%), 142 fail across 22 unique spec files.
+- SIMD jit-tests: **143/191 pass** (75%), 48 fail across 12 unique test files.
+- SIMD spec tests: **278/413 pass** (67%), 135 fail across 21 unique spec files.
 
 **Comprehensive code audit (2026-04-15, 11 parallel review agents + ISA verification):**
 
@@ -102,22 +102,22 @@ All findings fact-checked against Power ISA and/or empirical C tests on PPC64 ha
 | S11 | **unsignedTruncSatFloat64x2ToInt32x4 missing u32 saturation** — `fctiduz` gives u64, but only low 32 bits stored. Values > 2^32 truncate instead of saturating to 0xFFFFFFFF. | MacroAssembler-ppc64-inl.h:4526 | Code review | LOW |
 | S12 | **I64x2Mul in visitWasmBinarySimd128WithConstant corrupts constant** — restores lhs to ScratchSimd128Reg, overwriting the constant | CodeGenerator:2896 | Code review | LOW — constant path only |
 
-**Non-SIMD bugs found in audit:**
+**Non-SIMD bugs — all FIXED and verified on hardware (2026-04-15):**
 
-| # | Bug | File:Line | Verified | Impact |
-|---|-----|-----------|----------|--------|
-| N1 | **orPtr/xorPtr zero-extends Imm32 instead of sign-extending** — `andPtr` correctly sign-extends via `intptr_t` cast, but `orPtr`/`xorPtr` use `uint32_t`. `orPtr(Imm32(-1), reg)` only sets low 32 bits. | MacroAssembler-ppc64-inl.h:269,304 | Code review | LOW — may never be called with negative Imm32 |
-| N2 | **nearbyIntDouble uses frin for NearestTiesToEven** — `frin` rounds ties away from zero per ISA. IEEE 754 requires round-half-to-even. `nearbyInt(0.5)` → 1.0 instead of 0.0. | MacroAssembler-ppc64.cpp:875 | ISA manual | LOW — limited call sites |
-| N3 | **visitUDivOrMod lhs clobbered when output==lhs** — modulo writes to output before division reads lhs. No LIR constraint prevents output==lhs. | CodeGenerator:904 | Code review | LOW — depends on regalloc |
-| N4 | **visitAsmJSLoadHeap extsw on Uint32** — `lwzx` zero-extends, then `extsw` sign-extends. Values ≥ 0x80000000 become negative. | CodeGenerator:1828 | Code review | LOW — asm.js specific |
+| # | Bug | Fix | Verified |
+|---|-----|-----|----------|
+| N1 | orPtr/xorPtr zero-extends Imm32 | Sign-extend via `intptr_t` cast, guard fast path with `imm.value >= 0` | Latent — no callers use negative Imm32 |
+| N2 | nearbyIntDouble frin (ties away from zero) | `fctid+fcfid` with exponent guard ≥2^52, fcpsgn for sign | 12/12 Wasm f64.nearest cases pass |
+| N3 | visitUDivOrMod output==lhs aliasing | Compute division first when `isDiv()` | 4/4 Ion udiv tests pass |
+| N4 | visitAsmJSLoadHeap extsw on Uint32 | Separate Uint32 case, no extsw | 4/4 Wasm i32.load tests pass |
 
-**Latent encoding bugs (not yet triggered):**
+**Latent encoding bugs — all FIXED and verified on hardware (2026-04-15):**
 
-| # | Bug | File:Line | When triggered |
-|---|-----|-----------|----------------|
-| E1 | MDS-form mb field: `mb<<6` wrong for mb≥32 | Assembler-ppc64.cpp:746 | If rldcl/rldcr called with mb≥32 |
-| E2 | mfocrf FXM: raw CR# instead of one-hot mask | Assembler-ppc64.cpp:506 | Never called |
-| E3 | as_twi sign extension: negative si corrupts upper bits | Assembler-ppc64.cpp:1725 | Never called |
+| # | Bug | Fix | Verified |
+|---|-----|-----|----------|
+| E1 | MDS-form mb field wrong for mb≥32 | Split: `((mb & 0x1f) << 6) \| (mb & 0x20)` | rldcl mb=32,48,56 all correct |
+| E2 | mfocrf FXM raw CR# instead of one-hot | `(1 << (7-crfs)) << 12` | CR0, CR1 GT fields read correctly |
+| E3 | as_twi negative si corrupts upper bits | Mask: `(uint16_t)si & 0xFFFF` | twi SI=-1 no trap/corruption |
 
 **NYI stubs reachable from CodeGenerator (will MOZ_CRASH):**
 - `widenDotInt16x8` (needed for I32x4DotI16x8S)
@@ -126,15 +126,14 @@ All findings fact-checked against Power ISA and/or empirical C tests on PPC64 ha
 - `unsignedNarrowInt16x8`, `unsignedNarrowInt32x4`
 - Relaxed min/max 3-arg overloads
 
-**Priority for fixing:**
+**Priority for fixing (remaining SIMD bugs):**
 1. **S1 (PushRegsInMask 128-bit save)** + **S9 (MoveEmitter slot size)** — infrastructure, affects all SIMD
 2. **S2 (Ion min/max NaN)** + **S3 (pseudoMin/Max dest)** — affects many float tests
 3. **S4 (extAddPairwise)** + **S5 (I32x4DotI16x8S wrong dispatch)** — wrong algorithms
 4. **S6-S8** — rotateRight, nested scratch, concatAndRightShift
 5. **NYI stubs** — implement widenDotInt16x8, unsigned narrow, truncSat
-6. **N1-N4** — non-SIMD, lower priority (all tests currently pass)
 
-**Total bugs found: 12 SIMD active + 4 non-SIMD + 3 latent encoding = 19 issues.**
+**Total bugs found in audit: 12 SIMD active + 4 non-SIMD (FIXED) + 3 latent encoding (FIXED) = 19 issues. 7 resolved, 12 SIMD remaining.**
 
 **Target:** PPC64LE initially. On LE, register lane order matches Wasm SIMD's LE convention — standard VSX loads/stores produce correct results without byte-swap. BE support may follow — key changes: LE lane mapping (`dw0 = lane 1, dw1 = lane 0`) reverses to (`dw0 = lane 0, dw1 = lane 1`), and xxpermdi DM values, xxspltw/xxinsertw lane index formulas would need adaptation.
 
@@ -648,9 +647,9 @@ Iterative bug fixing from test runs on real ppc64le hardware.
 **jit-test results — GCC release build (`obj-sm-release`): 0 failures.** Both POWER9 and POWER8 (via `MOZ_PPC64_FORCE_POWER8=1`).
 
 **jit-test results — clang debug+opt build (`obj-sm-dbgopt`):**
-- Non-SIMD: **PASSED ALL**. Ion bailout bugs all FIXED.
-- SIMD jit-tests (runtime-enabled): **140/191 pass** (73%), 51 fail across 13 unique test files.
-- SIMD spec tests (runtime-enabled): **271/413 pass** (66%), 142 fail across 22 unique spec files.
+- Non-SIMD: **PASSED ALL** (1060/1060 ion tests). Ion bailout bugs, nearbyInt rounding, UDivOrMod aliasing, AsmJS Uint32 load, encoding bugs all FIXED.
+- SIMD jit-tests (runtime-enabled): **143/191 pass** (75%), 48 fail across 12 unique test files.
+- SIMD spec tests (runtime-enabled): **278/413 pass** (67%), 135 fail across 21 unique spec files.
 - 2 pre-existing debug-only failures: bug1532265 (oomTest), ion/bug1269756. Not PPC64-specific.
 
 **jstest results (debug+opt):** PASS except pre-existing non-PPC64 regressions (JSPI feature flag, Intl locale data, RegExp unicode data).
