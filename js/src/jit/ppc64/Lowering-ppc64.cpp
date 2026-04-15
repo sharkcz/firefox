@@ -925,13 +925,13 @@ static SimdConstant ReconstructShuffleBytes(const SimdShuffle& s) {
         for (int i = 0; i < 16; i++) bytes[i] = i;
         return SimdConstant::CreateX16(bytes);
       case SimdPermuteOp::PERMUTE_32x4: {
-        const int32_t* w = s.control.asInt32x4();
+        const int32_t* w = reinterpret_cast<const int32_t*>(s.control.bytes());
         for (int i = 0; i < 4; i++)
           for (int j = 0; j < 4; j++) bytes[i*4+j] = w[i]*4+j;
         return SimdConstant::CreateX16(bytes);
       }
       case SimdPermuteOp::PERMUTE_16x8: {
-        const int16_t* h = s.control.asInt16x8();
+        const int16_t* h = reinterpret_cast<const int16_t*>(s.control.bytes());
         for (int i = 0; i < 8; i++) {
           int idx = h[i] & 0x7;
           bytes[i*2] = idx*2;
@@ -940,29 +940,29 @@ static SimdConstant ReconstructShuffleBytes(const SimdShuffle& s) {
         return SimdConstant::CreateX16(bytes);
       }
       case SimdPermuteOp::BROADCAST_8x16: {
-        int8_t lane = s.control.asInt8x16()[0];
+        int8_t lane = reinterpret_cast<const int8_t*>(s.control.bytes())[0];
         for (int i = 0; i < 16; i++) bytes[i] = lane;
         return SimdConstant::CreateX16(bytes);
       }
       case SimdPermuteOp::BROADCAST_16x8: {
-        int8_t lane = s.control.asInt8x16()[0];
+        int8_t lane = reinterpret_cast<const int8_t*>(s.control.bytes())[0];
         for (int i = 0; i < 8; i++) {
           bytes[i*2] = lane*2; bytes[i*2+1] = lane*2+1;
         }
         return SimdConstant::CreateX16(bytes);
       }
       case SimdPermuteOp::ROTATE_RIGHT_8x16: {
-        uint8_t shift = s.control.asInt8x16()[0];
+        uint8_t shift = reinterpret_cast<const int8_t*>(s.control.bytes())[0];
         for (int i = 0; i < 16; i++) bytes[i] = (i + shift) % 16;
         return SimdConstant::CreateX16(bytes);
       }
       case SimdPermuteOp::SHIFT_RIGHT_8x16: {
-        uint8_t shift = s.control.asInt8x16()[0];
+        uint8_t shift = reinterpret_cast<const int8_t*>(s.control.bytes())[0];
         for (int i = 0; i < 16; i++) bytes[i] = (i+shift < 16) ? (i+shift) : 0;
         return SimdConstant::CreateX16(bytes);
       }
       case SimdPermuteOp::SHIFT_LEFT_8x16: {
-        uint8_t shift = s.control.asInt8x16()[0];
+        uint8_t shift = reinterpret_cast<const int8_t*>(s.control.bytes())[0];
         for (int i = 0; i < 16; i++) bytes[i] = (i >= shift) ? (i-shift) : 0;
         return SimdConstant::CreateX16(bytes);
       }
@@ -990,7 +990,7 @@ static SimdConstant ReconstructShuffleBytes(const SimdShuffle& s) {
         // control[0] = suffix length. ARM64 uses 16-count as the EXT shift.
         // Reconstruct raw byte indices: EXT(rhs, lhs, 16-count) =
         // take (16-count) bytes from rhs end, then count bytes from lhs start.
-        uint8_t count = 16 - s.control.asInt8x16()[0];
+        uint8_t count = 16 - reinterpret_cast<const int8_t*>(s.control.bytes())[0];
         for (int i = 0; i < 16; i++) {
           int idx = i + count;
           bytes[i] = (idx < 16) ? (idx + 16) : (idx - 16);
@@ -999,13 +999,13 @@ static SimdConstant ReconstructShuffleBytes(const SimdShuffle& s) {
       }
       case SimdShuffleOp::BLEND_8x16: {
         // control has 0 (lhs) or -1 (rhs) per byte.
-        const int8_t* mask = s.control.asInt8x16();
+        const int8_t* mask = reinterpret_cast<const int8_t*>(s.control.bytes());
         for (int i = 0; i < 16; i++)
           bytes[i] = mask[i] ? (i + 16) : i;
         return SimdConstant::CreateX16(bytes);
       }
       case SimdShuffleOp::BLEND_16x8: {
-        const int16_t* mask = s.control.asInt16x8();
+        const int16_t* mask = reinterpret_cast<const int16_t*>(s.control.bytes());
         for (int i = 0; i < 8; i++) {
           int base = mask[i] ? (i * 2 + 16) : (i * 2);
           bytes[i * 2] = base;
