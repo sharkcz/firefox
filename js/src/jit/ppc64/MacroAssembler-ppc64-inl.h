@@ -3294,16 +3294,45 @@ void MacroAssembler::loadConstantSimd128(const SimdConstant& v,
     movePtr(ImmWord(data[0]), scratch2);
     as_mtvsrdd(dest, scratch1, scratch2);
   } else {
-    Register scratch = temps.Acquire();
-    // Load low doubleword into dest, high into scratch register,
-    // then merge with xxpermdi.
-    movePtr(ImmWord(data[0]), scratch);
-    as_mtvsrd(dest, scratch);
-    movePtr(ImmWord(data[1]), scratch);
-    as_mtvsrd(ScratchSimd128Reg, scratch);
-    // xxpermdi dm=0: dest = [high(xa), high(xb)] = [ScratchSimd128Reg[0], dest[0]]
-    // On LE, high doubleword = data[1], low doubleword = data[0].
-    as_xxpermdi(dest, ScratchSimd128Reg, dest, 0);
+    // P8: need 2 GPR temps to load both halves, then mtvsrd into two
+    // DIFFERENT FPRs. Use dest for data[1] and SecondScratchReg for
+    // intermediate.
+    Register scratch1 = temps.Acquire();
+    Register scratch2 = temps.Acquire();
+    movePtr(ImmWord(data[1]), scratch1);
+    movePtr(ImmWord(data[0]), scratch2);
+    // mtvsrd both halves into separate FPRs.
+    // If dest != ScratchSimd128Reg, use dest + ScratchSimd128Reg.
+    // If dest == ScratchSimd128Reg, we need a workaround.
+    if (dest != ScratchSimd128Reg) {
+      as_mtvsrd(dest, scratch1);
+      as_mtvsrd(ScratchSimd128Reg, scratch2);
+      as_xxpermdi(dest, dest, ScratchSimd128Reg, 0);
+    } else {
+      // dest IS f0. Use f1 as temporary — on PPC64, f1 is the first
+      // float arg register. In SIMD codegen context we can use it as
+      // scratch since the register allocator doesn't see emitted code.
+      // But that's fragile. Instead, use VR-based approach:
+      // mtvsrd writes to VSR0-31 (FPR space). We can only write to
+      // f0 (=dest). Save first half to VR2, load second half to f0.
+      as_mtvsrd(dest, scratch1);                                 // f0 = data[1]
+      const uint8_t VR2 = 34;
+      as_xxlor_vsr(VR2, dest.encoding(), dest.encoding());      // VR2 = data[1]
+      as_mtvsrd(dest, scratch2);                                 // f0 = data[0]
+      // f0.dw0 = data[0], VR2.dw0 = data[1]. Need [data[1], data[0]] in BE.
+      // Emit raw xxpermdi for VSR34, VSR0: DM=0 → [VSR34.dw0, VSR0.dw0].
+      // xxpermdi XT,XA,XB,DM encoding: majorOp=60, XT=target, XA/XB sources.
+      // For XT=dest(VSR0), XA=VR2(VSR34), XB=dest(VSR0), DM=0:
+      uint32_t xt = dest.encoding();      // 0 for f0
+      uint32_t xa = 34;                   // VSR34 = VR2
+      uint32_t xb = dest.encoding();      // 0 for f0
+      uint32_t dm = 0;
+      // xxpermdi encoding: [60 | XT[0:4] | XA[0:4] | XB[0:4] | DM | 10 | XA[5] | XB[5] | XT[5]]
+      uint32_t insn = (60u << 26) | ((xt & 0x1F) << 21) | ((xa & 0x1F) << 16) |
+                      ((xb & 0x1F) << 11) | (dm << 8) | (10u << 3) |
+                      ((xa >> 5) << 2) | ((xb >> 5) << 1) | (xt >> 5);
+      writeInst(insn);
+    }
   }
 }
 
