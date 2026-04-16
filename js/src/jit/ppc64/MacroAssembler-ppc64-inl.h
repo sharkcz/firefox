@@ -3856,8 +3856,8 @@ void MacroAssembler::unsignedExtMulLowInt8x16(FloatRegister lhs,
                                               FloatRegister rhs,
                                               FloatRegister dest) {
   // Unsigned widen low bytes of lhs and rhs, then multiply.
-  // Use VR space: VR0=zero, VR1=lhs, VR2=rhs, VR3=widened_lhs, VR4=widened_rhs.
-  const uint8_t VR0 = 32, VR1 = 33, VR2 = 34, VR3 = 35, VR4 = 36;
+  // VR0=zero, VR1=lhs, VR2=rhs, VR3=widened_lhs, VR4=widened_rhs.
+  const uint8_t VR0 = 32, VR1 = 33, VR2 = 34;
   as_xxlxor(ScratchSimd128Reg, ScratchSimd128Reg, ScratchSimd128Reg);
   as_xxlor_vsr(VR0, ScratchSimd128Reg.encoding(),
                ScratchSimd128Reg.encoding());
@@ -3872,7 +3872,7 @@ void MacroAssembler::unsignedExtMulLowInt8x16(FloatRegister lhs,
 void MacroAssembler::unsignedExtMulHighInt8x16(FloatRegister lhs,
                                                FloatRegister rhs,
                                                FloatRegister dest) {
-  const uint8_t VR0 = 32, VR1 = 33, VR2 = 34, VR3 = 35, VR4 = 36;
+  const uint8_t VR0 = 32, VR1 = 33, VR2 = 34;
   as_xxlxor(ScratchSimd128Reg, ScratchSimd128Reg, ScratchSimd128Reg);
   as_xxlor_vsr(VR0, ScratchSimd128Reg.encoding(),
                ScratchSimd128Reg.encoding());
