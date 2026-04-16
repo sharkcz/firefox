@@ -845,18 +845,22 @@ void LIRGenerator::visitWasmAtomicBinopHeap(MWasmAtomicBinopHeap* ins) {
 
 // SIMD stubs
 void LIRGenerator::visitWasmTernarySimd128(MWasmTernarySimd128* ins) {
+#ifdef ENABLE_WASM_SIMD
   MOZ_ASSERT(ins->type() == MIRType::Simd128);
   auto* lir = new (alloc()) LWasmTernarySimd128(
       useRegisterAtStart(ins->v0()), useRegisterAtStart(ins->v1()),
       useRegisterAtStart(ins->v2()), LDefinition::BogusTemp(),
       ins->simdOp());
   define(lir, ins);
+#else
+  MOZ_CRASH("No SIMD");
+#endif
 }
 void LIRGenerator::visitWasmBinarySimd128(MWasmBinarySimd128* ins) {
+#ifdef ENABLE_WASM_SIMD
   MOZ_ASSERT(ins->type() == MIRType::Simd128);
   LDefinition temp0 = LDefinition::BogusTemp();
   LDefinition temp1 = LDefinition::BogusTemp();
-#ifdef ENABLE_WASM_SIMD
   if (ins->simdOp() == wasm::SimdOp::I64x2Mul ||
       ins->simdOp() == wasm::SimdOp::F32x4Min ||
       ins->simdOp() == wasm::SimdOp::F32x4Max ||
@@ -865,20 +869,27 @@ void LIRGenerator::visitWasmBinarySimd128(MWasmBinarySimd128* ins) {
     temp0 = tempSimd128();
     temp1 = tempSimd128();
   }
-#endif
   auto* lir = new (alloc()) LWasmBinarySimd128(
       useRegisterAtStart(ins->lhs()), useRegisterAtStart(ins->rhs()),
       temp0, temp1, ins->simdOp());
   define(lir, ins);
+#else
+  MOZ_CRASH("No SIMD");
+#endif
 }
 void LIRGenerator::visitWasmBinarySimd128WithConstant(
     MWasmBinarySimd128WithConstant* ins) {
+#ifdef ENABLE_WASM_SIMD
   MOZ_ASSERT(ins->type() == MIRType::Simd128);
   auto* lir = new (alloc()) LWasmBinarySimd128WithConstant(
       useRegisterAtStart(ins->lhs()), LDefinition::BogusTemp(), ins->rhs());
   define(lir, ins);
+#else
+  MOZ_CRASH("No SIMD");
+#endif
 }
 void LIRGenerator::visitWasmShiftSimd128(MWasmShiftSimd128* ins) {
+#ifdef ENABLE_WASM_SIMD
   MOZ_ASSERT(ins->type() == MIRType::Simd128);
   MOZ_ASSERT(ins->rhs()->type() == MIRType::Int32);
 
@@ -923,7 +934,11 @@ void LIRGenerator::visitWasmShiftSimd128(MWasmShiftSimd128* ins) {
         useRegisterAtStart(ins->lhs()), useRegisterAtStart(ins->rhs()));
     define(lir, ins);
   }
+#else
+  MOZ_CRASH("No SIMD");
+#endif
 }
+#ifdef ENABLE_WASM_SIMD
 // Helper: reconstruct raw Wasm byte lane indices from analyzed SimdShuffle.
 static SimdConstant ReconstructShuffleBytes(const SimdShuffle& s) {
   int8_t bytes[16];
@@ -1096,7 +1111,9 @@ void LIRGenerator::visitWasmShuffleSimd128(MWasmShuffleSimd128* ins) {
     }
   }
 }
+#endif  // ENABLE_WASM_SIMD
 void LIRGenerator::visitWasmReplaceLaneSimd128(MWasmReplaceLaneSimd128* ins) {
+#ifdef ENABLE_WASM_SIMD
   MOZ_ASSERT(ins->type() == MIRType::Simd128);
   if (ins->rhs()->type() == MIRType::Int64) {
     auto* lir = new (alloc()) LWasmReplaceInt64LaneSimd128(
@@ -1107,8 +1124,12 @@ void LIRGenerator::visitWasmReplaceLaneSimd128(MWasmReplaceLaneSimd128* ins) {
         useRegisterAtStart(ins->lhs()), useRegister(ins->rhs()));
     defineReuseInput(lir, ins, LWasmReplaceLaneSimd128::LhsIndex);
   }
+#else
+  MOZ_CRASH("No SIMD");
+#endif
 }
 void LIRGenerator::visitWasmScalarToSimd128(MWasmScalarToSimd128* ins) {
+#ifdef ENABLE_WASM_SIMD
   MOZ_ASSERT(ins->type() == MIRType::Simd128);
   if (ins->input()->type() == MIRType::Int64) {
     auto* lir =
@@ -1119,14 +1140,22 @@ void LIRGenerator::visitWasmScalarToSimd128(MWasmScalarToSimd128* ins) {
         new (alloc()) LWasmScalarToSimd128(useRegisterAtStart(ins->input()));
     define(lir, ins);
   }
+#else
+  MOZ_CRASH("No SIMD");
+#endif
 }
 void LIRGenerator::visitWasmUnarySimd128(MWasmUnarySimd128* ins) {
+#ifdef ENABLE_WASM_SIMD
   MOZ_ASSERT(ins->type() == MIRType::Simd128);
   auto* lir = new (alloc())
       LWasmUnarySimd128(useRegisterAtStart(ins->input()),
                         LDefinition::BogusTemp());
   define(lir, ins);
+#else
+  MOZ_CRASH("No SIMD");
+#endif
 }
+#ifdef ENABLE_WASM_SIMD
 bool LIRGeneratorPPC64::canFoldReduceSimd128AndBranch(wasm::SimdOp op) {
   switch (op) {
     case wasm::SimdOp::V128AnyTrue:
@@ -1162,8 +1191,10 @@ bool LIRGeneratorPPC64::canEmitWasmReduceSimd128AtUses(
   iter++;
   return iter == ins->usesEnd();
 }
+#endif  // ENABLE_WASM_SIMD
 
 void LIRGenerator::visitWasmReduceSimd128(MWasmReduceSimd128* ins) {
+#ifdef ENABLE_WASM_SIMD
   if (canEmitWasmReduceSimd128AtUses(ins)) {
     emitAtUses(ins);
     return;
@@ -1177,8 +1208,12 @@ void LIRGenerator::visitWasmReduceSimd128(MWasmReduceSimd128* ins) {
         new (alloc()) LWasmReduceSimd128(useRegisterAtStart(ins->input()));
     define(lir, ins);
   }
+#else
+  MOZ_CRASH("No SIMD");
+#endif
 }
 void LIRGenerator::visitWasmLoadLaneSimd128(MWasmLoadLaneSimd128* ins) {
+#ifdef ENABLE_WASM_SIMD
   LUse base = useRegisterAtStart(ins->base());
   LUse inputUse = useRegisterAtStart(ins->value());
   LAllocation memoryBase =
@@ -1186,8 +1221,12 @@ void LIRGenerator::visitWasmLoadLaneSimd128(MWasmLoadLaneSimd128* ins) {
                            : LGeneralReg(HeapReg);
   auto* lir = new (alloc()) LWasmLoadLaneSimd128(base, inputUse, memoryBase);
   define(lir, ins);
+#else
+  MOZ_CRASH("No SIMD");
+#endif
 }
 void LIRGenerator::visitWasmStoreLaneSimd128(MWasmStoreLaneSimd128* ins) {
+#ifdef ENABLE_WASM_SIMD
   LUse base = useRegisterAtStart(ins->base());
   LUse input = useRegisterAtStart(ins->value());
   LAllocation memoryBase =
@@ -1195,6 +1234,9 @@ void LIRGenerator::visitWasmStoreLaneSimd128(MWasmStoreLaneSimd128* ins) {
                            : LGeneralReg(HeapReg);
   auto* lir = new (alloc()) LWasmStoreLaneSimd128(base, input, memoryBase);
   add(lir, ins);
+#else
+  MOZ_CRASH("No SIMD");
+#endif
 }
 
 // LIRGeneratorShared stubs
