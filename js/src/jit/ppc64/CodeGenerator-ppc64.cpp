@@ -3552,6 +3552,7 @@ static inline wasm::MemoryAccessDesc DeriveMemoryAccessDesc(
 void CodeGenerator::visitWasmLoadLaneSimd128(LWasmLoadLaneSimd128* ins) {
   const MWasmLoadLaneSimd128* mir = ins->mir();
   Register memoryBase = ToRegister(ins->memoryBase());
+  Register ptr = ToRegister(ins->ptr());
   FloatRegister src = ToFloatRegister(ins->src());
   FloatRegister dest = ToFloatRegister(ins->output());
   UseScratchRegisterScope temps(masm);
@@ -3560,25 +3561,22 @@ void CodeGenerator::visitWasmLoadLaneSimd128(LWasmLoadLaneSimd128* ins) {
   switch (mir->laneSize()) {
     case 1:
       masm.wasmLoad(DeriveMemoryAccessDesc(mir->access(), Scalar::Int8),
-                    memoryBase, ToRegister(ins->ptr()), Register::Invalid(),
-                    AnyRegister(tmp));
+                    memoryBase, ptr, ptr, AnyRegister(tmp));
       masm.replaceLaneInt8x16(mir->laneIndex(), tmp, dest);
       break;
     case 2:
       masm.wasmLoad(DeriveMemoryAccessDesc(mir->access(), Scalar::Int16),
-                    memoryBase, ToRegister(ins->ptr()), Register::Invalid(),
-                    AnyRegister(tmp));
+                    memoryBase, ptr, ptr, AnyRegister(tmp));
       masm.replaceLaneInt16x8(mir->laneIndex(), tmp, dest);
       break;
     case 4:
       masm.wasmLoad(DeriveMemoryAccessDesc(mir->access(), Scalar::Int32),
-                    memoryBase, ToRegister(ins->ptr()), Register::Invalid(),
-                    AnyRegister(tmp));
+                    memoryBase, ptr, ptr, AnyRegister(tmp));
       masm.replaceLaneInt32x4(mir->laneIndex(), tmp, dest);
       break;
     case 8: {
       masm.wasmLoadI64(DeriveMemoryAccessDesc(mir->access(), Scalar::Int64),
-                       memoryBase, ToRegister(ins->ptr()), Register::Invalid(),
+                       memoryBase, ptr, ptr,
                        Register64(tmp));
       masm.replaceLaneInt64x2(mir->laneIndex(), Register64(tmp), dest);
       break;
@@ -3590,6 +3588,7 @@ void CodeGenerator::visitWasmLoadLaneSimd128(LWasmLoadLaneSimd128* ins) {
 void CodeGenerator::visitWasmStoreLaneSimd128(LWasmStoreLaneSimd128* ins) {
   const MWasmStoreLaneSimd128* mir = ins->mir();
   Register memoryBase = ToRegister(ins->memoryBase());
+  Register ptr = ToRegister(ins->ptr());
   FloatRegister src = ToFloatRegister(ins->src());
   UseScratchRegisterScope temps(masm);
   Register tmp = temps.Acquire();
@@ -3597,26 +3596,22 @@ void CodeGenerator::visitWasmStoreLaneSimd128(LWasmStoreLaneSimd128* ins) {
     case 1:
       masm.unsignedExtractLaneInt8x16(mir->laneIndex(), src, tmp);
       masm.wasmStore(DeriveMemoryAccessDesc(mir->access(), Scalar::Int8),
-                     AnyRegister(tmp), memoryBase, ToRegister(ins->ptr()),
-                     Register::Invalid());
+                     AnyRegister(tmp), memoryBase, ptr, ptr);
       break;
     case 2:
       masm.unsignedExtractLaneInt16x8(mir->laneIndex(), src, tmp);
       masm.wasmStore(DeriveMemoryAccessDesc(mir->access(), Scalar::Int16),
-                     AnyRegister(tmp), memoryBase, ToRegister(ins->ptr()),
-                     Register::Invalid());
+                     AnyRegister(tmp), memoryBase, ptr, ptr);
       break;
     case 4:
       masm.extractLaneInt32x4(mir->laneIndex(), src, tmp);
       masm.wasmStore(DeriveMemoryAccessDesc(mir->access(), Scalar::Int32),
-                     AnyRegister(tmp), memoryBase, ToRegister(ins->ptr()),
-                     Register::Invalid());
+                     AnyRegister(tmp), memoryBase, ptr, ptr);
       break;
     case 8:
       masm.extractLaneInt64x2(mir->laneIndex(), src, Register64(tmp));
       masm.wasmStoreI64(DeriveMemoryAccessDesc(mir->access(), Scalar::Int64),
-                        Register64(tmp), memoryBase, ToRegister(ins->ptr()),
-                        Register::Invalid());
+                        Register64(tmp), memoryBase, ptr, ptr);
       break;
     default:
       MOZ_CRASH("Unexpected lane size");

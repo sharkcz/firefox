@@ -3486,86 +3486,56 @@ void MacroAssembler::extractLaneFloat64x2(uint32_t lane, FloatRegister src,
 void MacroAssembler::replaceLaneInt8x16(unsigned lane, Register rhs,
                                         FloatRegister lhsDest) {
   MOZ_ASSERT(lane < 16);
-  // vinsertb is VMX (VR only). Use extract-modify-insert via GPR.
-  // Strategy: extract the 64-bit dword containing the lane, modify the byte
-  // in GPR, then insert the dword back.
-  UseScratchRegisterScope temps(asMasm());
-  ScratchSimd128Scope scratch128(*this);
-  Register tmp = temps.Acquire();
-  Register scratch = temps.Acquire();
-
-  unsigned dword = lane / 8;
-  unsigned byteInDword = lane % 8;
-
-  // Extract the target dword to GPR.
-  if (dword == 1) {
-    as_mfvsrd(tmp, lhsDest);
-  } else {
-    if (HasPOWER9()) {
-      as_mfvsrld(tmp, lhsDest);
+  {
+    // Extract dword, use rldimi to insert byte, write back.
+    // Only needs 1 GPR scratch.
+    UseScratchRegisterScope temps(asMasm());
+    ScratchSimd128Scope scratch128(*this);
+    Register tmp = temps.Acquire();
+    unsigned dword = lane / 8;
+    unsigned byteInDword = lane % 8;
+    if (dword == 1) {
+      as_mfvsrd(tmp, lhsDest);
     } else {
       as_xxpermdi(scratch128, lhsDest, lhsDest, 2);
       as_mfvsrd(tmp, scratch128);
     }
-  }
-  // Clear the target byte and insert rhs byte.
-  // rhs byte goes at GPR bit offset 8*byteInDword from LSB.
-  uint64_t mask = ~(uint64_t(0xFF) << (8 * byteInDword));
-  movePtr(ImmWord(mask), scratch);
-  as_and_(tmp, tmp, scratch);
-  as_rldicl(scratch, rhs, 0, 56);
-  if (byteInDword > 0) {
-    x_sldi(scratch, scratch, 8 * byteInDword);
-  }
-  as_or_(tmp, tmp, scratch);
-  // Write back the modified dword.
-  as_mtvsrd(scratch128, tmp);
-  if (dword == 1) {
-    // Modified dw0, keep dw1. dm=0b01: [scratch128.dw0, lhsDest.dw1]
-    as_xxpermdi(lhsDest, scratch128, lhsDest, 1);
-  } else {
-    // Modified dw1, keep dw0. dm=0b00: [lhsDest.dw0, scratch128.dw0]
-    as_xxpermdi(lhsDest, lhsDest, scratch128, 0);
+    // rldimi RT,RS,SH,MB: insert rotated RS bits into RT at positions MB..63-SH.
+    // Insert rhs byte at bit offset 8*byteInDword from LSB:
+    //   SH = 8*byteInDword, MB = 56 - 8*byteInDword
+    as_rldimi(tmp, rhs, 8 * byteInDword, 56 - 8 * byteInDword);
+    as_mtvsrd(scratch128, tmp);
+    if (dword == 1) {
+      as_xxpermdi(lhsDest, scratch128, lhsDest, 1);
+    } else {
+      as_xxpermdi(lhsDest, lhsDest, scratch128, 0);
+    }
   }
 }
 
 void MacroAssembler::replaceLaneInt16x8(unsigned lane, Register rhs,
                                         FloatRegister lhsDest) {
   MOZ_ASSERT(lane < 8);
-  // vinserth is VMX (VR only). Use GPR manipulation like replaceLaneInt8x16.
-  UseScratchRegisterScope temps(asMasm());
-  ScratchSimd128Scope scratch128(*this);
-  Register tmp = temps.Acquire();
-  Register scratch = temps.Acquire();
-
-  unsigned dword = lane / 4;
-  unsigned hwInDword = lane % 4;
-
-  if (dword == 1) {
-    as_mfvsrd(tmp, lhsDest);
-  } else {
-    if (HasPOWER9()) {
-      as_mfvsrld(tmp, lhsDest);
+  {
+    // Extract dword, rldimi to insert halfword, write back.
+    UseScratchRegisterScope temps(asMasm());
+    ScratchSimd128Scope scratch128(*this);
+    Register tmp = temps.Acquire();
+    unsigned dword = lane / 4;
+    unsigned hwInDword = lane % 4;
+    if (dword == 1) {
+      as_mfvsrd(tmp, lhsDest);
     } else {
       as_xxpermdi(scratch128, lhsDest, lhsDest, 2);
       as_mfvsrd(tmp, scratch128);
     }
-  }
-  uint64_t mask = ~(uint64_t(0xFFFF) << (16 * hwInDword));
-  movePtr(ImmWord(mask), scratch);
-  as_and_(tmp, tmp, scratch);
-  as_rldicl(scratch, rhs, 0, 48);
-  if (hwInDword > 0) {
-    x_sldi(scratch, scratch, 16 * hwInDword);
-  }
-  as_or_(tmp, tmp, scratch);
-  as_mtvsrd(scratch128, tmp);
-  if (dword == 1) {
-    // Modified dw0, keep dw1. dm=0b01: [scratch128.dw0, lhsDest.dw1]
-    as_xxpermdi(lhsDest, scratch128, lhsDest, 1);
-  } else {
-    // Modified dw1, keep dw0. dm=0b00: [lhsDest.dw0, scratch128.dw0]
-    as_xxpermdi(lhsDest, lhsDest, scratch128, 0);
+    as_rldimi(tmp, rhs, 16 * hwInDword, 48 - 16 * hwInDword);
+    as_mtvsrd(scratch128, tmp);
+    if (dword == 1) {
+      as_xxpermdi(lhsDest, scratch128, lhsDest, 1);
+    } else {
+      as_xxpermdi(lhsDest, lhsDest, scratch128, 0);
+    }
   }
 }
 
@@ -4583,7 +4553,10 @@ void MacroAssembler::unsignedConvertInt32x4ToFloat32x4(FloatRegister src,
 
 void MacroAssembler::convertInt32x4ToFloat64x2(FloatRegister src,
                                                 FloatRegister dest) {
-  // Extract low 2 i32 lanes, widen to i64, convert to f64, merge.
+  // Extract low 2 i32 lanes, convert to f64, merge.
+  // Save src to VR2 in case dest == src (writing dest clobbers src).
+  const uint8_t VR2 = 34;
+  as_xxlor_vsr(VR2, src.encoding(), src.encoding());
   UseScratchRegisterScope temps(asMasm());
   ScratchSimd128Scope scratch(*this);
   Register tmp = temps.Acquire();
@@ -4591,7 +4564,9 @@ void MacroAssembler::convertInt32x4ToFloat64x2(FloatRegister src,
   as_extsw(tmp, tmp);
   as_mtvsrd(dest, tmp);
   as_fcfid(dest, dest);
-  extractLaneInt32x4(1, src, tmp);
+  // Re-extract lane 1 from saved copy
+  as_xxlor_vsr(scratch.encoding(), VR2, VR2);
+  extractLaneInt32x4(1, scratch, tmp);
   as_extsw(tmp, tmp);
   as_mtvsrd(scratch, tmp);
   as_fcfid(scratch, scratch);
@@ -4600,6 +4575,8 @@ void MacroAssembler::convertInt32x4ToFloat64x2(FloatRegister src,
 
 void MacroAssembler::unsignedConvertInt32x4ToFloat64x2(FloatRegister src,
                                                         FloatRegister dest) {
+  const uint8_t VR2 = 34;
+  as_xxlor_vsr(VR2, src.encoding(), src.encoding());
   UseScratchRegisterScope temps(asMasm());
   ScratchSimd128Scope scratch(*this);
   Register tmp = temps.Acquire();
@@ -4607,7 +4584,8 @@ void MacroAssembler::unsignedConvertInt32x4ToFloat64x2(FloatRegister src,
   as_rldicl(tmp, tmp, 0, 32);
   as_mtvsrd(dest, tmp);
   as_fcfidu(dest, dest);
-  extractLaneInt32x4(1, src, tmp);
+  as_xxlor_vsr(scratch.encoding(), VR2, VR2);
+  extractLaneInt32x4(1, scratch, tmp);
   as_rldicl(tmp, tmp, 0, 32);
   as_mtvsrd(scratch, tmp);
   as_fcfidu(scratch, scratch);
@@ -4724,24 +4702,18 @@ void MacroAssembler::unsignedTruncFloat64x2ToInt32x4Relaxed(FloatRegister src,
 void MacroAssembler::convertFloat64x2ToFloat32x4(FloatRegister src,
                                                   FloatRegister dest) {
   // Convert 2 f64 lanes to 2 f32 lanes in the low half, zero the high half.
-  // xvcvdpsp narrows both doublewords, but puts results in BE words 0,2.
-  // On LE that's words 3,1. We need them in LE words 0,1.
+  // Save src to VR2 in case dest == src.
+  const uint8_t VR2 = 34;
+  as_xxlor_vsr(VR2, src.encoding(), src.encoding());
   ScratchSimd128Scope scratch(*this);
-  as_xvcvdpsp(scratch, src);
-  // Shuffle: need BE words 0,2 → BE words 2,3 (LE words 1,0).
-  // Use xxpermdi to rearrange + pack.
   ZeroSimd128(*this, dest);
-  // vpkuwum packs words from two vectors. But it's VMX.
-  // Simpler: use xxpermdi to get the words adjacent.
-  // xvcvdpsp result: BE[w0]=f32(d0), BE[w1]=0, BE[w2]=f32(d1), BE[w3]=0
-  // xxpermdi(dest, scratch, scratch, 2) swaps dwords:
-  //   BE[w0]=old_BE[w2]=f32(d1), BE[w1]=old_BE[w3]=0, BE[w2]=old_BE[w0]=f32(d0), BE[w3]=old_BE[w1]=0
-  // Now xxinsertw to move them? This is getting complex.
-  // Just use scalar conversion per lane.
-  extractLaneFloat64x2(0, src, scratch);
+  // Extract and convert each lane using the saved copy.
+  as_xxlor_vsr(scratch.encoding(), VR2, VR2);
+  extractLaneFloat64x2(0, scratch, scratch);
   as_xscvdpsp(scratch, scratch);
   as_xxinsertw(dest, scratch, 12);
-  extractLaneFloat64x2(1, src, scratch);
+  as_xxlor_vsr(scratch.encoding(), VR2, VR2);
+  extractLaneFloat64x2(1, scratch, scratch);
   as_xscvdpsp(scratch, scratch);
   as_xxinsertw(dest, scratch, 8);
 }
