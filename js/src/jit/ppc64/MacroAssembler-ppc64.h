@@ -307,20 +307,25 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     } else if (is_uintN(imm.value, 16)) {
       xs_li(dest, 0);
       as_ori(dest, dest, (uint16_t)imm.value);
+    } else if (is_intN((intptr_t)imm.value, 32)) {
+      // 32-bit signed: lis + ori (2 instructions).
+      xs_lis(dest, (int16_t)((uint32_t)imm.value >> 16));
+      if (imm.value & 0xFFFF) {
+        as_ori(dest, dest, (uint16_t)imm.value);
+      }
     } else {
-      // Pre-reserve space for all 8 instructions to avoid Vector
-      // reallocation reentrancy during oomTest (bug1532265).
-      m_buffer.ensureSpace(8 * sizeof(uint32_t));
-      BufferOffset bo = writeInst(NopInst);
-      writeInst(NopInst);
-      writeInst(NopInst);
-      writeInst(NopInst);
-      writeInst(NopInst);
-      writeInst(NopInst);
-      writeInst(NopInst);
-      writeInst(NopInst);
-      WriteLoad64Instructions((Instruction*)editSrc(bo), dest,
-                              (uint64_t)imm.value);
+      // Full 64-bit: GCC-style lis+ori+lis+ori+rldimi (5 instructions).
+      // No LR clobber, no embedded data — pure instruction sequence.
+      uint32_t lo32 = (uint32_t)(imm.value);
+      uint32_t hi32 = (uint32_t)(imm.value >> 32);
+      Register temp = (dest != SecondScratchReg) ? SecondScratchReg
+                                                 : SavedScratchRegister;
+      m_buffer.ensureSpace(5 * sizeof(uint32_t));
+      xs_lis(dest, (int16_t)(lo32 >> 16));
+      as_ori(dest, dest, lo32 & 0xFFFF);
+      xs_lis(temp, (int16_t)(hi32 >> 16));
+      as_ori(temp, temp, hi32 & 0xFFFF);
+      as_rldimi(dest, temp, 32, 0);
     }
   }
   void movePtr(ImmPtr imm, Register dest) {
