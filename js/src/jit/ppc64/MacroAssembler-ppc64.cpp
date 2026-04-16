@@ -379,7 +379,7 @@ void MacroAssemblerPPC64Compat::handleFailureWithHandlerTail(
 
   // Wasm catch.
   bind(&wasmCatch);
-  wasm::GenerateJumpToCatchHandler(asMasm(), StackPointer, r4, r5);
+  wasm::GenerateJumpToCatchHandler(asMasm(), StackPointer, r4, r5, r6);
 }
 
 void MacroAssembler::clampDoubleToUint8(FloatRegister input, Register output) {
