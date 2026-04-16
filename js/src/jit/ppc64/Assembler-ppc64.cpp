@@ -2071,10 +2071,42 @@ void Assembler::InsertIndexIntoTag(uint8_t* load, uint32_t index) {
 
 /* static */
 bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
-  // Rewrite the placeholder instruction(s) with a load from the pool.
-  // TODO: implement actual pool load patching.
-  MOZ_CRASH("PatchConstantPoolLoad: not yet implemented");
-  return false;
+  // Rewrite the 3 placeholder instructions with a pool load sequence:
+  //   [0] bcl 20,31,$+4       — LR = &inst[1]
+  //   [1] mflr rD             — rD = &inst[1]
+  //   [2] ld rD, offset(rD)   — load 64-bit value from pool
+  //
+  // The pool entry offset from inst[1] is:
+  //   (constPoolAddr + entryIndex*4) - &inst[1]
+  // Since constPoolAddr already includes the pool base offset from the
+  // shared buffer code, and entryIndex is encoded in the hint.
+
+  uint32_t* inst = (uint32_t*)loadAddr;
+
+  // Extract metadata from the placeholder instruction.
+  uint32_t hint = inst[0];
+  uint32_t index = hint & 0xFFFF;
+  uint32_t destReg = (hint >> 16) & 0x1F;
+  // uint32_t loadType = (hint >> 21) & 0x3;  // for future FPR/SIMD support
+
+  // Compute displacement: pool entry address relative to inst[1].
+  // inst[1] is where mflr puts the PC value.
+  int32_t displacement = (int32_t)((uint8_t*)constPoolAddr + index * 4 -
+                                   ((uint8_t*)loadAddr + 4));
+
+  // DS-form ld requires 4-byte aligned offset and 16-bit signed range.
+  MOZ_ASSERT((displacement & 0x3) == 0);
+  MOZ_ASSERT(displacement >= -32768 && displacement < 32768);
+
+  // [0] bcl 20,31,$+4
+  inst[0] = 0x42800005;
+  // [1] mflr rD
+  inst[1] = PPC_mfspr | (destReg << 21) | PPC_SPR(spr_lr);
+  // [2] ld rD, displacement(rD)
+  inst[2] = PPC_ld | (destReg << 21) | (destReg << 16) |
+            (displacement & 0xFFFC);
+
+  return false;  // return false = pool entry is not a branch
 }
 
 /* static */
