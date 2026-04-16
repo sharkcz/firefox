@@ -4724,10 +4724,21 @@ void MacroAssembler::convertFloat64x2ToFloat32x4(FloatRegister src,
 
 void MacroAssembler::convertFloat32x4ToFloat64x2(FloatRegister src,
                                                   FloatRegister dest) {
-  // Convert low 2 f32 lanes to 2 f64 lanes.
+  // Promote low 2 f32 lanes to 2 f64 lanes.
+  // Use xscvspdp (with NaN quieting) instead of xscvspdpn.
+  // Wasm spec requires signaling NaN → arithmetic (quiet) NaN.
+  // Save src in case dest == src.
+  const uint8_t VR2 = 34;
+  as_xxlor_vsr(VR2, src.encoding(), src.encoding());
   ScratchSimd128Scope scratch(*this);
-  extractLaneFloat32x4(0, src, scratch);
-  extractLaneFloat32x4(1, src, dest);
+  // Lane 0: BE word 3 = LE word 0
+  as_xxspltw(scratch, src, 3);
+  as_xscvspdp(scratch, scratch);
+  // Lane 1: BE word 2 = LE word 1 (use saved src)
+  as_xxlor_vsr(dest.encoding(), VR2, VR2);
+  as_xxspltw(dest, dest, 2);
+  as_xscvspdp(dest, dest);
+  // Merge: xxpermdi(dest, lane1_dw0, lane0_dw0, 0) in BE = [lane0, lane1] in LE
   as_xxpermdi(dest, dest, scratch, 0);
 }
 
