@@ -27,7 +27,7 @@
 | SIMD jit-tests (191) | **191/191 PASS** | **191/191 PASS** |
 | SIMD spec tests | **PASSED ALL** | **PASSED ALL** |
 
-Release + Debug+opt: zero failures on both POWER8 and POWER9.
+Release + Debug+opt: zero failures on both POWER8 and POWER9 (13,554 tests with WASM_SUPPORTS_HUGE_MEMORY).
 jstests: 21 JSPI failures only (non-PPC64, same on ARM64).
 Firefox browser build: 14 seconds with `-j32`, 0 warnings.
 jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing web-platform files).
