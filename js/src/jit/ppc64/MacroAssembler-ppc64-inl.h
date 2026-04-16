@@ -1710,8 +1710,9 @@ void MacroAssembler::branchInt64NotInPtrRange(Register64 src, Label* label) {
 }
 
 void MacroAssembler::branchUInt64NotInPtrRange(Register64 src, Label* label) {
-  Condition c = ma_cmp(src.reg, src.reg, Assembler::Signed);
-  ma_b(c, label);
+  // Branch if src >= 2^63 (sign bit set = out of signed ptr range).
+  as_cmpdi(src.reg, 0);
+  ma_b(Assembler::LessThan, label);
 }
 
 template <typename T>
@@ -3604,8 +3605,18 @@ void MacroAssembler::shuffleInt8x16(const uint8_t lanes[16], FloatRegister lhs,
 }
 
 void MacroAssembler::blendInt16x8(const uint16_t lanes[8], FloatRegister lhs,
-                           FloatRegister rhs, FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI blendInt16x8");
+                                  FloatRegister rhs, FloatRegister dest) {
+  // Build a byte mask from the halfword lane selectors, then xxsel.
+  int8_t mask[16];
+  for (int i = 0; i < 8; i++) {
+    int8_t val = lanes[i] ? -1 : 0;
+    mask[i * 2] = val;
+    mask[i * 2 + 1] = val;
+  }
+  ScratchSimd128Scope scratch(*this);
+  loadConstantSimd128(SimdConstant::CreateX16(mask), scratch);
+  // xxsel: XC=0→XA, XC=1→XB. mask=0→lhs, mask=-1→rhs.
+  as_xxsel(dest, lhs, rhs, scratch);
 }
 
 void MacroAssembler::laneSelectSimd128(FloatRegister mask, FloatRegister lhs,
@@ -3617,43 +3628,47 @@ void MacroAssembler::laneSelectSimd128(FloatRegister mask, FloatRegister lhs,
 }
 
 void MacroAssembler::interleaveHighInt8x16(FloatRegister lhs, FloatRegister rhs,
-                                    FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI interleaveHighInt8x16");
+                                           FloatRegister dest) {
+  // On LE, vmrghb(rhs, lhs) gives Wasm interleave_high.
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmrghb), rhs, lhs, dest);
 }
 
 void MacroAssembler::interleaveHighInt16x8(FloatRegister lhs, FloatRegister rhs,
-                                    FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI interleaveHighInt16x8");
+                                           FloatRegister dest) {
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmrghh), rhs, lhs, dest);
 }
 
 void MacroAssembler::interleaveHighInt32x4(FloatRegister lhs, FloatRegister rhs,
-                                    FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI interleaveHighInt32x4");
+                                           FloatRegister dest) {
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmrghw), rhs, lhs, dest);
 }
 
 void MacroAssembler::interleaveHighInt64x2(FloatRegister lhs, FloatRegister rhs,
-                                    FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI interleaveHighInt64x2");
+                                           FloatRegister dest) {
+  // xxpermdi DM=0: [XA.dw0, XB.dw0] = merge high dwords.
+  // On LE: dw0 = high Wasm lane (lane 1).
+  as_xxpermdi(dest, rhs, lhs, 0);
 }
 
 void MacroAssembler::interleaveLowInt8x16(FloatRegister lhs, FloatRegister rhs,
-                                   FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI interleaveLowInt8x16");
+                                          FloatRegister dest) {
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmrglb), rhs, lhs, dest);
 }
 
 void MacroAssembler::interleaveLowInt16x8(FloatRegister lhs, FloatRegister rhs,
-                                   FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI interleaveLowInt16x8");
+                                          FloatRegister dest) {
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmrglh), rhs, lhs, dest);
 }
 
 void MacroAssembler::interleaveLowInt32x4(FloatRegister lhs, FloatRegister rhs,
-                                   FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI interleaveLowInt32x4");
+                                          FloatRegister dest) {
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmrglw), rhs, lhs, dest);
 }
 
 void MacroAssembler::interleaveLowInt64x2(FloatRegister lhs, FloatRegister rhs,
-                                   FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI interleaveLowInt64x2");
+                                          FloatRegister dest) {
+  // xxpermdi DM=3: [XA.dw1, XB.dw1] = merge low dwords.
+  as_xxpermdi(dest, rhs, lhs, 3);
 }
 
 void MacroAssembler::concatAndRightShiftSimd128(FloatRegister lhs,
@@ -4966,8 +4981,8 @@ void MacroAssembler::minFloat32x4Relaxed(FloatRegister src,
 }
 
 void MacroAssembler::minFloat32x4Relaxed(FloatRegister lhs, FloatRegister rhs,
-                                  FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI minFloat32x4Relaxed");
+                                         FloatRegister dest) {
+  as_xvminsp(dest, lhs, rhs);
 }
 
 void MacroAssembler::maxFloat32x4Relaxed(FloatRegister src,
@@ -4976,8 +4991,8 @@ void MacroAssembler::maxFloat32x4Relaxed(FloatRegister src,
 }
 
 void MacroAssembler::maxFloat32x4Relaxed(FloatRegister lhs, FloatRegister rhs,
-                                  FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI maxFloat32x4Relaxed");
+                                         FloatRegister dest) {
+  as_xvmaxsp(dest, lhs, rhs);
 }
 
 void MacroAssembler::minFloat64x2Relaxed(FloatRegister src,
@@ -4986,8 +5001,8 @@ void MacroAssembler::minFloat64x2Relaxed(FloatRegister src,
 }
 
 void MacroAssembler::minFloat64x2Relaxed(FloatRegister lhs, FloatRegister rhs,
-                                  FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI minFloat64x2Relaxed");
+                                         FloatRegister dest) {
+  as_xvmindp(dest, lhs, rhs);
 }
 
 void MacroAssembler::maxFloat64x2Relaxed(FloatRegister src,
@@ -4996,8 +5011,8 @@ void MacroAssembler::maxFloat64x2Relaxed(FloatRegister src,
 }
 
 void MacroAssembler::maxFloat64x2Relaxed(FloatRegister lhs, FloatRegister rhs,
-                                  FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI maxFloat64x2Relaxed");
+                                         FloatRegister dest) {
+  as_xvmaxdp(dest, lhs, rhs);
 }
 
 void MacroAssembler::q15MulrInt16x8Relaxed(FloatRegister lhs,
@@ -5049,8 +5064,14 @@ void MacroAssembler::dotInt8x16Int7x16ThenAdd(FloatRegister lhs,
 // Additional SIMD stubs (arm64-only and x86/x64 patterns)
 
 void MacroAssembler::blendInt8x16(const uint8_t lanes[16], FloatRegister lhs,
-                           FloatRegister rhs, FloatRegister dest) {
-  MOZ_CRASH("PPC64 SIMD: NYI blendInt8x16");
+                                  FloatRegister rhs, FloatRegister dest) {
+  int8_t mask[16];
+  for (int i = 0; i < 16; i++) {
+    mask[i] = lanes[i] ? -1 : 0;
+  }
+  ScratchSimd128Scope scratch(*this);
+  loadConstantSimd128(SimdConstant::CreateX16(mask), scratch);
+  as_xxsel(dest, lhs, rhs, scratch);
 }
 
 void MacroAssembler::permuteInt16x8(const uint16_t lanes[8], FloatRegister src,
