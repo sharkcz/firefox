@@ -3372,24 +3372,24 @@ void MacroAssembler::splatX2(FloatRegister src, FloatRegister dest) {
 // VMX shift instructions read the shift count from EACH element independently,
 // so the count must be replicated to every byte/halfword/word as appropriate.
 static void SplatImm8(MacroAssembler& masm, Imm32 imm, FloatRegister dest) {
-  UseScratchRegisterScope temps(masm);
-  Register tmp = temps.Acquire();
-  masm.movePtr(ImmWord(uint32_t(imm.value) & 0xFF), tmp);
-  masm.splatX16(tmp, dest);
+  // Build splatted constant at compile time to avoid GPR scratch.
+  uint8_t val = uint8_t(imm.value);
+  int8_t bytes[16];
+  for (int i = 0; i < 16; i++) bytes[i] = val;
+  masm.loadConstantSimd128(SimdConstant::CreateX16(bytes), dest);
 }
 
 static void SplatImm16(MacroAssembler& masm, Imm32 imm, FloatRegister dest) {
-  UseScratchRegisterScope temps(masm);
-  Register tmp = temps.Acquire();
-  masm.movePtr(ImmWord(uint32_t(imm.value) & 0xFFFF), tmp);
-  masm.splatX8(tmp, dest);
+  uint16_t val = uint16_t(imm.value);
+  int16_t halfs[8];
+  for (int i = 0; i < 8; i++) halfs[i] = val;
+  masm.loadConstantSimd128(SimdConstant::CreateX8(halfs), dest);
 }
 
 static void SplatImm32(MacroAssembler& masm, Imm32 imm, FloatRegister dest) {
-  UseScratchRegisterScope temps(masm);
-  Register tmp = temps.Acquire();
-  masm.movePtr(ImmWord(uint32_t(imm.value)), tmp);
-  masm.splatX4(tmp, dest);
+  int32_t val = imm.value;
+  int32_t words[4] = {val, val, val, val};
+  masm.loadConstantSimd128(SimdConstant::CreateX4(words), dest);
 }
 
 // ===============================================================
