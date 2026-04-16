@@ -163,20 +163,21 @@ void TrapSitesForKind::checkInvariants(const uint8_t* codeBase) const {
     // `insnAddr`.  Find out what is actually there and check it matches.
     mozilla::Maybe<TrapMachineInsn> actual = SummarizeTrapInstruction(insnAddr);
     bool valid = actual.isSome() && actual.value() == expected;
-    if (!valid) {
-      uint32_t rawInsn = *(uint32_t*)insnAddr;
-      fprintf(stderr,
-              "TRAPSITE FAIL: expected=%-12s  "
-              "pcOffset=%-5u  addr=%p  rawInsn=0x%08x\n",
-              ToString(expected), pcOffset, insnAddr, rawInsn);
-      if (actual.isSome()) {
-        fprintf(stderr, "TRAPSITE FAIL: identified as %s\n",
-                ToString(actual.value()));
-      } else {
-        fprintf(stderr, "TRAPSITE FAIL: insn not identified (majorOp=%u)\n",
-                rawInsn >> 26);
-      }
-    }
+    // This is useful for diagnosing validation failures.
+    // if (!valid) {
+    //   uint32_t rawInsn = *(uint32_t*)insnAddr;
+    //   fprintf(stderr,
+    //           "TRAPSITE FAIL: expected=%-12s  "
+    //           "pcOffset=%-5u  addr=%p  rawInsn=0x%08x\n",
+    //           ToString(expected), pcOffset, insnAddr, rawInsn);
+    //   if (actual.isSome()) {
+    //     fprintf(stderr, "TRAPSITE FAIL: identified as %s\n",
+    //             ToString(actual.value()));
+    //   } else {
+    //     fprintf(stderr, "TRAPSITE FAIL: insn not identified (majorOp=%u)\n",
+    //             rawInsn >> 26);
+    //   }
+    // }
     MOZ_ASSERT(valid, "wasm trapsite does not reference a valid insn");
   }
 
