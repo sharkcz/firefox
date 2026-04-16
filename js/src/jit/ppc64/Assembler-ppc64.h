@@ -14,6 +14,7 @@
 #include "jit/shared/Assembler-shared.h"
 #include "jit/shared/Disassembler-shared.h"
 #include "jit/shared/IonAssemblerBuffer.h"
+#include "jit/shared/IonAssemblerBufferWithConstantPools.h"
 #include "wasm/WasmTypeDecls.h"
 
 namespace js {
@@ -1054,10 +1055,18 @@ class Operand {
   }
 };
 
-typedef js::jit::AssemblerBuffer<Instruction> PPCBuffer;
+typedef js::jit::AssemblerBufferWithConstantPools<4, Instruction, Assembler, 0>
+    PPCBuffer;
 
 class PPCBufferWithExecutableCopy : public PPCBuffer {
  public:
+  PPCBufferWithExecutableCopy(unsigned guardSize, unsigned headerSize,
+                              size_t instBufferAlign, size_t poolMaxOffset,
+                              unsigned pcBias, uint32_t alignFillInst,
+                              uint32_t nopFillInst, unsigned nopFill = 0)
+      : PPCBuffer(guardSize, headerSize, instBufferAlign, poolMaxOffset,
+                  pcBias, alignFillInst, nopFillInst, nopFill) {}
+
   void executableCopy(uint8_t* buffer) {
     if (this->oom()) {
       return;
@@ -1217,7 +1226,13 @@ class Assembler : public AssemblerShared {
   }
 
   Assembler()
-      : m_buffer(),
+      : m_buffer(/* guardSize */ 1, /* headerSize */ 1,
+                 /* instBufferAlign */ 8,
+                 /* poolMaxOffset */ 8192,
+                 /* pcBias */ 0,
+                 /* alignFillInst */ NopInst,
+                 /* nopFillInst */ NopInst,
+                 /* nopFill */ 0),
 #ifdef JS_JITSPEW
         printer(nullptr),
 #endif
@@ -1226,6 +1241,17 @@ class Assembler : public AssemblerShared {
   }
 
   void setUnlimitedBuffer() { m_buffer.setUnlimited(); }
+
+  // Constant pool callbacks required by AssemblerBufferWithConstantPools.
+  static void InsertIndexIntoTag(uint8_t* load, uint32_t index);
+  static bool PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr);
+  static void WritePoolGuard(BufferOffset branch, Instruction* inst,
+                             BufferOffset dest);
+  static void WritePoolHeader(uint8_t* start,
+                              js::jit::Pool* p, bool isNatural);
+  static void PatchShortRangeBranchToVeneer(PPCBuffer*, unsigned rangeIdx,
+                                            BufferOffset deadline,
+                                            BufferOffset veneer);
 
   static Condition InvertCondition(Condition cond);
   static DoubleCondition InvertCondition(DoubleCondition cond);

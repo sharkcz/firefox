@@ -2055,6 +2055,57 @@ void Assembler::processCodeLabels(uint8_t* rawCode) {
 //   [6..7] .quad VALUE     — 8-byte data
 // ========================================================================
 
+// ========================================================================
+// Constant pool callbacks (required by AssemblerBufferWithConstantPools).
+// These are stubs for now — constant pool loads are not yet used.
+// The pool infrastructure is active but no code emits pool entries yet.
+// ========================================================================
+
+/* static */
+void Assembler::InsertIndexIntoTag(uint8_t* load, uint32_t index) {
+  // Encode pool entry index into the instruction placeholder.
+  // For now, just store the index in the low 16 bits.
+  uint32_t* inst = (uint32_t*)load;
+  *inst = (*inst & 0xFFFF0000) | (index & 0xFFFF);
+}
+
+/* static */
+bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
+  // Rewrite the placeholder instruction(s) with a load from the pool.
+  // TODO: implement actual pool load patching.
+  MOZ_CRASH("PatchConstantPoolLoad: not yet implemented");
+  return false;
+}
+
+/* static */
+void Assembler::WritePoolGuard(BufferOffset branch, Instruction* inst,
+                               BufferOffset dest) {
+  // Emit an unconditional branch over the pool data.
+  int32_t offset = dest.getOffset() - branch.getOffset();
+  MOZ_ASSERT(JOffImm26::IsInRange(offset));
+  inst->setData(PPC_b | (offset & 0x03FFFFFC));
+}
+
+/* static */
+void Assembler::WritePoolHeader(uint8_t* start, Pool* p, bool isNatural) {
+  // Write pool identification header.
+  // Encode pool size and isNatural flag in a single 32-bit word.
+  uint32_t poolSize = p->getPoolSize();
+  uint32_t sizeInWords = (poolSize + 4 + 3) >> 2;  // header + data, in words
+  MOZ_ASSERT(sizeInWords < (1 << 15));
+  uint32_t header = (sizeInWords & 0x7FFF) | (isNatural ? (1 << 15) : 0) |
+                    0xFFFF0000;  // sentinel
+  *(uint32_t*)start = header;
+}
+
+/* static */
+void Assembler::PatchShortRangeBranchToVeneer(PPCBuffer*, unsigned rangeIdx,
+                                              BufferOffset deadline,
+                                              BufferOffset veneer) {
+  // PPC64 does not use short-range branch tracking (NumShortBranchRanges = 0).
+  MOZ_CRASH("PatchShortRangeBranchToVeneer: should not be called");
+}
+
 /* static */
 void Assembler::WriteLoad64Instructions(Instruction* inst0, Register reg,
                                         uint64_t value) {
