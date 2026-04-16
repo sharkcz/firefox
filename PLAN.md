@@ -9,26 +9,26 @@
 - **Reference backend:** LoongArch64 (LA64) -- 20 files, ~24,796 lines. Added post-FF86, 64-bit RISC with link register, closest architectural match.
 - **Remote test machine:** `tle@192.168.1.247` — Fedora 44, ppc64le, POWER9, 32 cores, 64GB RAM, GCC 16.0.1
 
-## Status (2026-04-15)
+## Status (2026-04-16)
 
 **SpiderMonkey JIT + Full Firefox: FULLY WORKING**
 
 **Browser benchmarks (POWER9):**
 - Speedometer 3.1: Runs to completion
-- JetStream 3.0: Runs to completion (Wasm SIMD implemented but not yet runtime-enabled)
+- JetStream 3.0: Runs to completion
 - Google Maps: Functional with full Wasm tiering
 
 **jit-test results (2026-04-16):**
 
 | Build | POWER9 | POWER8 (forced) |
 |-------|--------|-----------------|
-| Release (GCC) | **PASSED ALL** | TBD |
-| Debug+opt (GCC) | **PASSED ALL** | TBD |
-| SIMD jit-tests (191) | **191/191 PASS** | TBD |
-| SIMD spec tests | **PASSED ALL** | TBD |
+| Release (GCC) | **PASSED ALL** | **PASSED ALL** |
+| Debug+opt (GCC) | **PASSED ALL** | **PASSED ALL** |
+| SIMD jit-tests (191) | **191/191 PASS** | **191/191 PASS** |
+| SIMD spec tests | **PASSED ALL** | **PASSED ALL** |
 
-Release + Debug+opt: zero failures. All SIMD jit-tests and spec tests pass.
-jstests: 21 JSPI failures only (non-PPC64, WebAssembly.Suspending not available in SM shell).
+Release + Debug+opt: zero failures on both POWER8 and POWER9.
+jstests: 21 JSPI failures only (non-PPC64, same on ARM64).
 Firefox browser build: 14 seconds with `-j32`, 0 warnings.
 jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing web-platform files).
 
@@ -48,7 +48,7 @@ jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing we
 
 ### Wasm SIMD Implementation Plan
 
-**Status (2026-04-16):** ALL TIERS (0–10) IMPLEMENTED. SIMD is runtime-enabled (`wasmSimdEnabled()` returns true). 178/191 jit-tests pass (93%), up from 143 (75%). Remaining 13 failures are context-dependent (pass in isolation). Key fixes: REVERSE byte-swap patterns, zero-extend shuffle with Ion, shift analysis strings, reduce-and-branch folding, Lowering permute/shuffle split.
+**Status (2026-04-16):** ALL TIERS (0–10) IMPLEMENTED. SIMD is runtime-enabled. **191/191 jit-tests pass (100%)** on both POWER8 and POWER9. All SIMD spec tests pass. Code size optimized: movePtr uses GCC-style lis+ori+rldimi (5 insns, 20 bytes) instead of bcl+mflr+ld stanza (8 insns, 32 bytes).
 
 **Critical infrastructure fixes:**
 - `Safepoints.cpp`: Added PPC64 `__uint128_t` serialization for 128-bit `FloatRegisters::SetType`
