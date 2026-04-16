@@ -4155,30 +4155,33 @@ void MacroAssembler::absInt32x4(FloatRegister src, FloatRegister dest) {
 
 void MacroAssembler::absInt64x2(FloatRegister src, FloatRegister dest) {
   // No i64 max/abs instruction. Use GPR: abs = (x ^ (x>>63)) - (x>>63).
+  // Process each lane independently. Save src to VR2 to handle aliasing
+  // and avoid P8 extractLaneInt64x2(0) clobbering input via xxpermdi.
   UseScratchRegisterScope temps(asMasm());
   ScratchSimd128Scope scratch(*this);
   Register tmp = temps.Acquire();
   Register tmp2 = temps.Acquire();
-  // Save src in case dest aliases src.
-  FloatRegister input = src;
-  if (src == dest) {
-    moveSimd128(src, scratch);
-    input = scratch;
+  const uint8_t VR2 = 34;
+  as_xxlor_vsr(VR2, src.encoding(), src.encoding());
+  // Lane 1: extract from BE dw0 (no xxpermdi needed, safe).
+  as_mfvsrd(tmp, src);
+  as_sradi(tmp2, tmp, 63);
+  as_xor_(tmp, tmp, tmp2);
+  as_subf(tmp, tmp2, tmp);
+  as_mtvsrd(dest, tmp);     // dest.dw0 = abs(lane1)
+  // Lane 0: restore from VR2, extract from BE dw1.
+  as_xxlor_vsr(scratch.encoding(), VR2, VR2);
+  if (HasPOWER9()) {
+    as_mfvsrld(tmp, scratch);
+  } else {
+    as_xxpermdi(scratch, scratch, scratch, 2);
+    as_mfvsrd(tmp, scratch);
   }
-  // Process lane 0
-  extractLaneInt64x2(0, input, Register64(tmp));
   as_sradi(tmp2, tmp, 63);
   as_xor_(tmp, tmp, tmp2);
   as_subf(tmp, tmp2, tmp);
-  as_mtvsrd(dest, tmp);
-  // Process lane 1
-  extractLaneInt64x2(1, input, Register64(tmp));
-  as_sradi(tmp2, tmp, 63);
-  as_xor_(tmp, tmp, tmp2);
-  as_subf(tmp, tmp2, tmp);
-  as_mtvsrd(scratch, tmp);
-  // Merge
-  as_xxpermdi(dest, scratch, dest, 0);
+  as_mtvsrd(scratch, tmp);   // scratch.dw0 = abs(lane0)
+  as_xxpermdi(dest, dest, scratch, 0);
 }
 
 void MacroAssembler::leftShiftInt8x16(Imm32 count, FloatRegister src,
