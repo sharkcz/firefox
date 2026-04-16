@@ -5160,142 +5160,50 @@ void MacroAssembler::popcntInt8x16(FloatRegister src, FloatRegister dest) {
 }
 
 void MacroAssembler::bitmaskInt8x16(FloatRegister src, Register dest,
-                             FloatRegister temp) {
+                                    FloatRegister temp) {
   UseScratchRegisterScope temps(asMasm());
   Register tmp = temps.Acquire();
   xs_li(dest, 0);
-  // Process each lane
-  unsignedExtractLaneInt8x16(0, src, tmp);
-  x_srdi(tmp, tmp, 7);
-  as_or_(dest, dest, tmp);
-  unsignedExtractLaneInt8x16(1, src, tmp);
-  x_srdi(tmp, tmp, 7);
-  x_sldi(tmp, tmp, 1);
-  as_or_(dest, dest, tmp);
-  unsignedExtractLaneInt8x16(2, src, tmp);
-  x_srdi(tmp, tmp, 7);
-  x_sldi(tmp, tmp, 2);
-  as_or_(dest, dest, tmp);
-  unsignedExtractLaneInt8x16(3, src, tmp);
-  x_srdi(tmp, tmp, 7);
-  x_sldi(tmp, tmp, 3);
-  as_or_(dest, dest, tmp);
-  unsignedExtractLaneInt8x16(4, src, tmp);
-  x_srdi(tmp, tmp, 7);
-  x_sldi(tmp, tmp, 4);
-  as_or_(dest, dest, tmp);
-  unsignedExtractLaneInt8x16(5, src, tmp);
-  x_srdi(tmp, tmp, 7);
-  x_sldi(tmp, tmp, 5);
-  as_or_(dest, dest, tmp);
-  unsignedExtractLaneInt8x16(6, src, tmp);
-  x_srdi(tmp, tmp, 7);
-  x_sldi(tmp, tmp, 6);
-  as_or_(dest, dest, tmp);
-  unsignedExtractLaneInt8x16(7, src, tmp);
-  x_srdi(tmp, tmp, 7);
-  x_sldi(tmp, tmp, 7);
-  as_or_(dest, dest, tmp);
-  unsignedExtractLaneInt8x16(8, src, tmp);
-  x_srdi(tmp, tmp, 7);
-  x_sldi(tmp, tmp, 8);
-  as_or_(dest, dest, tmp);
-  unsignedExtractLaneInt8x16(9, src, tmp);
-  x_srdi(tmp, tmp, 7);
-  x_sldi(tmp, tmp, 9);
-  as_or_(dest, dest, tmp);
-  unsignedExtractLaneInt8x16(10, src, tmp);
-  x_srdi(tmp, tmp, 7);
-  x_sldi(tmp, tmp, 10);
-  as_or_(dest, dest, tmp);
-  unsignedExtractLaneInt8x16(11, src, tmp);
-  x_srdi(tmp, tmp, 7);
-  x_sldi(tmp, tmp, 11);
-  as_or_(dest, dest, tmp);
-  unsignedExtractLaneInt8x16(12, src, tmp);
-  x_srdi(tmp, tmp, 7);
-  x_sldi(tmp, tmp, 12);
-  as_or_(dest, dest, tmp);
-  unsignedExtractLaneInt8x16(13, src, tmp);
-  x_srdi(tmp, tmp, 7);
-  x_sldi(tmp, tmp, 13);
-  as_or_(dest, dest, tmp);
-  unsignedExtractLaneInt8x16(14, src, tmp);
-  x_srdi(tmp, tmp, 7);
-  x_sldi(tmp, tmp, 14);
-  as_or_(dest, dest, tmp);
-  unsignedExtractLaneInt8x16(15, src, tmp);
-  x_srdi(tmp, tmp, 7);
-  x_sldi(tmp, tmp, 15);
-  as_or_(dest, dest, tmp);
+  for (unsigned i = 0; i < 16; i++) {
+    unsignedExtractLaneInt8x16(i, src, tmp);
+    x_srdi(tmp, tmp, 7);
+    if (i > 0) {
+      x_sldi(tmp, tmp, i);
+    }
+    as_or_(dest, dest, tmp);
+  }
 }
 
 void MacroAssembler::bitmaskInt16x8(FloatRegister src, Register dest,
-                             FloatRegister temp) {
+                                    FloatRegister temp) {
   UseScratchRegisterScope temps(asMasm());
   Register tmp = temps.Acquire();
   xs_li(dest, 0);
-  // Process each lane
-  unsignedExtractLaneInt16x8(0, src, tmp);
-  x_srdi(tmp, tmp, 15);
-  as_or_(dest, dest, tmp);
-  unsignedExtractLaneInt16x8(1, src, tmp);
-  x_srdi(tmp, tmp, 15);
-  x_sldi(tmp, tmp, 1);
-  as_or_(dest, dest, tmp);
-  unsignedExtractLaneInt16x8(2, src, tmp);
-  x_srdi(tmp, tmp, 15);
-  x_sldi(tmp, tmp, 2);
-  as_or_(dest, dest, tmp);
-  unsignedExtractLaneInt16x8(3, src, tmp);
-  x_srdi(tmp, tmp, 15);
-  x_sldi(tmp, tmp, 3);
-  as_or_(dest, dest, tmp);
-  unsignedExtractLaneInt16x8(4, src, tmp);
-  x_srdi(tmp, tmp, 15);
-  x_sldi(tmp, tmp, 4);
-  as_or_(dest, dest, tmp);
-  unsignedExtractLaneInt16x8(5, src, tmp);
-  x_srdi(tmp, tmp, 15);
-  x_sldi(tmp, tmp, 5);
-  as_or_(dest, dest, tmp);
-  unsignedExtractLaneInt16x8(6, src, tmp);
-  x_srdi(tmp, tmp, 15);
-  x_sldi(tmp, tmp, 6);
-  as_or_(dest, dest, tmp);
-  unsignedExtractLaneInt16x8(7, src, tmp);
-  x_srdi(tmp, tmp, 15);
-  x_sldi(tmp, tmp, 7);
-  as_or_(dest, dest, tmp);
+  for (unsigned i = 0; i < 8; i++) {
+    unsignedExtractLaneInt16x8(i, src, tmp);
+    x_srdi(tmp, tmp, 15);
+    if (i > 0) {
+      x_sldi(tmp, tmp, i);
+    }
+    as_or_(dest, dest, tmp);
+  }
 }
 
 void MacroAssembler::bitmaskInt32x4(FloatRegister src, Register dest,
-                             FloatRegister temp) {
+                                    FloatRegister temp) {
   UseScratchRegisterScope temps(asMasm());
   Register tmp = temps.Acquire();
   xs_li(dest, 0);
-  // Process each lane: extract sign bit (bit 31 of 32-bit word).
-  // extractLaneInt32x4 may leave stale upper 32 bits, so clear them
-  // with rldicl before the 64-bit shift.
-  extractLaneInt32x4(0, src, tmp);
-  as_rldicl(tmp, tmp, 0, 32);  // zero-extend to 64 bits
-  x_srdi(tmp, tmp, 31);
-  as_or_(dest, dest, tmp);
-  extractLaneInt32x4(1, src, tmp);
-  as_rldicl(tmp, tmp, 0, 32);
-  x_srdi(tmp, tmp, 31);
-  x_sldi(tmp, tmp, 1);
-  as_or_(dest, dest, tmp);
-  extractLaneInt32x4(2, src, tmp);
-  as_rldicl(tmp, tmp, 0, 32);
-  x_srdi(tmp, tmp, 31);
-  x_sldi(tmp, tmp, 2);
-  as_or_(dest, dest, tmp);
-  extractLaneInt32x4(3, src, tmp);
-  as_rldicl(tmp, tmp, 0, 32);
-  x_srdi(tmp, tmp, 31);
-  x_sldi(tmp, tmp, 3);
-  as_or_(dest, dest, tmp);
+  for (unsigned i = 0; i < 4; i++) {
+    extractLaneInt32x4(i, src, tmp);
+    // extractLaneInt32x4 may leave stale upper 32 bits.
+    as_rldicl(tmp, tmp, 0, 32);
+    x_srdi(tmp, tmp, 31);
+    if (i > 0) {
+      x_sldi(tmp, tmp, i);
+    }
+    as_or_(dest, dest, tmp);
+  }
 }
 
 void MacroAssembler::bitmaskInt64x2(FloatRegister src, Register dest,
