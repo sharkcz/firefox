@@ -1940,7 +1940,7 @@ class Assembler : public AssemblerShared {
   static bool SupportsFloatingPoint() { return true; }
   static bool SupportsWasmSimd() { return true; }
   static bool SupportsUnalignedAccesses() { return true; }
-  static bool SupportsFastUnalignedFPAccesses() { return false; }
+  static bool SupportsFastUnalignedFPAccesses() { return true; }
   static bool SupportsFloat64To16() { return false; }
   static bool SupportsFloat32To16() { return false; }
   static bool HasRoundInstruction(RoundingMode mode) {
