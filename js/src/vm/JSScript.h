@@ -1609,9 +1609,7 @@ class BaseScript : public gc::TenuredCellWithNonGCPointer<uint8_t> {
              ScriptSourceObject* sourceObject, const SourceExtent& extent,
              uint32_t immutableFlags);
 
-  void setJitCodeRaw(uint8_t* code) {
-    setHeaderPtr(code);
-  }
+  void setJitCodeRaw(uint8_t* code) { setHeaderPtr(code); }
 
  public:
   static BaseScript* New(JSContext* cx, JS::Handle<JSFunction*> function,
