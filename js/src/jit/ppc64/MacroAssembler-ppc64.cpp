@@ -3327,8 +3327,14 @@ void MacroAssemblerPPC64Compat::wasmStoreImpl(
   }
 
   asMasm().memoryBarrierBefore(access.sync());
-  append(access, wasm::TrapMachineInsnForStore(Scalar::byteSize(access.type())),
-         FaultingCodeOffset(currentOffset()));
+  // Record trap site at the faulting memory instruction. For P8 Simd128
+  // store, the faulting instruction (stxvd2x) is after a byte-swap
+  // (xxpermdi), so we defer the trap site recording.
+  if (access.type() != Scalar::Simd128 || HasPOWER9()) {
+    append(access,
+           wasm::TrapMachineInsnForStore(Scalar::byteSize(access.type())),
+           FaultingCodeOffset(currentOffset()));
+  }
 
   switch (access.type()) {
     case Scalar::Int8:
@@ -3357,6 +3363,9 @@ void MacroAssemblerPPC64Compat::wasmStoreImpl(
         as_stxvx(value.fpu(), memoryBase, ptr);
       } else {
         as_xxpermdi(ScratchSimd128Reg, value.fpu(), value.fpu(), 2);
+        append(access,
+               wasm::TrapMachineInsnForStore(Scalar::byteSize(access.type())),
+               FaultingCodeOffset(currentOffset()));
         as_stxvd2x(ScratchSimd128Reg, memoryBase, ptr);
       }
       break;

@@ -1170,31 +1170,6 @@ bool IonCacheIRCompiler::emitCallInlinedGetterResult(
   MOZ_CRASH("Trial inlining not supported in Ion");
 }
 
-#ifdef DEBUG
-static void DebugValidateReceiver(uint64_t receiverBits) {
-  // Check that the receiver looks like a properly tagged object value.
-  // JSVAL_SHIFTED_TAG_OBJECT = 0x1FFFC << 47 = 0xFFFE000000000000
-  uint64_t tag = receiverBits >> 47;
-  uint64_t payload = receiverBits & ((uint64_t(1) << 47) - 1);
-  fprintf(
-      stderr, "[IC-RUNTIME] receiver raw=0x%016lx tag=0x%lx payload=0x%lx\n",
-      (unsigned long)receiverBits, (unsigned long)tag, (unsigned long)payload);
-  if (tag != 0x1FFFC) {
-    fprintf(stderr,
-            "[IC-RUNTIME] ERROR: receiver tag is 0x%lx, expected 0x1FFFC "
-            "(OBJECT)\n",
-            (unsigned long)tag);
-  }
-  if (payload != 0) {
-    // Check that payload looks like a valid object pointer by reading its first
-    // word (the Shape*).
-    uintptr_t* obj = (uintptr_t*)payload;
-    fprintf(stderr, "[IC-RUNTIME] obj=%p, obj[0](shape)=0x%lx\n", (void*)obj,
-            (unsigned long)obj[0]);
-  }
-}
-#endif
-
 bool IonCacheIRCompiler::emitCallNativeGetterResult(
     ValOperandId receiverId, uint32_t getterOffset, bool sameRealm,
     uint32_t nargsAndFlagsOffset) {

@@ -686,21 +686,6 @@ bool BaselineCacheIRCompiler::emitCallNativeGetterResult(
   // Load the callee in the scratch register.
   masm.loadPtr(getterAddr, scratch);
 
-#if defined(JS_CODEGEN_PPC64) && defined(DEBUG)
-  // Second runtime check: verify receiver still has OBJECT tag after
-  // stub frame entry and getter load. If this fails but check #1 passes,
-  // something between useValueRegister and here clobbered the receiver.
-  {
-    Label receiverOk2;
-    masm.push(r11);
-    masm.movePtr(receiver.valueReg(), r11);
-    masm.rshiftPtr(Imm32(47), r11);
-    masm.branchPtr(Assembler::Equal, r11, Imm32(0x1FFFC), &receiverOk2);
-    masm.breakpoint();
-    masm.bind(&receiverOk2);
-    masm.pop(r11);
-  }
-#endif
 
   masm.Push(receiver);
   masm.Push(scratch);

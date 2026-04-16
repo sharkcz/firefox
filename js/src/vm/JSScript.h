@@ -1563,12 +1563,7 @@ class BaseScript : public gc::TenuredCellWithNonGCPointer<uint8_t> {
   // Pointer to baseline->method()->raw(), ion->method()->raw(), a wasm jit
   // entry, the JIT's EnterInterpreter stub, or the lazy link stub. Must be
   // non-null (except on no-jit builds). This is stored in the cell header.
-  uint8_t* jitCodeRaw() const {
-    uint8_t* code = headerPtr();
-    MOZ_ASSERT(!code || uintptr_t(code) > 0x10000,
-               "jitCodeRaw: reading suspiciously small code pointer");
-    return code;
-  }
+  uint8_t* jitCodeRaw() const { return headerPtr(); }
 
  protected:
   // Multi-purpose value that changes type as the script warms up from lazy form
@@ -1615,10 +1610,6 @@ class BaseScript : public gc::TenuredCellWithNonGCPointer<uint8_t> {
              uint32_t immutableFlags);
 
   void setJitCodeRaw(uint8_t* code) {
-    // Catch corruption: jitCodeRaw must be either null or a valid code pointer.
-    // Small values (< 64KB) are never valid JIT code addresses.
-    MOZ_ASSERT(!code || uintptr_t(code) > 0x10000,
-               "setJitCodeRaw: suspiciously small code pointer");
     setHeaderPtr(code);
   }
 
