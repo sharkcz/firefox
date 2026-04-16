@@ -308,6 +308,9 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       xs_li(dest, 0);
       as_ori(dest, dest, (uint16_t)imm.value);
     } else {
+      // Pre-reserve space for all 8 instructions to avoid Vector
+      // reallocation reentrancy during oomTest (bug1532265).
+      m_buffer.ensureSpace(8 * sizeof(uint32_t));
       BufferOffset bo = writeInst(NopInst);
       writeInst(NopInst);
       writeInst(NopInst);

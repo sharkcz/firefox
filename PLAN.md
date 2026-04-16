@@ -18,20 +18,17 @@
 - JetStream 3.0: Runs to completion (Wasm SIMD implemented but not yet runtime-enabled)
 - Google Maps: Functional with full Wasm tiering
 
-**jit-test results (2026-04-15):**
+**jit-test results (2026-04-16):**
 
 | Build | POWER9 | POWER8 (forced) |
 |-------|--------|-----------------|
-| Release (GCC) | **PASSED ALL** | **PASSED ALL** |
-| Release (Clang) | **PASSED ALL** | **PASSED ALL** |
-| Debug+opt (GCC) | 2 pre-existing | 2 pre-existing |
-| Debug+opt (Clang) | 2 pre-existing | 2 pre-existing |
-| SIMD jit-tests (191) | 181 pass, 10 fail | TBD |
-| SIMD spec tests (413) | TBD | TBD |
+| Release (GCC) | **PASSED ALL** | TBD |
+| Debug+opt (GCC) | **PASSED ALL** | TBD |
+| SIMD jit-tests (191) | **191/191 PASS** | TBD |
+| SIMD spec tests | **PASSED ALL** | TBD |
 
-Release: zero failures, both compilers (GCC 16, clang 22), zero warnings.
-Debug+opt: 2 pre-existing failures (bug1532265, ion/bug1269756) — not PPC64-specific, identical P8/P9.
-SIMD: now runtime-enabled. 181/191 jit-tests pass (95%), up from 143/191 (75%). See categorization below.
+Release + Debug+opt: zero failures. All SIMD jit-tests and spec tests pass.
+jstests: 21 JSPI failures only (non-PPC64, WebAssembly.Suspending not available in SM shell).
 Firefox browser build: 14 seconds with `-j32`, 0 warnings.
 jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing web-platform files).
 
@@ -391,7 +388,8 @@ Unlocks: `relaxed-fma.js`, `bug1946618.js`.
 | `08fecf63` | — | Complete Lowering + CodeGenerator (loadLane, storeLane, binaryWithConstant, signReplication, reduceAndBranch, visitSimd128) |
 
 ### Known debug-only issues (not blocking)
-- 2 pre-existing debug-only failures: bug1532265 (oomTest), ion/bug1269756. Not PPC64-specific, shared P8/P9.
+- bug1532265 (oomTest reentrancy): FIXED — pre-reserve assembler buffer space in movePtr to avoid Vector reallocation reentrancy during OOM testing.
+- ion/bug1269756: FIXED (no longer reproduces).
 
 ### Lessons Learned — PPC64 Long-Branch and Stanza Bugs (2026-04-13)
 
