@@ -1807,6 +1807,10 @@ class Assembler : public AssemblerShared {
   // D is a 16-bit signed immediate; DX-form splits D across three instruction
   // fields (d0[16..25] ∥ d1[11..15] ∥ d2[31]).  No LR clobber, no RAS hazard.
   BufferOffset as_addpcis(Register rt, int16_t d);
+  // xxpermdi taking raw VSR numbers (0-63) — lets callers emit the combining
+  // step of a multi-VMX helper directly from VR-space staging slots into an
+  // FPR destination without an intermediate xxlor round-trip.
+  BufferOffset as_xxpermdi_vsr(uint8_t xt, uint8_t xa, uint8_t xb, uint8_t dm);
   BufferOffset as_vavgub(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vavguh(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmuluwm(uint8_t vrt, uint8_t vra, uint8_t vrb);

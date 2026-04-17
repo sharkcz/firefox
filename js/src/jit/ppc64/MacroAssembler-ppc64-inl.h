@@ -3889,46 +3889,77 @@ void MacroAssembler::unsignedExtMulHighInt16x8(FloatRegister lhs, FloatRegister 
 // bytes 8-15 — take vmulouw[0-7] and vmuleuw[0-7] (both DW1 in BE terms).
 // For High: take vmulouw[8-15] and vmuleuw[8-15] (both DW0).
 //
-// EmitVmxBinary saves lhs/rhs to VR0/VR1 before the VMX op, so
-// dest==rhs and dest==lhs aliasing are both handled. The f0 scratch is
-// untouched (EmitVmxBinary uses VSR32/33).
+// Shared VR staging: copy lhs→VR0, rhs→VR1 once, run both VMX products
+// (vmulosw→VR2, vmulesw→VR0), then combine with xxpermdi_vsr directly
+// into the dest FPR. 5 instructions total vs 9 with two EmitVmxBinary
+// round-trips. dest==lhs and dest==rhs aliasing are safe because lhs/rhs
+// are captured into VR0/VR1 before the first VMX op, and dest is only
+// written by the final xxpermdi.
+
+static void EmitExtMulInt32x4(MacroAssembler& masm, FloatRegister lhs,
+                              FloatRegister rhs, FloatRegister dest,
+                              void (*mulOdd)(Assembler&, uint8_t, uint8_t,
+                                             uint8_t),
+                              void (*mulEven)(Assembler&, uint8_t, uint8_t,
+                                              uint8_t),
+                              uint8_t dm) {
+  // VR0 (VSR32) and VR1 (VSR33) hold the staged lhs/rhs.
+  // VR2 (VSR34) and VR0 hold the two partial products.
+  masm.as_xxlor_vsr(32, lhs.encoding(), lhs.encoding());
+  masm.as_xxlor_vsr(33, rhs.encoding(), rhs.encoding());
+  mulOdd(static_cast<Assembler&>(masm), 2, 0, 1);   // VR2 = odd-word products
+  mulEven(static_cast<Assembler&>(masm), 0, 0, 1);  // VR0 = even-word products
+  masm.as_xxpermdi_vsr(dest.encoding(), 32, 34, dm);
+}
 
 void MacroAssembler::extMulLowInt32x4(FloatRegister lhs, FloatRegister rhs,
-                                 FloatRegister dest) {
-  ScratchSimd128Scope scratch(*this);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulosw), lhs, rhs, scratch);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulesw), lhs, rhs, dest);
-  // result.DW0 (bytes 8-15) = lane1 prod = dest.DW1
-  // result.DW1 (bytes 0-7)  = lane0 prod = scratch.DW1
-  as_xxpermdi(dest, dest, scratch, 3);
+                                      FloatRegister dest) {
+  EmitExtMulInt32x4(*this, lhs, rhs, dest,
+                    [](Assembler& a, uint8_t t, uint8_t x, uint8_t y) {
+                      a.as_vmulosw(t, x, y);
+                    },
+                    [](Assembler& a, uint8_t t, uint8_t x, uint8_t y) {
+                      a.as_vmulesw(t, x, y);
+                    },
+                    3);
 }
 
 void MacroAssembler::extMulHighInt32x4(FloatRegister lhs, FloatRegister rhs,
-                                 FloatRegister dest) {
-  ScratchSimd128Scope scratch(*this);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulosw), lhs, rhs, scratch);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulesw), lhs, rhs, dest);
-  // result.DW0 (bytes 8-15) = lane3 prod = dest.DW0
-  // result.DW1 (bytes 0-7)  = lane2 prod = scratch.DW0
-  as_xxpermdi(dest, dest, scratch, 0);
+                                       FloatRegister dest) {
+  EmitExtMulInt32x4(*this, lhs, rhs, dest,
+                    [](Assembler& a, uint8_t t, uint8_t x, uint8_t y) {
+                      a.as_vmulosw(t, x, y);
+                    },
+                    [](Assembler& a, uint8_t t, uint8_t x, uint8_t y) {
+                      a.as_vmulesw(t, x, y);
+                    },
+                    0);
 }
 
 void MacroAssembler::unsignedExtMulLowInt32x4(FloatRegister lhs,
                                               FloatRegister rhs,
                                               FloatRegister dest) {
-  ScratchSimd128Scope scratch(*this);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulouw), lhs, rhs, scratch);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmuleuw), lhs, rhs, dest);
-  as_xxpermdi(dest, dest, scratch, 3);
+  EmitExtMulInt32x4(*this, lhs, rhs, dest,
+                    [](Assembler& a, uint8_t t, uint8_t x, uint8_t y) {
+                      a.as_vmulouw(t, x, y);
+                    },
+                    [](Assembler& a, uint8_t t, uint8_t x, uint8_t y) {
+                      a.as_vmuleuw(t, x, y);
+                    },
+                    3);
 }
 
 void MacroAssembler::unsignedExtMulHighInt32x4(FloatRegister lhs,
                                                FloatRegister rhs,
                                                FloatRegister dest) {
-  ScratchSimd128Scope scratch(*this);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmulouw), lhs, rhs, scratch);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmuleuw), lhs, rhs, dest);
-  as_xxpermdi(dest, dest, scratch, 0);
+  EmitExtMulInt32x4(*this, lhs, rhs, dest,
+                    [](Assembler& a, uint8_t t, uint8_t x, uint8_t y) {
+                      a.as_vmulouw(t, x, y);
+                    },
+                    [](Assembler& a, uint8_t t, uint8_t x, uint8_t y) {
+                      a.as_vmuleuw(t, x, y);
+                    },
+                    0);
 }
 
 void MacroAssembler::q15MulrSatInt16x8(FloatRegister lhs, FloatRegister rhs,

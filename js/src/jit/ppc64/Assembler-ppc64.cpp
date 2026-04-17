@@ -1422,6 +1422,17 @@ BufferOffset Assembler::as_xxpermdi(FloatRegister xt, FloatRegister xa,
                    xb.encoding() << 11 | (uint32_t)dm << 8);
 }
 
+// xxpermdi with raw VSR numbers (0-63). Used by multi-VMX helpers to combine
+// results held in VR-space staging slots (VSR 32-63) directly into an FPR
+// (VSR 0-31) destination without an intermediate xxlor round-trip.
+BufferOffset Assembler::as_xxpermdi_vsr(uint8_t xt, uint8_t xa, uint8_t xb,
+                                        uint8_t dm) {
+  MOZ_ASSERT(xt < 64 && xa < 64 && xb < 64 && dm < 4);
+  spew("xxpermdi\tvsr%d,vsr%d,vsr%d,%d", xt, xa, xb, dm);
+  return writeInst(
+      XX3FormVSR(PPC_xxpermdi | (uint32_t(dm) << 8), xt, xa, xb));
+}
+
 // POWER9 (ISA 3.0). XX1-form with two GPR sources.
 BufferOffset Assembler::as_mtvsrdd(FloatRegister xt, Register ra, Register rb) {
   spew("mtvsrdd\t%3s,%3s,%3s", xt.name(), ra.name(), rb.name());
