@@ -331,6 +331,17 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   void movePtr(ImmPtr imm, Register dest) {
     movePtr(ImmWord(uintptr_t(imm.value)), dest);
   }
+
+  // Load a 64-bit constant from the inline constant pool.
+  // 3 instructions (bcl+mflr+ld) + shared pool entry.
+  BufferOffset loadFromConstantPool(Register dest, uint64_t value) {
+    // Encode dest register in the hint word. InsertIndexIntoTag will add
+    // the pool entry index into bits 0-15.
+    uint32_t hint = (uint32_t(dest.code()) << 16) | 0xF0000000;
+    uint32_t inst[3] = {hint, NopInst, NopInst};
+    const uint8_t* data = reinterpret_cast<const uint8_t*>(&value);
+    return m_buffer.allocEntry(3, 2, (uint8_t*)inst, (uint8_t*)data);
+  }
   void movePtr(wasm::SymbolicAddress imm, Register dest) {
     append(wasm::SymbolicAccess(CodeOffset(currentOffset()), imm));
     BufferOffset bo = writeInst(NopInst);

@@ -1316,6 +1316,10 @@ class Assembler : public AssemblerShared {
 
  public:
   static uintptr_t GetPointer(uint8_t*);
+  void flush() {
+    MOZ_ASSERT(!isFinished);
+    m_buffer.flushPool();
+  }
   void finish();
   bool appendRawCode(const uint8_t* code, size_t numBytes);
   bool reserve(size_t size);

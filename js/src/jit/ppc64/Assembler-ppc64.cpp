@@ -199,6 +199,7 @@ bool Assembler::oom() const {
 void Assembler::finish() {
   MOZ_ASSERT(!isFinished);
   isFinished = true;
+  m_buffer.flushPool();
 }
 
 bool Assembler::appendRawCode(const uint8_t* code, size_t numBytes) {
