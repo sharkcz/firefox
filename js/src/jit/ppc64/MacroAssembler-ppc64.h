@@ -167,7 +167,6 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     Label notNaN;
     as_fcmpu(dest, dest);
     ma_b(DoubleOrdered, &notNaN);
-    // Load canonical NaN (0x7FF8000000000000) via GPR → FPR.
     UseScratchRegisterScope temps(*this);
     Register scratch = temps.Acquire();
     movePtr(ImmWord(0x7FF8000000000000ULL), scratch);
@@ -1387,6 +1386,10 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     return FaultingCodeOffset(as_lfs(dest, scratch, 0).getOffset());
   }
   void loadConstantDouble(double dp, FloatRegister dest) {
+    if (mozilla::IsPositiveZero(dp)) {
+      as_xxlxor(dest, dest, dest);
+      return;
+    }
     UseScratchRegisterScope temps(*this);
     Register scratch = temps.Acquire();
     union {
@@ -1398,6 +1401,10 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     as_mtvsrd(dest, scratch);
   }
   void loadConstantFloat32(float f, FloatRegister dest) {
+    if (mozilla::IsPositiveZero(f)) {
+      as_xxlxor(dest, dest, dest);
+      return;
+    }
     UseScratchRegisterScope temps(*this);
     Register scratch = temps.Acquire();
     union {
@@ -1753,12 +1760,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
 
   inline void incrementInt32Value(const Address& addr);
 
-  void zeroDouble(FloatRegister reg) {
-    UseScratchRegisterScope temps(*this);
-    Register scratch = temps.Acquire();
-    xs_li(scratch, 0);
-    as_mtvsrd(reg, scratch);
-  }
+  void zeroDouble(FloatRegister reg) { as_xxlxor(reg, reg, reg); }
 
   void writeCodePointer(CodeLabel* label) {
     label->patchAt()->bind(currentOffset());
