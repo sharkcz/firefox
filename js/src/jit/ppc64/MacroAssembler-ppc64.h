@@ -360,6 +360,18 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     uint32_t inst[3] = {hint, NopInst, NopInst};
     return m_buffer.allocEntry(3, 2, (uint8_t*)inst, (uint8_t*)&value);
   }
+  // Load a 32-bit FPR constant from the inline constant pool.
+  // 3 instructions (bcl+mflr+lfs) + shared pool entry (1 × 4-byte word).
+  // lfs auto-expands the 32-bit single-precision value to double in the FPR,
+  // so no follow-up xscvspdpn is needed — one instruction shorter than the
+  // non-pool path on POWER9 and two shorter on POWER8.
+  // Clobbers SavedScratchRegister (r16) as the PC base register and LR.
+  BufferOffset loadFromPoolFloat32(FloatRegister dest, float value) {
+    uint32_t hint = (uint32_t(dest.encoding()) << 16) |
+                    (uint32_t(PoolLoadFPR32) << 21) | 0xF0000000;
+    uint32_t inst[3] = {hint, NopInst, NopInst};
+    return m_buffer.allocEntry(3, 1, (uint8_t*)inst, (uint8_t*)&value);
+  }
   // Load a 128-bit SIMD constant from the inline constant pool.
   // 5 instructions: bcl+mflr+addi+lxvx+nop (P9) or
   //                 bcl+mflr+addi+lxvd2x+xxpermdi (P8).

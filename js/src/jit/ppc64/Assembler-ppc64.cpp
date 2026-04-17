@@ -2088,7 +2088,8 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
   // Hint word layout (set by loadFromConstantPool / loadFromPoolFloat64):
   //   bits 0-15:  pool entry index
   //   bits 16-20: destination register (GPR code or FPR encoding)
-  //   bits 21-22: load type (PoolLoadGPR64, PoolLoadFPR64, PoolLoadSimd128)
+  //   bits 21-22: load type (PoolLoadGPR64, PoolLoadFPR64, PoolLoadSimd128,
+  //                          PoolLoadFPR32)
   //   bits 28-31: sentinel 0xF
 
   uint32_t* inst = (uint32_t*)loadAddr;
@@ -2114,8 +2115,10 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
     // [2] ld rD, displacement(rD)
     inst[2] = PPC_ld | (destReg << 21) | (destReg << 16) |
               (displacement & 0xFFFC);
-  } else if (loadType == PoolLoadFPR64) {
-    // D-form lfd, 16-bit signed offset, no alignment requirement.
+  } else if (loadType == PoolLoadFPR64 || loadType == PoolLoadFPR32) {
+    // D-form lfd/lfs, 16-bit signed offset, no alignment requirement.
+    // lfs (32-bit) auto-expands its result to double-precision in the FPR,
+    // replacing the non-pool path's separate xscvspdpn step.
     //
     // Pool base is SavedScratchRegister (r16), not SecondScratchReg (r12):
     // r12 belongs to UseScratchRegisterScope's pool {r11, r12}, and callers
@@ -2125,8 +2128,10 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
     uint32_t baseReg = SavedScratchRegister.code();
     // [1] mflr r16
     inst[1] = PPC_mfspr | (baseReg << 21) | PPC_SPR(spr_lr);
-    // [2] lfd fD, displacement(r16)
-    inst[2] = PPC_lfd | (destReg << 21) | (baseReg << 16) |
+    // [2] lfd fD, displacement(r16)  (PoolLoadFPR64)
+    //  or lfs fD, displacement(r16)  (PoolLoadFPR32)
+    uint32_t loadOp = (loadType == PoolLoadFPR64) ? PPC_lfd : PPC_lfs;
+    inst[2] = loadOp | (destReg << 21) | (baseReg << 16) |
               (displacement & 0xFFFF);
   } else if (loadType == PoolLoadSimd128) {
     // X-form lxvx/lxvd2x needs base register with pool entry address.
