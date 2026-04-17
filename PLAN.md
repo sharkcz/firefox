@@ -36,7 +36,7 @@ Firefox browser build: 14 seconds with `-j32`, 0 warnings.
 
 ## Remaining Work
 
-1. Fix wasm tiering bug — argon2-wasm hash mismatch between baseline and Ion (pre-existing, see details below)
+1. ~~Fix wasm Ion miscompilation — argon2-wasm produces wrong hash under `--wasm-compiler=optimizing`~~ **FIXED 2026-04-17**: `i64x2.extmul_{low,high}_i32x4_{s,u}` on PPC64 had a `dest == rhs` aliasing hazard (the lane-0 `mtvsrd` to `dest` clobbered DW1 of `rhs` before the lane-1 extract read it). On POWER8 the `ExtractLaneToGPR` fallback additionally trashed `ScratchSimd128Reg` between the two lane extracts. Replaced with native `vmul{e,o}{u,s}w` via `EmitVmxBinary` + `xxpermdi`, which handles both aliasing cases and works identically on POWER8 and POWER9. Regression test at `js/src/jit-test/tests/wasm/ppc64-extmul-alias.js`.
 2. Phase 5 (pool-based constant loading) — blocked by r12 clobber / Ion codegen issues (see details below)
 3. Upstream submission — squash commits into reviewable patch series
 4. Clang full Firefox build — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang)
@@ -162,18 +162,38 @@ The `loadConstantSimd128` pool migration (Phase 4b) was reverted after discoveri
 - Audit all `allocEntry` call sites for `enterNoPool` conflicts
 - Test with complex wasm modules (argon2, dotnet-aot) that stress Ion register allocation
 
-### Pre-existing Wasm Tiering Bug
+### Wasm Ion i64x2.extmul_i32x4 Miscompilation (FIXED 2026-04-17)
 
-JetStream3 argon2-wasm `argon2_verify` returns -35 ("password does not match") due to a **wasm tiering bug** — NOT caused by our pool changes. The bug exists in the PPC64 backend since before the constant pool work.
+JetStream3 argon2-wasm produced a wrong hash under `--wasm-compiler=optimizing` because all four `i64x2.extmul_{low,high}_i32x4_{s,u}` helpers in `MacroAssembler-ppc64-inl.h` had a `dest == rhs` aliasing hazard. The old implementation:
 
-**Evidence:**
-- `--wasm-compiler=baseline`: hash `8a97...` (correct, matches Python reference)
-- `--wasm-compiler=optimizing`: hash `8a97...` (correct)
-- Default (tiering): first call uses baseline, tier-up happens mid-computation, verify uses Ion → hash mismatch
+1. Saved `lhs` to VR0 (in case `dest == lhs`), then extracted each lane pair (lane 0 and lane 1 for Low) to GPRs, multiplied, and wrote the lane-0 product to `dest` via `mtvsrd`.
+2. `mtvsrd XT, RA` writes `RA` to DW0 of `XT` and **leaves DW1 undefined** (POWER9 zeros it). When `dest == rhs`, this trashed rhs's DW1 — which holds wasm i32x4 lanes 0 and 1 — so the *next* extract of rhs lane 1 returned zero.
+3. On POWER8 the `ExtractLaneToGPR` fallback also used `ScratchSimd128Reg` (f0) as a temp between extract calls, independently clobbering any saved partial products held there.
 
-The tiering transition corrupts state. The bug only manifests with large wasm modules (30KB+) and heavy computation (t=3, m=1024). It does NOT affect correctness when using a single compiler tier.
+**Fix:** replaced the per-lane extract+multiply with native VMX instructions (ISA 2.07, POWER8+): `vmul{o,e}uw` (unsigned) and `vmul{o,e}sw` (signed), combined with `xxpermdi`. Empirical LE layout (verified with raw asm):
 
-**Workaround:** `--wasm-compiler=baseline` or `--wasm-compiler=optimizing` (either one alone is correct).
+- `vmulouw(a, b)` places wasm `lane0_prod` at bytes 0–7, `lane2_prod` at bytes 8–15.
+- `vmuleuw(a, b)` places wasm `lane1_prod` at bytes 0–7, `lane3_prod` at bytes 8–15.
+
+For `extmul_low_*`, merge via `xxpermdi(dest, vmule*, vmulo*, 3)` (both DW1s). For `extmul_high_*`, `xxpermdi(dest, vmule*, vmulo*, 0)` (both DW0s). `EmitVmxBinary` saves lhs/rhs to VR0/VR1 before the VMX op, so `dest == rhs` and `dest == lhs` are both handled without explicit save/restore.
+
+**Evidence (2026-04-17, obj-sm-dbgopt, POWER9 and POWER8):**
+
+Inputs: password `"testpassword"`, salt `[1..12]`, t=3, m=1024, p=1, argon2id, v=0x13, hashLen=24.
+
+| Config | Raw hash (hex) |
+|--------|----------------|
+| Python argon2-cffi (native PPC64) reference | `60c920340f5dbf6728c1585ec0fb8614275f3c42dabf56ea` |
+| `--wasm-compiler=baseline` (before + after) | matches reference |
+| `--wasm-compiler=optimizing` **before** fix | `437b579d39f9ba03ab6ba4e1b48a705c4587ce81338d99a4` |
+| `--wasm-compiler=optimizing` **after** fix | matches reference (POWER8 and POWER9) |
+| Default tiering **after** fix | matches reference (POWER8 and POWER9) |
+
+All 5817 wasm+simd jit-tests pass on both POWER8 and POWER9.
+
+**Regression test:** `js/src/jit-test/tests/wasm/ppc64-extmul-alias.js` (reduced from argon2.wasm via Binaryen `wasm-reduce` with a differential baseline-vs-Ion predicate; final reducer size ≈ 486 bytes / 7 functions from 30 KB / 40 functions). Exercises all four variants with `dest == rhs` aliasing in a loop.
+
+**Test harness (for manual verification):** `/tmp/test_argon2_ref.js` on 192.168.1.247 compares the raw 24-byte hash to `REFERENCE_HEX = 60c920340f5dbf67...` and prints `CORRECT` or `MISCOMPILED`. Use this (not the original `/tmp/test_argon2.js`), since the original's self-verify hid single-tier miscompiles.
 
 ### Remaining Phase
 
