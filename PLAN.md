@@ -284,3 +284,25 @@ MOZ_PPC64_FORCE_POWER8=1 python3 js/src/jit-test/jit_test.py $JS --jitflags=none
 - Use `python3 js/src/jit-test/jit_test.py` directly (not `./mach jit-test`) since we build with `--disable-tests`.
 - Always save test output to a file — do not re-run slow tests to extract different information.
 - **Do NOT use `obj-sm` for wasm testing** — wasm is disabled at runtime in `-O0` builds.
+
+### Argon2-wasm Tiering Bug Reproduction
+
+The JetStream3 argon2-wasm benchmark has a pre-existing wasm tiering bug on PPC64. Test files are at `/tmp/JetStream_argon2/` on the PPC64 machine (rsynced from the WebKit/JetStream repo `wasm/argon2/build/`).
+
+```sh
+# Setup (one-time, from local Mac):
+cd /tmp && git clone --depth 1 --filter=blob:none --sparse https://github.com/WebKit/JetStream.git
+cd JetStream && git sparse-checkout set wasm/argon2
+python3 -c "import zlib; open('wasm/argon2/build/argon2.wasm','wb').write(zlib.decompress(open('wasm/argon2/build/argon2.wasm.z','rb').read()))"
+ssh tle@192.168.1.247 "mkdir -p /tmp/JetStream_argon2"
+scp wasm/argon2/build/argon2.js wasm/argon2/build/argon2.wasm tle@192.168.1.247:/tmp/JetStream_argon2/
+
+# Run test (on PPC64):
+$JS /tmp/test_argon2.js                          # default (tiering) — FAILS
+$JS --wasm-compiler=baseline /tmp/test_argon2.js  # baseline only — PASSES
+$JS --wasm-compiler=optimizing /tmp/test_argon2.js # Ion only — PASSES
+```
+
+The test script `/tmp/test_argon2.js` calls `argon2_hash` then `argon2_verify` with `t=3, m=1024, p=1, argon2id`. In default mode, tier-up from baseline to Ion happens between hash and verify, producing different hashes. Both compilers individually produce the correct hash (`8a97314870083b0865e6079adf63853e12a3fd1a259c66f3`, matches Python `argon2-cffi`).
+
+The argon2 wasm module (30KB, 40 functions) uses SIMD (`i64x2.extmul_low_i32x4_u`, `i8x16.shuffle`) in its fill_block function (func 21, 11 v128 locals) and has extreme register pressure in Blake2b compress (func 3, 22 i64 locals). The isolated SIMD G-round test (`js/src/jit-test/tests/wasm/ppc64-argon2-tiering.js`) passes — the full module's complexity is needed to trigger the bug.
