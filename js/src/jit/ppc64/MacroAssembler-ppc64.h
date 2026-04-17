@@ -1397,9 +1397,33 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     as_add(scratch, scratch, scratch2);
     return FaultingCodeOffset(as_lfs(dest, scratch, 0).getOffset());
   }
+  // Load a FP constant into `dest`.
+  //
+  // +0.0 / +0.0f: `xxlxor dest, dest, dest` (1 insn). No register clobbers.
+  //
+  // POWER9 non-zero: constant pool load via `addpcis r16, hi; lfd/lfs fD,
+  // lo(r16); nop`. 2 real insns + nop, no LR clobber, no Return Address
+  // Stack corruption. lfs auto-expands single-precision to double, so no
+  // separate xscvspdpn step. Clobbers r16 (SavedScratchRegister). Pool
+  // entries are shared across duplicate constants.
+  //
+  // POWER8 non-zero: inline `movePtr + mtvsrd(+xscvspdpn)` path. We do NOT
+  // use the bcl-based pool path on POWER8: bcl clobbers LR and corrupts
+  // the Return Address Stack, which causes catastrophic mispredicts in
+  // hot FP-constant loops (~200x slowdown observed on cmp-bitselect.js,
+  // see PLAN.md "Phase 5 Investigation Notes" for the postmortem).
+  //
+  // Precondition: must not be called inside an `enterNoPool` region when
+  // HasPOWER9() is true (the pool path calls `allocEntry` which asserts
+  // `inhibitPools_ == 0`). Audit-verified (2026-04-18) that no such call
+  // site exists today; the POWER8 inline path is unaffected.
   void loadConstantDouble(double dp, FloatRegister dest) {
     if (mozilla::IsPositiveZero(dp)) {
       as_xxlxor(dest, dest, dest);
+      return;
+    }
+    if (HasPOWER9()) {
+      loadFromPoolFloat64(dest, dp);
       return;
     }
     UseScratchRegisterScope temps(*this);
@@ -1417,6 +1441,10 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       as_xxlxor(dest, dest, dest);
       return;
     }
+    if (HasPOWER9()) {
+      loadFromPoolFloat32(dest, f);
+      return;
+    }
     UseScratchRegisterScope temps(*this);
     Register scratch = temps.Acquire();
     union {
@@ -1425,12 +1453,8 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     } u;
     u.f = f;
     movePtr(ImmWord(u.u), scratch);
-    if (HasPOWER9()) {
-      as_mtvsrws(dest, scratch);
-    } else {
-      x_sldi(scratch, scratch, 32);
-      as_mtvsrd(dest, scratch);
-    }
+    x_sldi(scratch, scratch, 32);
+    as_mtvsrd(dest, scratch);
     as_xscvspdpn(dest, dest);
   }
 

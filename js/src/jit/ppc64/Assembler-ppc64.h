@@ -1803,6 +1803,10 @@ class Assembler : public AssemblerShared {
   // POWER9 (ISA 3.0): per-lane integer negate.
   BufferOffset as_vnegw(uint8_t vrt, uint8_t vrb);
   BufferOffset as_vnegd(uint8_t vrt, uint8_t vrb);
+  // POWER9 (ISA 3.0): addpcis rT, D.  Computes rT = (CIA + 4) + (D << 16).
+  // D is a 16-bit signed immediate; DX-form splits D across three instruction
+  // fields (d0[16..25] ∥ d1[11..15] ∥ d2[31]).  No LR clobber, no RAS hazard.
+  BufferOffset as_addpcis(Register rt, int16_t d);
   BufferOffset as_vavgub(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vavguh(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmuluwm(uint8_t vrt, uint8_t vra, uint8_t vrb);

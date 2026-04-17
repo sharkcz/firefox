@@ -1674,6 +1674,21 @@ DEF_VMX_UNARY(vupkhsw) DEF_VMX_UNARY(vupklsw)
 DEF_VMX_UNARY(vnegw) DEF_VMX_UNARY(vnegd)
 #undef DEF_VMX_UNARY
 
+// POWER9 addpcis (DX-form). Computes rT = (CIA + 4) + (D << 16).
+// D is a 16-bit signed immediate, split across three instruction fields:
+//   d0 = bits 16..25 (10 bits, D[15:6])
+//   d1 = bits 11..15 (5 bits,  D[5:1])
+//   d2 = bit 31      (1 bit,   D[0])
+// Primary opcode 19, DX subop 2.
+BufferOffset Assembler::as_addpcis(Register rt, int16_t d) {
+  spew("addpcis\t%s,%d", rt.name(), (int)d);
+  uint32_t D = uint16_t(d);
+  uint32_t inst = (19u << 26) | (uint32_t(rt.code()) << 21) |
+                  ((D >> 1) & 0x1F) << 16 | ((D >> 6) & 0x3FF) << 6 |
+                  (2u << 1) | (D & 1u);
+  return writeInst(inst);
+}
+
 // VMX binary VX-form pack/merge (re-use DEF_VMX_VVV pattern).
 #define DEF_VMX_VVV(op) \
   BufferOffset Assembler::as_##op(uint8_t vrt, uint8_t vra, uint8_t vrb) { \
@@ -2099,40 +2114,71 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
   uint32_t destReg = (hint >> 16) & 0x1F;
   uint32_t loadType = (hint >> 21) & 0x3;
 
-  // Displacement: pool entry address relative to inst[1] (mflr target).
+  // Displacement: pool entry address relative to inst[1] (mflr target) for the
+  // bcl path, or relative to inst[0]+4 (addpcis target = CIA+4, which is the
+  // address of inst[1]) for the addpcis path. Both conventions resolve to the
+  // same value: (pool entry) − (loadAddr + 4).
   int32_t displacement = (int32_t)((uint8_t*)constPoolAddr + index * 4 -
                                    ((uint8_t*)loadAddr + 4));
-
-  // [0] bcl 20,31,$+4
-  inst[0] = 0x42800005;
 
   if (loadType == PoolLoadGPR64) {
     // DS-form ld requires 4-byte aligned offset and 16-bit signed range.
     MOZ_ASSERT((displacement & 0x3) == 0);
     MOZ_ASSERT(displacement >= -32768 && displacement < 32768);
+    // [0] bcl 20,31,$+4
+    inst[0] = 0x42800005;
     // [1] mflr rD
     inst[1] = PPC_mfspr | (destReg << 21) | PPC_SPR(spr_lr);
     // [2] ld rD, displacement(rD)
     inst[2] = PPC_ld | (destReg << 21) | (destReg << 16) |
               (displacement & 0xFFFC);
   } else if (loadType == PoolLoadFPR64 || loadType == PoolLoadFPR32) {
-    // D-form lfd/lfs, 16-bit signed offset, no alignment requirement.
+    // Two emission paths depending on micro-arch:
+    //
+    // POWER9+ (preferred): addpcis + lfd/lfs + nop. 2 real insns, no LR
+    // clobber, no Return Address Stack corruption. Base register is r16.
+    // Displacement splits into (hi << 16) + lo where lo is the 16-bit
+    // signed D-field of lfd/lfs. Reach: ±2 GB (trivially in-range for JIT).
+    //
+    // POWER8: bcl + mflr r16 + lfd/lfs. Same clobber + RAS caveat as before.
+    // Kept as a correctness fallback; not exercised today because the
+    // loadConstantDouble/Float32 wrappers skip the pool on POWER8.
+    //
     // lfs (32-bit) auto-expands its result to double-precision in the FPR,
     // replacing the non-pool path's separate xscvspdpn step.
-    //
-    // Pool base is SavedScratchRegister (r16), not SecondScratchReg (r12):
-    // r12 belongs to UseScratchRegisterScope's pool {r11, r12}, and callers
-    // that acquire both r11 and r12 would see silent r12 clobber. r16 is
-    // non-allocatable and named for exactly this stash-a-value role.
-    MOZ_ASSERT(displacement >= -32768 && displacement < 32768);
     uint32_t baseReg = SavedScratchRegister.code();
-    // [1] mflr r16
-    inst[1] = PPC_mfspr | (baseReg << 21) | PPC_SPR(spr_lr);
-    // [2] lfd fD, displacement(r16)  (PoolLoadFPR64)
-    //  or lfs fD, displacement(r16)  (PoolLoadFPR32)
     uint32_t loadOp = (loadType == PoolLoadFPR64) ? PPC_lfd : PPC_lfs;
-    inst[2] = loadOp | (destReg << 21) | (baseReg << 16) |
-              (displacement & 0xFFFF);
+
+    if (HasPOWER9()) {
+      // Split displacement into addpcis hi field and lfd/lfs lo field so that
+      //   target = (CIA + 4) + (hi << 16) + SEXT16(lo).
+      int16_t lo = (int16_t)(displacement & 0xFFFF);
+      int32_t hiAdj = displacement - lo;
+      MOZ_ASSERT((hiAdj & 0xFFFF) == 0);
+      int32_t hi = hiAdj >> 16;
+      MOZ_ASSERT(hi >= -32768 && hi <= 32767);
+      // [0] addpcis r16, hi
+      uint32_t Dhi = uint16_t(hi);
+      inst[0] = (19u << 26) | (baseReg << 21) |
+                ((Dhi >> 1) & 0x1F) << 16 |
+                ((Dhi >> 6) & 0x3FF) << 6 |
+                (2u << 1) | (Dhi & 1u);
+      // [1] lfd/lfs fD, lo(r16)
+      inst[1] = loadOp | (destReg << 21) | (baseReg << 16) |
+                (uint16_t(lo));
+      // [2] nop — reserves the third placeholder slot that the non-pool path
+      // would have used. Keeps the emitted size identical to POWER8's stanza.
+      inst[2] = NopInst;
+    } else {
+      MOZ_ASSERT(displacement >= -32768 && displacement < 32768);
+      // [0] bcl 20,31,$+4
+      inst[0] = 0x42800005;
+      // [1] mflr r16
+      inst[1] = PPC_mfspr | (baseReg << 21) | PPC_SPR(spr_lr);
+      // [2] lfd/lfs fD, displacement(r16)
+      inst[2] = loadOp | (destReg << 21) | (baseReg << 16) |
+                (displacement & 0xFFFF);
+    }
   } else if (loadType == PoolLoadSimd128) {
     // X-form lxvx/lxvd2x needs base register with pool entry address.
     // [0] bcl 20,31,$+4
@@ -2144,6 +2190,8 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
     // See PoolLoadFPR64 above for why r16 instead of r12.
     MOZ_ASSERT(displacement >= -32768 && displacement < 32768);
     uint32_t baseReg = SavedScratchRegister.code();
+    // [0] bcl 20,31,$+4
+    inst[0] = 0x42800005;
     inst[1] = PPC_mfspr | (baseReg << 21) | PPC_SPR(spr_lr);
     inst[2] = PPC_addi | (baseReg << 21) | (baseReg << 16) |
               (displacement & 0xFFFF);
