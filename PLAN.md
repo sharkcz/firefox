@@ -94,8 +94,8 @@ Firefox browser build: 14 seconds with `-j32`, 0 warnings.
 - **xxpermdi DM semantics:** DM bit 0 selects XA dword for result dw0, DM bit 1 selects XB dword for result dw1. DM=2 swaps both halves, not "replaces the low half".
 - **VMX element-width splatting:** VMX shifts read shift count from CORRESPONDING element. `splatX4` only fills word elements — byte/halfword shifts need `splatX16`/`splatX8`.
 - **PPC64 LE VMX element order swap:** VMX "high"/"low" naming is BE. On LE: `vupkhsb` unpacks the LOW Wasm lanes; `vupklsb` unpacks the HIGH.
-- **Dest aliasing:** When `dest == lhs`, writing to `dest` clobbers `lhs`. Save inputs to VR space before extraction.
-- **ScratchSimd128Reg clobbering:** `ScratchSimd128Scope` and `ScratchSimd128Reg` are the same register (f0). Never use both simultaneously.
+- **Dest aliasing is a full matrix, not one case:** For every destructive SIMD helper, reason about all four cases: no-alias, `dest == lhs`, `dest == rhs`, and `lhs == rhs`. The argon2 miscompile came from handling only `dest == lhs` and assuming `dest == rhs` was fine — it wasn't, because `mtvsrd dest, RA` leaves DW1 of `dest` undefined and silently corrupts `rhs` if they alias. Prefer native VMX forms (e.g. `vmul{e,o}{u,s}w`) over extract-multiply-combine; VMX operands staged through `EmitVmxBinary`'s VR0/VR1 handle both aliasing cases for free.
+- **ScratchSimd128Reg clobbering:** `ScratchSimd128Scope` and `ScratchSimd128Reg` are the same register (f0). Never use both simultaneously. The POWER8 `ExtractLaneToGPR` fallback also uses `ScratchSimd128Reg` internally — do not hold partial results in f0 across extract calls on POWER8.
 - **Shuffle analysis format mismatch:** `AnalyzeSimdShuffle` transforms lane indices into specialized formats. PPC64's `vperm` expects raw byte indices (0-31). Must reconstruct from each `SimdPermuteOp`.
 - **Dangling pointer from by-value return:** `ins->control()` returns `SimdConstant` by value. `.bytes()` on the temporary is a dangling pointer. Always store in a local first.
 - **Verify against ISA, not comments:** Never trust AI agent analysis for PPC64 semantics. Always verify against Power ISA manual AND empirical C test programs. 16+ opcodes were initially wrong.
@@ -236,6 +236,26 @@ PPC64-specific size constraints:
 - `PatchWrite_NearCallSize = 40 bytes` (10 instructions)
 - Conditional branches (BC-form): 16-bit displacement (±32KB)
 - Unconditional branches (B-form): 26-bit displacement (±32MB)
+
+---
+
+## Lessons Learned — Detecting Ion-Only Miscompiles (argon2 post-mortem)
+
+The `i64x2.extmul_i32x4` `dest == rhs` aliasing bug lived in tree for months while 13,000+ jit-tests passed. The technical fix was small; the detection gap is the interesting part. For future SIMD/Ion work on this backend:
+
+- **Never trust single-tier self-verify.** `argon2_verify` internally re-runs `argon2_hash` in the same tier, so Ion's wrong computation agreed with itself and reported PASS. Any benchmark that validates its own output within one compiler tier is blind to miscompiles — you need an *external* reference. For crypto primitives, hash against a native-tool ground truth (e.g. Python `argon2-cffi`, `openssl`) before trusting a "verify succeeded" message.
+
+- **Differential baseline-vs-Ion testing is missing and it matters.** Our SIMD spec tests assert per-tier expected values. Because both tiers passed their own assertions, the bug was invisible to CI. A smoke-test harness that runs a handful of representative wasm modules under `--wasm-compiler=baseline` and `--wasm-compiler=optimizing` and diffs observable state (memory, return values) would have flagged this on the argon2 module the first day it was checked in. Budget for this when adding new SIMD ops.
+
+- **Cover the full aliasing matrix, not one case.** This backend had a known "dest aliasing" hazard documented in the SIMD lessons block, but only `dest == lhs` was handled. The symmetric `dest == rhs` case is equally common under Ion's linear-scan allocator, especially when the source of the op is the final destination of a local (`local.set $v (op ... (local.get $v))`). For every destructive helper, add a regression test that threads the output back through a local inside a loop — that pattern reliably steers the allocator into `dest == rhs`.
+
+- **Label a bug by its evidence, not its hypothesis.** This was filed as "Wasm Tiering Bug" in PLAN.md, which biased follow-up investigation toward `patchFarJump`, tier-up stubs, and jump tables. None of that was involved. Costly detours disappear once you enforce: *always confirm baseline-vs-Ion agreement before building a tiering hypothesis.*
+
+- **"Pre-existing, not caused by my change" is a triage label, not an excuse to stop.** When the constant-pool migration was reverted and argon2 still failed, the bug was parked. The fact that two unrelated changes both trip on the same bug raises its severity, not lowers it.
+
+- **Always run the POWER8-forced path alongside POWER9.** POWER8 had a *second* independent bug in `ExtractLaneToGPR` (scratch clobber between extract calls). A POWER9-only verification would have declared victory after the first fix and shipped with POWER8 still broken. `MOZ_PPC64_FORCE_POWER8=1` on every SIMD-touching patch is cheap insurance.
+
+- **`wasm-reduce` on native Binaryen + a differential predicate is the fastest path to a minimal repro.** 30 KB / 40 functions → 486 B / 7 functions in ~20 min, fully unattended. Worth the `dnf install binaryen wabt` on the dev box. Keep the harness (`/tmp/test_argon2_ref.js`, `/tmp/diff_predicate.sh`) as templates for the next Ion-only miscompile.
 
 ---
 
