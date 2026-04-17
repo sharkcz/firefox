@@ -2072,42 +2072,50 @@ void Assembler::InsertIndexIntoTag(uint8_t* load, uint32_t index) {
 
 /* static */
 bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
-  // Rewrite the 3 placeholder instructions with a pool load sequence:
-  //   [0] bcl 20,31,$+4       — LR = &inst[1]
-  //   [1] mflr rD             — rD = &inst[1]
-  //   [2] ld rD, offset(rD)   — load 64-bit value from pool
-  //
-  // The pool entry offset from inst[1] is:
-  //   (constPoolAddr + entryIndex*4) - &inst[1]
-  // Since constPoolAddr already includes the pool base offset from the
-  // shared buffer code, and entryIndex is encoded in the hint.
+  // Rewrite placeholder instructions with a pool load sequence.
+  // Hint word layout (set by loadFromConstantPool / loadFromPoolFloat64):
+  //   bits 0-15:  pool entry index
+  //   bits 16-20: destination register (GPR code or FPR encoding)
+  //   bits 21-22: load type (PoolLoadGPR64, PoolLoadFPR64, PoolLoadSimd128)
+  //   bits 28-31: sentinel 0xF
 
   uint32_t* inst = (uint32_t*)loadAddr;
 
-  // Extract metadata from the placeholder instruction.
   uint32_t hint = inst[0];
   uint32_t index = hint & 0xFFFF;
   uint32_t destReg = (hint >> 16) & 0x1F;
-  // uint32_t loadType = (hint >> 21) & 0x3;  // for future FPR/SIMD support
+  uint32_t loadType = (hint >> 21) & 0x3;
 
-  // Compute displacement: pool entry address relative to inst[1].
-  // inst[1] is where mflr puts the PC value.
+  // Displacement: pool entry address relative to inst[1] (mflr target).
   int32_t displacement = (int32_t)((uint8_t*)constPoolAddr + index * 4 -
                                    ((uint8_t*)loadAddr + 4));
 
-  // DS-form ld requires 4-byte aligned offset and 16-bit signed range.
-  MOZ_ASSERT((displacement & 0x3) == 0);
-  MOZ_ASSERT(displacement >= -32768 && displacement < 32768);
-
   // [0] bcl 20,31,$+4
   inst[0] = 0x42800005;
-  // [1] mflr rD
-  inst[1] = PPC_mfspr | (destReg << 21) | PPC_SPR(spr_lr);
-  // [2] ld rD, displacement(rD)
-  inst[2] = PPC_ld | (destReg << 21) | (destReg << 16) |
-            (displacement & 0xFFFC);
 
-  return false;  // return false = pool entry is not a branch
+  if (loadType == PoolLoadGPR64) {
+    // DS-form ld requires 4-byte aligned offset and 16-bit signed range.
+    MOZ_ASSERT((displacement & 0x3) == 0);
+    MOZ_ASSERT(displacement >= -32768 && displacement < 32768);
+    // [1] mflr rD
+    inst[1] = PPC_mfspr | (destReg << 21) | PPC_SPR(spr_lr);
+    // [2] ld rD, displacement(rD)
+    inst[2] = PPC_ld | (destReg << 21) | (destReg << 16) |
+              (displacement & 0xFFFC);
+  } else if (loadType == PoolLoadFPR64) {
+    // D-form lfd, 16-bit signed offset, no alignment requirement.
+    MOZ_ASSERT(displacement >= -32768 && displacement < 32768);
+    uint32_t baseReg = SecondScratchReg.code();
+    // [1] mflr r12 (SecondScratchReg)
+    inst[1] = PPC_mfspr | (baseReg << 21) | PPC_SPR(spr_lr);
+    // [2] lfd fD, displacement(r12)
+    inst[2] = PPC_lfd | (destReg << 21) | (baseReg << 16) |
+              (displacement & 0xFFFF);
+  } else {
+    MOZ_CRASH("PatchConstantPoolLoad: unsupported load type");
+  }
+
+  return false;
 }
 
 /* static */

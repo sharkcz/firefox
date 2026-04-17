@@ -341,15 +341,25 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     movePtr(ImmWord(uintptr_t(imm.value)), dest);
   }
 
-  // Load a 64-bit constant from the inline constant pool.
-  // 3 instructions (bcl+mflr+ld) + shared pool entry.
+  // Load a 64-bit GPR constant from the inline constant pool.
+  // 3 instructions (bcl+mflr+ld) + shared pool entry (2 × 4-byte words).
   BufferOffset loadFromConstantPool(Register dest, uint64_t value) {
-    // Encode dest register in the hint word. InsertIndexIntoTag will add
-    // the pool entry index into bits 0-15.
-    uint32_t hint = (uint32_t(dest.code()) << 16) | 0xF0000000;
+    // Hint: bits 0-15 = index (filled by InsertIndexIntoTag),
+    //       bits 16-20 = dest GPR, bits 21-22 = PoolLoadGPR64,
+    //       bits 28-31 = sentinel 0xF.
+    uint32_t hint = (uint32_t(dest.code()) << 16) |
+                    (uint32_t(PoolLoadGPR64) << 21) | 0xF0000000;
     uint32_t inst[3] = {hint, NopInst, NopInst};
-    const uint8_t* data = reinterpret_cast<const uint8_t*>(&value);
-    return m_buffer.allocEntry(3, 2, (uint8_t*)inst, (uint8_t*)data);
+    return m_buffer.allocEntry(3, 2, (uint8_t*)inst, (uint8_t*)&value);
+  }
+  // Load a 64-bit FPR constant from the inline constant pool.
+  // 3 instructions (bcl+mflr+lfd) + shared pool entry (2 × 4-byte words).
+  // Clobbers SecondScratchReg (r12) as the PC base register.
+  BufferOffset loadFromPoolFloat64(FloatRegister dest, double value) {
+    uint32_t hint = (uint32_t(dest.encoding()) << 16) |
+                    (uint32_t(PoolLoadFPR64) << 21) | 0xF0000000;
+    uint32_t inst[3] = {hint, NopInst, NopInst};
+    return m_buffer.allocEntry(3, 2, (uint8_t*)inst, (uint8_t*)&value);
   }
   void movePtr(wasm::SymbolicAddress imm, Register dest) {
     append(wasm::SymbolicAccess(CodeOffset(currentOffset()), imm));
