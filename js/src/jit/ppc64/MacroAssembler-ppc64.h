@@ -353,7 +353,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   }
   // Load a 64-bit FPR constant from the inline constant pool.
   // 3 instructions (bcl+mflr+lfd) + shared pool entry (2 × 4-byte words).
-  // Clobbers SecondScratchReg (r12) as the PC base register.
+  // Clobbers SavedScratchRegister (r16) as the PC base register and LR.
   BufferOffset loadFromPoolFloat64(FloatRegister dest, double value) {
     uint32_t hint = (uint32_t(dest.encoding()) << 16) |
                     (uint32_t(PoolLoadFPR64) << 21) | 0xF0000000;
@@ -364,7 +364,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   // 5 instructions: bcl+mflr+addi+lxvx+nop (P9) or
   //                 bcl+mflr+addi+lxvd2x+xxpermdi (P8).
   // Pool entry is 4 × 4-byte words = 16 bytes.
-  // Clobbers SecondScratchReg (r12) as the PC base register.
+  // Clobbers SavedScratchRegister (r16) as the PC base register and LR.
   BufferOffset loadFromPoolSimd128(FloatRegister dest,
                                    const SimdConstant& v) {
     uint32_t hint = (uint32_t(dest.encoding()) << 16) |

@@ -2116,31 +2116,38 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
               (displacement & 0xFFFC);
   } else if (loadType == PoolLoadFPR64) {
     // D-form lfd, 16-bit signed offset, no alignment requirement.
+    //
+    // Pool base is SavedScratchRegister (r16), not SecondScratchReg (r12):
+    // r12 belongs to UseScratchRegisterScope's pool {r11, r12}, and callers
+    // that acquire both r11 and r12 would see silent r12 clobber. r16 is
+    // non-allocatable and named for exactly this stash-a-value role.
     MOZ_ASSERT(displacement >= -32768 && displacement < 32768);
-    uint32_t baseReg = SecondScratchReg.code();
-    // [1] mflr r12 (SecondScratchReg)
+    uint32_t baseReg = SavedScratchRegister.code();
+    // [1] mflr r16
     inst[1] = PPC_mfspr | (baseReg << 21) | PPC_SPR(spr_lr);
-    // [2] lfd fD, displacement(r12)
+    // [2] lfd fD, displacement(r16)
     inst[2] = PPC_lfd | (destReg << 21) | (baseReg << 16) |
               (displacement & 0xFFFF);
   } else if (loadType == PoolLoadSimd128) {
     // X-form lxvx/lxvd2x needs base register with pool entry address.
     // [0] bcl 20,31,$+4
-    // [1] mflr r12
-    // [2] addi r12, r12, displacement
-    // [3] lxvx vsD, 0, r12 (P9) or lxvd2x vsD, 0, r12 (P8)
+    // [1] mflr r16
+    // [2] addi r16, r16, displacement
+    // [3] lxvx vsD, 0, r16 (P9) or lxvd2x vsD, 0, r16 (P8)
     // [4] nop (P9) or xxpermdi vsD, vsD, vsD, 2 (P8 LE byte-swap)
+    //
+    // See PoolLoadFPR64 above for why r16 instead of r12.
     MOZ_ASSERT(displacement >= -32768 && displacement < 32768);
-    uint32_t baseReg = SecondScratchReg.code();
+    uint32_t baseReg = SavedScratchRegister.code();
     inst[1] = PPC_mfspr | (baseReg << 21) | PPC_SPR(spr_lr);
     inst[2] = PPC_addi | (baseReg << 21) | (baseReg << 16) |
               (displacement & 0xFFFF);
     if (HasPOWER9()) {
-      // lxvx XT, RA=0, RB=r12 — XT[0:4] in bits 6-10, TX in bit 31.
+      // lxvx XT, RA=0, RB=r16 — XT[0:4] in bits 6-10, TX in bit 31.
       inst[3] = PPC_lxvx | (destReg << 21) | (baseReg << 11);
       inst[4] = NopInst;
     } else {
-      // lxvd2x XT, RA=0, RB=r12 — loads in BE order on LE.
+      // lxvd2x XT, RA=0, RB=r16 — loads in BE order on LE.
       inst[3] = PPC_lxvd2x | (destReg << 21) | (baseReg << 11);
       // xxpermdi XT, XT, XT, 2 — swap doublewords for LE byte order.
       inst[4] = PPC_xxpermdi | (destReg << 21) | (destReg << 16) |
