@@ -267,29 +267,39 @@ Steps 1 and 2 landed cleanly and are in tree:
 - `748e0b6c` — Step 1: switched `PatchConstantPoolLoad`'s `PoolLoadFPR64` and `PoolLoadSimd128` base from r12 to r16. 13572/13572 jit-tests on both POWER8 and POWER9.
 - `ba491d9c` — Step 2: added `PoolLoadFPR32` hint + `loadFromPoolFloat32` wrapper using `lfs` (auto-expands to double). Dead code until step 3 wires it; belt-and-braces 13572/13572 on both micro-archs.
 
-**Step 3 — wiring `loadConstantDouble`/`loadConstantFloat32` through the pool — was attempted and abandoned.** Built cleanly, produced correct results (argon2 reference hash matched; 14 targeted FP-constant tests passed under Ion-eager), but **caused a ~200× runtime slowdown in hot FP-constant paths**. Confirmed empirically: `wasm/simd/cmp-bitselect.js` ran in 0.35 s before step 3 and timed out at >60 s after; 53 wasm+simd tests timed out at 300 s each. Reverted in the working tree without committing. Steps 1 and 2 remain.
+**Step 3 first attempt — `bcl + mflr + lfd/lfs` stanza — abandoned.** Built cleanly, produced correct results, but caused a ~200× runtime slowdown in hot FP-constant paths. `wasm/simd/cmp-bitselect.js` went from 0.35 s to >60 s; 53 wasm+simd tests timed out. Reverted without committing.
 
-**Root cause — `bcl` corrupts the Return Address Stack (RAS).** The pool-load stanza's `bcl 20,31,$+4` is used to get the current PC into LR so `mflr r16` can capture it. But `bcl` is a branch-and-link: the CPU's RAS hardware treats it as a "call" and pushes a synthetic return address. Every pool load that executes imbalances the RAS by one entry. When the surrounding function later returns via its saved LR, the prediction mismatches and the CPU eats a ~20+ cycle mispredict penalty per return. In hot loops with many FP-constant loads per iteration (typical for SIMD FP comparison/bitselect code and anything Math-heavy), the mispredict cost dominates everything.
+**Root cause — `bcl` corrupts the Return Address Stack (RAS).** The pool-load stanza's `bcl 20,31,$+4` was used to get the current PC into LR so `mflr r16` could capture it. But `bcl` is a branch-and-link: the CPU's RAS hardware treats it as a "call" and pushes a synthetic return address. Every pool load imbalanced the RAS by one entry; the surrounding function's eventual return mispredicted, costing ~20+ cycles per return. In hot loops with many FP-constant loads per iteration (typical for SIMD FP comparison/bitselect and Math-heavy code), the mispredict cost dominated.
 
-Why `PoolLoadSimd128` doesn't hit this: SIMD constants are rare (shuffle masks, argon2's fBlaMka constant, etc.) — each typically appears once per function, not once per loop iteration. The RAS hit is paid once per compilation, amortized. FP scalar constants are routine and frequently in tight loops.
+Why `PoolLoadSimd128` doesn't hit this: SIMD constants are rare (shuffle masks, argon2's fBlaMka, etc.) — typically once per function, not once per loop iteration. The RAS hit amortizes. FP scalar constants are routine and frequently in tight loops.
 
-**What to try if we revisit this:**
+**Step 3 retry — POWER9 `addpcis`-based stanza — SHIPPED 2026-04-18 (commit `3adfa647d8`).**
 
-- POWER9's `addpcis rT, D` (ISA 3.0) loads `(PC + 4) + (D << 16)` into a GPR **without** clobbering LR and **without** disturbing the RAS. Combined with a 16-bit-displacement `lfd`/`lfs`, a POWER9 pool load would be 2 insns with no RAS hazard.
-  - Empirically verified: `addpcis r16, 1; lfd f1, 0(r16)` assembles cleanly under `gcc -mcpu=power9`.
-  - POWER8 lacks `addpcis` — would need to keep inline (6 insns for 64-bit double, 4-5 for non-zero float32). No pool migration on POWER8.
-  - Net: POWER9-only code-size win, worth reconsidering only if we have evidence of significant static code-size pressure (we don't today).
-- POWER10's `pld` / `plfd` (prefix PC-relative, ISA 3.1) — single instruction, no LR clobber, no RAS hazard. Correct long-term target. POWER10 hardware availability is still limited, so this stays deferred alongside the broader POWER10 stubs.
+`addpcis rT, D` (POWER9 / ISA 3.0, DX-form) computes `rT = (CIA + 4) + EXTS(D || 0x0000)`. It is **not** a branch — no LR clobber, no RAS push. Combined with a 16-bit-displacement `lfd`/`lfs`, the POWER9 pool stanza becomes 2 real instructions plus a nop slot:
+
+```
+POWER9: addpcis r16, hi   ;  lfd/lfs fD, lo(r16)   ;  nop
+POWER8: bcl 20,31,$+4     ;  mflr r16              ;  lfd/lfs fD, disp(r16)
+```
+
+The POWER8 stanza is preserved in `PatchConstantPoolLoad` for correctness but **not exercised** — the wrappers route POWER8 through the inline path to dodge the same RAS thrash. Reach is ±2 GB, trivially in range for any JIT code buffer.
+
+Wired routes (POWER9 only; POWER8 stays inline):
+- `loadConstantDouble`: `+0.0` → `xxlxor`; otherwise → pool (2 insns + nop, vs 6 inline).
+- `loadConstantFloat32`: `+0.0f` → `xxlxor`; otherwise → pool via `lfs` (auto-expands single → double, drops `xscvspdpn`).
+
+Evidence: `cmp-bitselect.js` 0.197 s (faster than the 0.35 s inline path). 13,572/13,572 jit-tests on POWER9 and POWER8. 5,825/5,825 wasm+simd. Argon2 reference hash matches under baseline, optimizing, and tiering on both micro-archs. `ppc64-extmul-alias` regression still green.
+
+Precondition documented in the wrappers: must not be called inside an `enterNoPool` region on POWER9 (pool path hits `allocEntry`'s `inhibitPools_ == 0` assert). Audit-verified 2026-04-18 — no such call site today.
 
 **What to NOT try again:**
 
-- The plain `bcl + mflr + lfd/lfs` stanza for FP scalar constants. Functionally correct, code-size win, catastrophic runtime in hot loops. This exact combination is what step 3 attempted.
+- The plain `bcl + mflr + lfd/lfs` stanza for FP scalar constants in hot paths. Functionally correct, code-size win, catastrophic runtime due to RAS thrash.
 
-**Infrastructure left in place (steps 1 + 2):**
+**Future paths still open:**
 
-- `PoolLoadFPR32` / `PoolLoadFPR64` / `PoolLoadSimd128` hints and the `r16`-based stanza emission are complete and tested.
-- `loadFromPoolFloat64` and `loadFromPoolFloat32` wrappers are callable. The Simd128 pool load remains the only live user; `loadFromPoolFloat32` is currently dead code.
-- Any future experiment (addpcis, POWER10, or a selective "cold-constant-only" wiring guarded by profile data) can reuse this scaffolding without rebuilding it.
+- POWER10's `pld` / `plfd` (prefix PC-relative, ISA 3.1) — single instruction, no LR/RAS hazard. Best long-term target once hardware is broadly available. Deferred with the rest of POWER10.
+- POWER8 pool migration for FP scalars — would require an alternative PC-acquisition primitive POWER8 doesn't have. No path forward without giving up RAS correctness; staying inline is the right answer.
 
 ### POWER10 (ISA v3.1) Future Path
 
@@ -330,7 +340,7 @@ Audit of `MacroAssembler-ppc64-inl.h` after fixing the extmul aliasing bug surfa
 ### Tier C — deferred / marginal
 
 - **`anyTrueSimd128` / `allTrueInt*` (4210-4270):** ~8 GPR instructions to collapse an OR-of-two-doublewords into a 0/1 boolean. POWER9's `setb` doesn't obviously help (reads CR bits, we'd need a compare first). Skip unless profiling points here.
-- **Pool-based `loadConstantDouble`/`loadConstantFloat32` (Phase 5):** already tracked above; blocked by the `PatchConstantPoolLoad` r12 clobber.
+- **Pool-based `loadConstantDouble`/`loadConstantFloat32`:** SHIPPED 2026-04-18 (commit `3adfa647d8`) via POWER9 `addpcis`. POWER8 stays inline by design. See "Phase 5 Investigation Notes" above.
 
 ### Pruned — *not* opportunities despite scan suggestions
 
