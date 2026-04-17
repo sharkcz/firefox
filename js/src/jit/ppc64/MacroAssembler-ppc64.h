@@ -262,7 +262,11 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   void mov(ImmPtr imm, Register dest) {
     mov(ImmWord(uintptr_t(imm.value)), dest);
   }
-  void mov(CodeLabel* label, Register dest) {
+  // Emit an 8-instruction NOP stanza for a patchable 64-bit load.
+  // Pool flushes are inhibited during emission to prevent pool data
+  // from being inserted mid-stanza.
+  BufferOffset emitLoad64Stanza(Register dest, uint64_t value) {
+    m_buffer.enterNoPool(8);
     BufferOffset bo = writeInst(NopInst);
     writeInst(NopInst);
     writeInst(NopInst);
@@ -271,8 +275,13 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     writeInst(NopInst);
     writeInst(NopInst);
     writeInst(NopInst);
-    WriteLoad64Instructions((Instruction*)editSrc(bo), dest,
-                            LabelBase::INVALID_OFFSET);
+    m_buffer.leaveNoPool();
+    WriteLoad64Instructions((Instruction*)editSrc(bo), dest, value);
+    return bo;
+  }
+
+  void mov(CodeLabel* label, Register dest) {
+    BufferOffset bo = emitLoad64Stanza(dest, LabelBase::INVALID_OFFSET);
     label->patchAt()->bind(bo.getOffset());
     label->setLinkMode(CodeLabel::MoveImmediate);
   }
@@ -344,27 +353,11 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   }
   void movePtr(wasm::SymbolicAddress imm, Register dest) {
     append(wasm::SymbolicAccess(CodeOffset(currentOffset()), imm));
-    BufferOffset bo = writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    WriteLoad64Instructions((Instruction*)editSrc(bo), dest, (uint64_t)-1);
+    emitLoad64Stanza(dest, (uint64_t)-1);
   }
   void movePtr(ImmGCPtr imm, Register dest) {
     Assembler::writeDataRelocation(imm);
-    BufferOffset bo = writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    WriteLoad64Instructions((Instruction*)editSrc(bo), dest,
+    emitLoad64Stanza(dest,
                             (uint64_t)uintptr_t(imm.value));
   }
 
@@ -387,16 +380,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     Register scratch = temps.Acquire();
     BufferOffset bo = m_buffer.nextOffset();
     addPendingJump(bo, ImmPtr(c->raw()), RelocationKind::JITCODE);
-    BufferOffset boLoad = writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    WriteLoad64Instructions((Instruction*)editSrc(boLoad), scratch,
-                            (uint64_t)uintptr_t(c->raw()));
+    emitLoad64Stanza(scratch, (uint64_t)uintptr_t(c->raw()));
     xs_mtctr(scratch);
     as_bctr();
   }
@@ -413,22 +397,16 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
         writeInst(NopInst);
         return;
       }
-      // Long jump to bound label: emit load64 stanza + mtctr + bctr.
-      BufferOffset bo = writeInst(NopInst);
-      writeInst(NopInst);
-      writeInst(NopInst);
-      writeInst(NopInst);
-      writeInst(NopInst);
-      writeInst(NopInst);
-      writeInst(NopInst);
-      writeInst(NopInst);
-      WriteLoad64Instructions((Instruction*)editSrc(bo), SecondScratchReg,
-                              LabelBase::INVALID_OFFSET);
+      // Long jump to bound label.
+      BufferOffset bo =
+          emitLoad64Stanza(SecondScratchReg, LabelBase::INVALID_OFFSET);
       xs_mtctr(SecondScratchReg);
       as_bctr();
       addLongJump(bo, BufferOffset(label->offset()));
       return;
     }
+    // Unbound label: emit trap-tagged stanza (10 slots).
+    m_buffer.enterNoPool(10);
     BufferOffset bo = xs_trap_tagged(BTag);
     writeInst(label->used() ? label->offset() : LabelBase::INVALID_OFFSET);
     writeInst(NopInst);
@@ -439,6 +417,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     writeInst(NopInst);
     writeInst(NopInst);
     writeInst(NopInst);
+    m_buffer.leaveNoPool();
     if (!oom()) {
       label->use(bo.getOffset());
     }
