@@ -36,10 +36,11 @@ Firefox browser build: 14 seconds with `-j32`, 0 warnings.
 
 ## Remaining Work
 
-1. Phase 5 (optional movePtr pool path) — deferred, pending code size measurements
-2. Upstream submission — squash commits into reviewable patch series
-3. Clang full Firefox build — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang)
-4. POWER10 stubs — `HasPOWER10()` detection, `paddi`/`pld`/`plxv` fast paths (future, hardware-dependent)
+1. Fix wasm tiering bug — argon2-wasm hash mismatch between baseline and Ion (pre-existing, see details below)
+2. Phase 5 (pool-based constant loading) — blocked by r12 clobber / Ion codegen issues (see details below)
+3. Upstream submission — squash commits into reviewable patch series
+4. Clang full Firefox build — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang)
+5. POWER10 stubs — `HasPOWER10()` detection, `paddi`/`pld`/`plxv` fast paths (future, hardware-dependent)
 
 ## Architecture Quick Reference
 
@@ -48,7 +49,7 @@ Firefox browser build: 14 seconds with `-j32`, 0 warnings.
 - f0=ScratchDoubleReg/ScratchSimd128Reg, f1=ReturnDoubleReg
 - 8 GPR args (r3-r10), 13 FPR args (f1-f13)
 - 64-bit immediates: non-patchable via GCC-style lis+ori+rldimi (5 instructions, 20 bytes); patchable via PC-relative stanza mflr/bcl/mflr/mtlr/ld/b/.quad (8 instructions, 32 bytes)
-- AssemblerBufferWithConstantPools: active, loadConstantSimd128 uses pool (5 insns, 20 bytes vs 11-13 previously)
+- AssemblerBufferWithConstantPools: infrastructure active (APIs, callbacks, guards), but no pool entries emitted — migration reverted due to Ion codegen issues
 - Branches via trap word placeholders, resolved to short or long (load-to-CTR + bctr)
 - POWER9 fast paths: cnttzd/w, xxbrd, mtvsrws, mcrxrx, modsw/moduw/modsd/modud
 - POWER8 fallbacks: neg+and+cntlz+subfic+isel (ctz), stwbrx pairs (bswap), sldi+mtvsrd (float32), mfxer+rlwinm+mtcrf (overflow), div+mul+subf (mod)
@@ -140,29 +141,47 @@ XER-based conditions (Overflow/NotOverflow) on POWER8 emit 3 extra instructions 
 | Path | Before | After | Reduction |
 |------|--------|-------|-----------|
 | `movePtr(ImmWord)` 64-bit | 8 insns (32 bytes) | 5 insns (20 bytes) GCC-style | 37.5% |
-| `loadConstantSimd128` P9 | 11 insns (44 bytes) | 5 insns (20 bytes) pool | 55% |
-| `loadConstantSimd128` P8 | 13 insns (52 bytes) | 5 insns (20 bytes) pool | 62% |
 | `zeroDouble` / `loadConstant*(+0.0)` | 2-5 insns | 1 insn (`xxlxor`) | 50-80% |
 
-### Pool Load Constraints
+### Pool Load Constraints — Why `loadConstantSimd128` Pool Migration Was Reverted
 
-Pool loads (`loadFromConstantPool`, `loadFromPoolFloat64`, `loadFromPoolSimd128`) are **only safe for functions with controlled call sites**:
+The `loadConstantSimd128` pool migration (Phase 4b) was reverted after discovering it caused wrong results in JetStream3 argon2-wasm under Ion compilation. The pool infrastructure (APIs, callbacks, enterNoPool guards) remains in place but no pool entries are currently emitted.
 
-1. `allocEntry` asserts `inhibitPools_ == 0` — cannot be called inside `enterNoPool` regions
-2. `PatchConstantPoolLoad` implicitly clobbers `SecondScratchReg` (r12) without going through `UseScratchRegisterScope` — callers that hold r12 get silent register corruption
-3. `bcl 20,31,$+4` clobbers LR
+**Root causes preventing pool load adoption:**
 
-**Safe:** `loadConstantSimd128` (called only from CodeGenerator/SIMD contexts with controlled register state).
+1. **Implicit r12 clobber:** `PatchConstantPoolLoad` uses `SecondScratchReg` (r12) for `mflr` without going through `UseScratchRegisterScope`. Any caller holding r12 gets silent register corruption. Empirically caused 178 test failures when `loadConstantDouble`/`loadConstantFloat32` were migrated to pool.
 
-**Unsafe — empirically verified (178 failures):** `loadConstantDouble`, `loadConstantFloat32`, NaN canonicalization, `INT64_MIN` loads. These are called pervasively from contexts that may hold r12 or be inside `enterNoPool` blocks.
+2. **`enterNoPool` prohibition:** `allocEntry` asserts `inhibitPools_ == 0`. Functions like `loadConstantDouble` are called from many contexts, some inside `enterNoPool` blocks.
+
+3. **LR clobber:** `bcl 20,31,$+4` clobbers LR. Callers must not rely on LR being preserved.
+
+4. **Ion codegen interaction:** Even `loadConstantSimd128` (which has controlled call sites) produced wrong results in Ion-compiled code for the 30KB argon2 wasm module. The bug manifests as different hash results between baseline and Ion, but each compiler individually is correct. The pool data interleaved in the instruction stream likely causes offset/relocation miscalculation under Ion's register allocation with extreme register pressure (22 i64 locals in Blake2b compress + 11 v128 locals in fill_block).
+
+**To fix this properly, the pool load mechanism needs:**
+- Save/restore r12 around pool loads, or use a dedicated pool-base register that isn't in the allocatable set
+- Audit all `allocEntry` call sites for `enterNoPool` conflicts
+- Test with complex wasm modules (argon2, dotnet-aot) that stress Ion register allocation
+
+### Pre-existing Wasm Tiering Bug
+
+JetStream3 argon2-wasm `argon2_verify` returns -35 ("password does not match") due to a **wasm tiering bug** — NOT caused by our pool changes. The bug exists in the PPC64 backend since before the constant pool work.
+
+**Evidence:**
+- `--wasm-compiler=baseline`: hash `8a97...` (correct, matches Python reference)
+- `--wasm-compiler=optimizing`: hash `8a97...` (correct)
+- Default (tiering): first call uses baseline, tier-up happens mid-computation, verify uses Ion → hash mismatch
+
+The tiering transition corrupts state. The bug only manifests with large wasm modules (30KB+) and heavy computation (t=3, m=1024). It does NOT affect correctness when using a single compiler tier.
+
+**Workaround:** `--wasm-compiler=baseline` or `--wasm-compiler=optimizing` (either one alone is correct).
 
 ### Remaining Phase
 
-**Phase 5: Optional movePtr(ImmWord) / loadConstantDouble Pool Path**
-- Could reduce non-patchable 64-bit loads from 5 to 3 instructions, and FP constants from 6 to 3
-- Blocked by the same constraints as above: implicit r12 clobber and `enterNoPool` conflicts
+**Phase 5: Optional movePtr(ImmWord) / loadConstantDouble / loadConstantSimd128 Pool Path**
+- Blocked by the r12 clobber, enterNoPool, and Ion codegen interaction issues above
 - Possible fix: save/restore r12 around pool loads, or use a dedicated pool-base register
-- Decision: deferred — the `xxlxor` fast path for zero and `loadConstantSimd128` pool migration already capture the highest-value wins
+- Also need to fix the pre-existing wasm tiering bug first
+- Decision: deferred
 
 ### POWER10 (ISA v3.1) Future Path
 
