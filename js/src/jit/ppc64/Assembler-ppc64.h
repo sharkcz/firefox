@@ -631,9 +631,11 @@ enum PPCOpcodes {
   PPC_vmaxsb = 0x10000102,
   PPC_vmaxsh = 0x10000142,
   PPC_vmaxsw = 0x10000182,
+  PPC_vmaxsd = 0x100001C2,
   PPC_vmaxub = 0x10000002,
   PPC_vmaxuh = 0x10000042,
   PPC_vmaxuw = 0x10000082,
+  PPC_vmaxud = 0x100000C2,
   PPC_vmhraddshs = 0x10000021,
   PPC_vmrghb = 0x1000000C,
   PPC_vmrghh = 0x1000004C,
@@ -644,9 +646,15 @@ enum PPCOpcodes {
   PPC_vminsb = 0x10000302,
   PPC_vminsh = 0x10000342,
   PPC_vminsw = 0x10000382,
+  PPC_vminsd = 0x100003C2,
   PPC_vminub = 0x10000202,
   PPC_vminuh = 0x10000242,
   PPC_vminuw = 0x10000282,
+  PPC_vminud = 0x100002C2,
+  // POWER9 (ISA 3.0) per-lane integer negate. VRA field carries the subop
+  // code: 6 for vnegw, 7 for vnegd. Base XO is 0x602.
+  PPC_vnegw = 0x10060602,
+  PPC_vnegd = 0x10070602,
   PPC_vmladduhm = 0x10000022,
   PPC_vmuluwm = 0x10000089,
   PPC_vmulesb = 0x10000308,
@@ -1778,15 +1786,22 @@ class Assembler : public AssemblerShared {
   BufferOffset as_vminsb(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vminsh(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vminsw(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vminsd(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmaxsb(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmaxsh(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmaxsw(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmaxsd(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vminub(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vminuh(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vminuw(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vminud(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmaxub(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmaxuh(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmaxuw(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmaxud(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  // POWER9 (ISA 3.0): per-lane integer negate.
+  BufferOffset as_vnegw(uint8_t vrt, uint8_t vrb);
+  BufferOffset as_vnegd(uint8_t vrt, uint8_t vrb);
   BufferOffset as_vavgub(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vavguh(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmuluwm(uint8_t vrt, uint8_t vra, uint8_t vrb);

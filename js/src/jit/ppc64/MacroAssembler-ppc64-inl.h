@@ -3944,25 +3944,40 @@ void MacroAssembler::q15MulrSatInt16x8(FloatRegister lhs, FloatRegister rhs,
 }
 
 void MacroAssembler::negInt8x16(FloatRegister src, FloatRegister dest) {
-  // neg = sub(zero, src)
+  // No vnegb exists in any ISA; decompose as 0 - src.
   ScratchSimd128Scope scratch(*this);
   ZeroSimd128(*this, scratch);
   EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsububm), scratch, src, dest);
 }
 
 void MacroAssembler::negInt16x8(FloatRegister src, FloatRegister dest) {
+  // No vnegh exists; decompose as 0 - src.
   ScratchSimd128Scope scratch(*this);
   ZeroSimd128(*this, scratch);
   EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsubuhm), scratch, src, dest);
 }
 
 void MacroAssembler::negInt32x4(FloatRegister src, FloatRegister dest) {
+  if (HasPOWER9()) {
+    EmitVmxUnary(*this,
+        [](Assembler& a, uint8_t vrt, uint8_t vrb) { a.as_vnegw(vrt, vrb); },
+        src, dest);
+    return;
+  }
+  // POWER8 fallback: 0 - src.
   ScratchSimd128Scope scratch(*this);
   ZeroSimd128(*this, scratch);
   EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsubuwm), scratch, src, dest);
 }
 
 void MacroAssembler::negInt64x2(FloatRegister src, FloatRegister dest) {
+  if (HasPOWER9()) {
+    EmitVmxUnary(*this,
+        [](Assembler& a, uint8_t vrt, uint8_t vrb) { a.as_vnegd(vrt, vrb); },
+        src, dest);
+    return;
+  }
+  // POWER8 fallback: 0 - src.
   ScratchSimd128Scope scratch(*this);
   ZeroSimd128(*this, scratch);
   EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsubudm), scratch, src, dest);
@@ -4030,57 +4045,65 @@ void MacroAssembler::unsignedAverageInt16x8(FloatRegister lhs,
   EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vavguh), lhs, rhs, dest);
 }
 
+// abs(x) = max(x, -x) signed, per lane. Implemented with shared VR staging
+// so that the pair of VMX ops pays only one enter/exit copy instead of two.
+// No vabs{b,h,w,d} exists in any ISA. vneg{w,d} exists only on POWER9.
+
 void MacroAssembler::absInt8x16(FloatRegister src, FloatRegister dest) {
-  // abs(x) = max(x, -x). Negate via subtract-from-zero.
-  ScratchSimd128Scope scratch(*this);
-  ZeroSimd128(*this, scratch);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsububm), scratch, src, scratch);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmaxsb), src, scratch, dest);
+  ScratchSimd128Scope zero(*this);
+  as_xxlxor(zero, zero, zero);                               // f0 = 0
+  as_xxlor_vsr(32, src.encoding(), src.encoding());          // VR0 = src
+  as_xxlor_vsr(33, zero.encoding(), zero.encoding());        // VR1 = 0
+  as_vsububm(1, 1, 0);                                       // VR1 = -src
+  as_vmaxsb(0, 0, 1);                                        // VR0 = max(src, -src)
+  as_xxlor_vsr(dest.encoding(), 32, 32);                     // dest = VR0
 }
 
 void MacroAssembler::absInt16x8(FloatRegister src, FloatRegister dest) {
-  ScratchSimd128Scope scratch(*this);
-  ZeroSimd128(*this, scratch);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsubuhm), scratch, src, scratch);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmaxsh), src, scratch, dest);
+  ScratchSimd128Scope zero(*this);
+  as_xxlxor(zero, zero, zero);
+  as_xxlor_vsr(32, src.encoding(), src.encoding());
+  as_xxlor_vsr(33, zero.encoding(), zero.encoding());
+  as_vsubuhm(1, 1, 0);
+  as_vmaxsh(0, 0, 1);
+  as_xxlor_vsr(dest.encoding(), 32, 32);
 }
 
 void MacroAssembler::absInt32x4(FloatRegister src, FloatRegister dest) {
-  ScratchSimd128Scope scratch(*this);
-  ZeroSimd128(*this, scratch);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsubuwm), scratch, src, scratch);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmaxsw), src, scratch, dest);
+  if (HasPOWER9()) {
+    // 4 instructions on P9 via vnegw.
+    as_xxlor_vsr(32, src.encoding(), src.encoding());         // VR0 = src
+    as_vnegw(1, 0);                                           // VR1 = -src
+    as_vmaxsw(0, 0, 1);                                       // VR0 = abs
+    as_xxlor_vsr(dest.encoding(), 32, 32);
+    return;
+  }
+  ScratchSimd128Scope zero(*this);
+  as_xxlxor(zero, zero, zero);
+  as_xxlor_vsr(32, src.encoding(), src.encoding());
+  as_xxlor_vsr(33, zero.encoding(), zero.encoding());
+  as_vsubuwm(1, 1, 0);
+  as_vmaxsw(0, 0, 1);
+  as_xxlor_vsr(dest.encoding(), 32, 32);
 }
 
 void MacroAssembler::absInt64x2(FloatRegister src, FloatRegister dest) {
-  // No i64 max/abs instruction. Use GPR: abs = (x ^ (x>>63)) - (x>>63).
-  // Process each lane independently. Save src to VR2 to handle aliasing
-  // and avoid P8 extractLaneInt64x2(0) clobbering input via xxpermdi.
-  UseScratchRegisterScope temps(asMasm());
-  ScratchSimd128Scope scratch(*this);
-  Register tmp = temps.Acquire();
-  Register tmp2 = temps.Acquire();
-  const uint8_t VR2 = 34;
-  as_xxlor_vsr(VR2, src.encoding(), src.encoding());
-  // Lane 1: extract from BE dw0 (no xxpermdi needed, safe).
-  as_mfvsrd(tmp, src);
-  as_sradi(tmp2, tmp, 63);
-  as_xor_(tmp, tmp, tmp2);
-  as_subf(tmp, tmp2, tmp);
-  as_mtvsrd(dest, tmp);     // dest.dw0 = abs(lane1)
-  // Lane 0: restore from VR2, extract from BE dw1.
-  as_xxlor_vsr(scratch.encoding(), VR2, VR2);
   if (HasPOWER9()) {
-    as_mfvsrld(tmp, scratch);
-  } else {
-    as_xxpermdi(scratch, scratch, scratch, 2);
-    as_mfvsrd(tmp, scratch);
+    // 4 instructions on P9 via vnegd + vmaxsd.
+    as_xxlor_vsr(32, src.encoding(), src.encoding());         // VR0 = src
+    as_vnegd(1, 0);                                           // VR1 = -src
+    as_vmaxsd(0, 0, 1);                                       // VR0 = abs
+    as_xxlor_vsr(dest.encoding(), 32, 32);
+    return;
   }
-  as_sradi(tmp2, tmp, 63);
-  as_xor_(tmp, tmp, tmp2);
-  as_subf(tmp, tmp2, tmp);
-  as_mtvsrd(scratch, tmp);   // scratch.dw0 = abs(lane0)
-  as_xxpermdi(dest, dest, scratch, 0);
+  // POWER8: no vnegd. Use vsubudm(zero, src) + vmaxsd.
+  ScratchSimd128Scope zero(*this);
+  as_xxlxor(zero, zero, zero);
+  as_xxlor_vsr(32, src.encoding(), src.encoding());
+  as_xxlor_vsr(33, zero.encoding(), zero.encoding());
+  as_vsubudm(1, 1, 0);
+  as_vmaxsd(0, 0, 1);
+  as_xxlor_vsr(dest.encoding(), 32, 32);
 }
 
 void MacroAssembler::leftShiftInt8x16(Imm32 count, FloatRegister src,
