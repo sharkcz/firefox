@@ -437,16 +437,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   void jump(ImmPtr ptr) {
     BufferOffset bo = m_buffer.nextOffset();
     addPendingJump(bo, ptr, RelocationKind::HARDCODED);
-    BufferOffset boLoad = writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    WriteLoad64Instructions((Instruction*)editSrc(boLoad), SecondScratchReg,
-                            (uint64_t)uintptr_t(ptr.value));
+    emitLoad64Stanza(SecondScratchReg, (uint64_t)uintptr_t(ptr.value));
     xs_mtctr(SecondScratchReg);
     as_bctr();
   }
@@ -477,23 +468,22 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
         return;
       }
       // Long conditional branch for bound label.
+      // XER ops(0-3) + cror(0-1) + bc(1) + stanza(8) + mtctr(1) + bctr(1).
+      // P8 Overflow: mfxer+rlwinm+mtcrf+bc+stanza+mtctr+bctr = 14 max.
+      m_buffer.enterNoPool(14);
       as_bc((int16_t)44, InvertCondition(cond));
-      BufferOffset boLoad = writeInst(NopInst);
-      writeInst(NopInst);
-      writeInst(NopInst);
-      writeInst(NopInst);
-      writeInst(NopInst);
-      writeInst(NopInst);
-      writeInst(NopInst);
-      writeInst(NopInst);
-      WriteLoad64Instructions((Instruction*)editSrc(boLoad), SecondScratchReg,
-                              LabelBase::INVALID_OFFSET);
+      BufferOffset boLoad =
+          emitLoad64Stanza(SecondScratchReg, LabelBase::INVALID_OFFSET);
       xs_mtctr(SecondScratchReg);
       as_bctr();
+      m_buffer.leaveNoPool();
       addLongJump(boLoad, BufferOffset(label->offset()));
       return;
     }
     // Forward reference: emit BCTag stanza.
+    // XER ops(0-3) + cror(0-1) + bc(1) + trap_tagged(1) + chain(1) + 8 NOPs.
+    // P8 Overflow: mfxer+rlwinm+mtcrf+bc+trap+chain+8NOPs = 14 max.
+    m_buffer.enterNoPool(14);
     as_bc((int16_t)44, InvertCondition(cond));
     BufferOffset bo = xs_trap_tagged(BCTag);
     writeInst(label->used() ? label->offset() : LabelBase::INVALID_OFFSET);
@@ -505,6 +495,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     writeInst(NopInst);
     writeInst(NopInst);
     writeInst(NopInst);
+    m_buffer.leaveNoPool();
     if (!oom()) {
       label->use(bo.getOffset());
     }
@@ -771,16 +762,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   }
   CodeOffset movWithPatch(ImmWord imm, Register dest) {
     CodeOffset offset = CodeOffset(currentOffset());
-    BufferOffset bo = writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    writeInst(NopInst);
-    WriteLoad64Instructions((Instruction*)editSrc(bo), dest,
-                            (uint64_t)imm.value);
+    emitLoad64Stanza(dest, (uint64_t)imm.value);
     return offset;
   }
   CodeOffset movWithPatch(ImmPtr imm, Register dest) {

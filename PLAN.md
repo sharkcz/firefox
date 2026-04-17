@@ -9,7 +9,7 @@
 - **Reference backend:** LoongArch64 (LA64) -- 20 files, ~24,796 lines. Added post-FF86, 64-bit RISC with link register, closest architectural match.
 - **Remote test machine:** `tle@192.168.1.247` — Fedora 44, ppc64le, POWER9, 32 cores, 64GB RAM, GCC 16.0.1
 
-## Status (2026-04-16)
+## Status (2026-04-17)
 
 **SpiderMonkey JIT + Full Firefox: FULLY WORKING**
 
@@ -17,17 +17,18 @@
 - Speedometer 3.1: Runs to completion
 - JetStream 3.0: Runs to completion
 - Google Maps: Functional with full Wasm tiering
+- Google Earth: Functional (requires WASM_SUPPORTS_HUGE_MEMORY)
 
-**jit-test results (2026-04-16):**
+**jit-test results (2026-04-17):**
 
 | Build | POWER9 | POWER8 (forced) |
 |-------|--------|-----------------|
 | Release (GCC) | **PASSED ALL** | **PASSED ALL** |
-| Debug+opt (GCC) | **PASSED ALL** | **PASSED ALL** |
+| Debug+opt (GCC) | **PASSED ALL** (13,556) | **PASSED ALL** (13,556) |
 | SIMD jit-tests (191) | **191/191 PASS** | **191/191 PASS** |
 | SIMD spec tests | **PASSED ALL** | **PASSED ALL** |
 
-Release + Debug+opt: zero failures on both POWER8 and POWER9 (13,554 tests with WASM_SUPPORTS_HUGE_MEMORY).
+Release + Debug+opt: zero failures on both POWER8 and POWER9 (13,556 tests with WASM_SUPPORTS_HUGE_MEMORY).
 jstests: 21 JSPI failures only (non-PPC64, same on ARM64).
 Firefox browser build: 14 seconds with `-j32`, 0 warnings.
 jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing web-platform files).
@@ -40,11 +41,16 @@ jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing we
 - Mozconfig: `obj-ff-ppc64/.mozconfig` (release, GCC, lld, no tests, no debug)
 
 **Remaining work:**
-1. ~~Wasm SIMD support~~ — DONE (Tiers 0-10 implemented, 35+ bugs fixed)
+1. ~~Wasm SIMD support~~ — DONE (Tiers 0-10 implemented, 35+ bugs fixed, 191/191 jit-tests pass)
 2. ~~Enable SIMD at runtime~~ — DONE (`wasmSimdEnabled()` returns true)
-3. Fix SIMD test failures — 51 jit-test + 142 spec test variants failing (see categorization below)
-4. Upstream submission — squash commits into reviewable patch series (provide up-to-date patch for https://bugzilla.mozilla.org/show_bug.cgi?id=1860412)
-5. Clang full Firefox build — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang)
+3. ~~Fix SIMD test failures~~ — DONE (191/191 jit-tests, all spec tests pass on both P8 and P9)
+4. ~~WASM_SUPPORTS_HUGE_MEMORY~~ — DONE (signal handler, 4GB+32MB virtual reservation, Google Earth works)
+5. ~~AssemblerBufferWithConstantPools infrastructure~~ — DONE (Phases 1-2, 6-7; enterNoPool guards, executableCopy)
+6. AssemblerBufferWithConstantPools pool loads — Phase 3 (pool API) + Phase 4 (loadConstantSimd128 migration)
+7. Phase 5 (optional movePtr pool path) — deferred, pending code size measurements from Phase 3-4
+8. Upstream submission — squash commits into reviewable patch series (provide up-to-date patch for https://bugzilla.mozilla.org/show_bug.cgi?id=1860412)
+9. Clang full Firefox build — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang)
+10. POWER10 stubs — `HasPOWER10()` detection, `paddi`/`pld`/`plxv` fast paths (future, hardware-dependent)
 
 ### Wasm SIMD Implementation Plan
 
@@ -456,7 +462,8 @@ Firefox already builds for ppc64 in interpreter-only mode:
 - r0=NonAllocatable (not base in ld/st), r1=SP, r2=TOC, r3=ReturnReg, r11/r12=ScratchPool (2 regs), r13=TLS, r16=SavedScratch, r31=FP
 - f0=ScratchDoubleReg, f1=ReturnDoubleReg
 - 8 GPR args (r3-r10), 13 FPR args (f1-f13)
-- 64-bit immediates via PC-relative literal pool (mflr/bcl/mflr/mtlr/ld/b/.quad = 8 instructions)
+- 64-bit immediates: non-patchable via GCC-style lis+ori+rldimi (5 instructions, 20 bytes); patchable via PC-relative stanza mflr/bcl/mflr/mtlr/ld/b/.quad (8 instructions, 32 bytes)
+- AssemblerBufferWithConstantPools: active (Phases 1-2, 6-7 done), pool load API pending (Phase 3)
 - Branches via trap word placeholders, resolved to short or long (load-to-CTR + bctr)
 - POWER9 fast paths: cnttzd/w, xxbrd, mtvsrws, mcrxrx, modsw/moduw/modsd/modud
 - POWER8 fallbacks: neg+and+cntlz+subfic+isel (ctz), stwbrx pairs (bswap), sldi+mtvsrd (float32), mfxer+rlwinm+mtcrf (overflow), div+mul+subf (mod)
@@ -884,6 +891,81 @@ $JS --baseline-eager --no-ion
 - Remote uses fish shell — no heredocs. Use `printf` for multi-line file creation.
 - **Do NOT use `obj-sm` for wasm testing** — wasm is disabled at runtime in `-O0` builds.
 - Known GCC 16 issues with DOM bindings don't affect standalone SM builds (clang is used).
+
+---
+
+## AssemblerBufferWithConstantPools Migration
+
+**Status (2026-04-17):** Phases 1-2 (buffer switch + callbacks) and Phase 6-7 (enterNoPool guards + executableCopy) complete. Infrastructure active but no pool entries emitted yet. All 13,556 tests pass on both POWER8 and POWER9.
+
+### Completed Phases
+
+| Phase | Description | Status |
+|-------|-------------|--------|
+| 1 | Switch PPCBuffer to AssemblerBufferWithConstantPools | DONE |
+| 2 | Implement callbacks (InsertIndexIntoTag, PatchConstantPoolLoad, WritePoolGuard, WritePoolHeader, PatchShortRangeBranchToVeneer) | DONE |
+| 6 | Add enterNoPool/leaveNoPool guards to all multi-instruction stanzas | DONE |
+| 7 | Remove executableCopy/appendRawCode overrides (inherit parent's pool-flush assertions) | DONE |
+
+### Phase 6 Details — enterNoPool Guard Sizes
+
+XER-based conditions (Overflow/NotOverflow) on POWER8 emit 3 extra instructions (`mfxer` + `rlwinm` + `mtcrf`) inside `computeConditionCode`. DoubleCondition emits 1 extra (`cror`/`crorc`). POWER9 Overflow uses `mcrxrx` (1 instruction).
+
+Worst-case `ma_b` enterNoPool sizes:
+- Forward ref BCTag stanza: `enterNoPool(14)` — P8 Overflow: mfxer+rlwinm+mtcrf+bc+trap+chain+8NOPs = 14
+- Long bound-label branch: `enterNoPool(14)` — P8 Overflow: mfxer+rlwinm+mtcrf+bc+stanza(8)+mtctr+bctr = 14
+- `toggledCall`: `enterNoPool(10)` — stanza(8)+mtctr+bctrl = 10
+- `nopPatchableToCall`/`callWithPatch`: `enterNoPool(10)` — 10 NOPs
+- `call(ImmPtr)`: `enterNoPool(10)` — stanza(8)+mtctr+bctrl = 10
+
+### Code Size Optimization — movePtr
+
+`movePtr(ImmWord)` now uses GCC-style 5-instruction lis+ori+rldimi format (20 bytes) instead of the 8-instruction bcl+mflr+ld stanza (32 bytes). 37.5% reduction for non-patchable 64-bit loads. The 8-instruction stanza is preserved only for patchable loads (GC pointers, wasm symbolic addresses, code labels, call toggling — 41+ call sites).
+
+### Remaining Phases
+
+**Phase 3: Add Pool Load API** (next)
+- `loadFromPool64(Register, uint64_t)` — 3-instruction pool load (bcl+mflr+ld) via `allocEntry(3, 2, ...)`
+- `loadFromPoolSimd128(FloatRegister, SimdConstant)` — pool load for 128-bit constants
+- PoolHintData encoding: bits 0-15 = index, 16-20 = dest register, 21-22 = load type, 28-31 = sentinel 0xF
+
+**Phase 4: Migrate loadConstantSimd128 to Pool**
+- Replace current movePtr×2 + xxpermdi/mtvsrdd approach with single pool entry
+- P8: 3 instructions (bcl+mflr+lxvd2x) + xxpermdi byte-swap = 4 total (vs 8+ currently = ~50% reduction)
+- P9: 3 instructions (bcl+mflr+lxvx) (vs 10+ currently = ~70% reduction)
+- Duplicate SIMD constants share a single pool entry (scales with N)
+
+**Phase 5: Optional movePtr(ImmWord) Pool Path**
+- Could reduce non-patchable 64-bit loads from 5 instructions (GCC-style) to 3 (pool load)
+- 40% further reduction on top of the 37.5% already achieved
+- Key constraint: `movePtr(ImmWord)` is called from many places including `UseScratchRegisterScope` blocks where pool flushes might trigger pool guard assertions
+- Approach: add `loadFromPool64` as an alternative code path, use in contexts where pool allocation is safe (not inside enterNoPool regions). Leave the 5-instruction format as the default/fallback.
+- Risk: pool overhead (guard branch + header per pool) may not pay off for functions with few constants. Net positive for ≥3 pool entries per function.
+- Decision: defer until Phase 3-4 are validated with empirical code size measurements
+
+### POWER10 (ISA v3.1) Future Path
+
+POWER10 introduces `paddi` (prefix load-immediate, 8 bytes, 34-bit signed immediate) and `plxv`/`pstxv` (prefix vector load/store with 34-bit offset). These could dramatically reduce code size:
+
+| Operation | Current (P8/P9) | POWER10 | Improvement |
+|-----------|-----------------|---------|-------------|
+| `movePtr(ImmWord)` 64-bit | 5 insns (20 bytes) | 2 `paddi` (16 bytes) or pool | 20% |
+| `movePtr(ImmWord)` 34-bit | 3 insns (12 bytes) | 1 `paddi` (8 bytes) | 33% |
+| Pool load (GPR64) | 3 insns (bcl+mflr+ld, 12 bytes) | 1 `pld` (8 bytes, PC-relative) | 33% |
+| Pool load (Simd128) | 3-4 insns (12-16 bytes) | 1 `plxv` (8 bytes, PC-relative) | 50-75% |
+| `loadConstantSimd128` | 8-10 insns (32-40 bytes) | 1 `plxv` from pool (8 bytes) | 75-80% |
+
+Key ISA v3.1 instructions:
+- `paddi RT,RA,SI,R` — prefix add-immediate with 34-bit signed value (covers ±8GB)
+- `pld RT,D(RA)` / `plxv XT,D(RA)` — prefix loads with 34-bit offset (PC-relative when RA=0, R=1)
+- `pcrel` forms eliminate the bcl+mflr PC-capture sequence entirely
+
+Implementation plan:
+- Add `HasPOWER10()` detection via `getauxval(AT_HWCAP2)` checking `PPC_FEATURE2_ARCH_3_1`
+- `PatchConstantPoolLoad` for P10: emit single `pld`/`plxv` with PC-relative offset
+- `movePtr(ImmWord)` for P10: use `paddi` for values fitting 34 bits, pool for larger
+- Stanza format: could potentially shrink from 8 instructions to 4 (`paddi` pair + data) but 41+ patching sites would need audit
+- Risk: POWER10 hardware availability is limited; must keep P8/P9 paths as primary
 
 ---
 

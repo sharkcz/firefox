@@ -540,15 +540,7 @@ void MacroAssembler::addFloat32(FloatRegister src, FloatRegister dest) {
 
 CodeOffset MacroAssembler::sub32FromStackPtrWithPatch(Register dest) {
   CodeOffset offset = CodeOffset(currentOffset());
-  BufferOffset bo = writeInst(NopInst);
-  writeInst(NopInst);
-  writeInst(NopInst);
-  writeInst(NopInst);
-  writeInst(NopInst);
-  writeInst(NopInst);
-  writeInst(NopInst);
-  writeInst(NopInst);
-  WriteLoad64Instructions((Instruction*)editSrc(bo), dest, 0);
+  emitLoad64Stanza(dest, 0);
   as_subf(dest, dest, StackPointer);
   return offset;
 }

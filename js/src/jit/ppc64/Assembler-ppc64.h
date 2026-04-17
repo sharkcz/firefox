@@ -1058,6 +1058,8 @@ class Operand {
 typedef js::jit::AssemblerBufferWithConstantPools<4, Instruction, Assembler, 0>
     PPCBuffer;
 
+// Inherits executableCopy() and appendRawCode() from
+// AssemblerBufferWithConstantPools, which assert pool is flushed.
 class PPCBufferWithExecutableCopy : public PPCBuffer {
  public:
   PPCBufferWithExecutableCopy(unsigned guardSize, unsigned headerSize,
@@ -1066,21 +1068,6 @@ class PPCBufferWithExecutableCopy : public PPCBuffer {
                               uint32_t nopFillInst, unsigned nopFill = 0)
       : PPCBuffer(guardSize, headerSize, instBufferAlign, poolMaxOffset,
                   pcBias, alignFillInst, nopFillInst, nopFill) {}
-
-  void executableCopy(uint8_t* buffer) {
-    if (this->oom()) {
-      return;
-    }
-    memcpy(buffer, this->data(), this->size());
-  }
-
-  bool appendRawCode(const uint8_t* code, size_t numBytes) {
-    if (this->oom()) {
-      return false;
-    }
-    this->putBytes(numBytes, code);
-    return !this->oom();
-  }
 };
 
 class Assembler : public AssemblerShared {
