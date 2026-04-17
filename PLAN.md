@@ -218,6 +218,47 @@ Implementation plan: `HasPOWER10()` via `PPC_FEATURE2_ARCH_3_1`, single `pld`/`p
 
 ---
 
+## Performance Optimization Opportunities — Identified 2026-04-17
+
+Audit of `MacroAssembler-ppc64-inl.h` after fixing the extmul aliasing bug surfaced a set of concrete SIMD wins. Each finding has been cross-checked against the POWER ISA reference and verified by assembling the candidate opcodes with `gcc -mcpu=power{8,9}` on the dev box. Pruned claims that turned out to rely on non-existent instructions (no `vneg{b,h}`, no `vabs{b,h,w,d}`, no VSX-direct integer add/sub/min/max).
+
+### Tier A — concrete, low-risk wins
+
+| # | Helper | File:line | Current | Proposed | Insns saved | Risk |
+|---|--------|-----------|---------|----------|-------------|------|
+| A1 | `absInt64x2` | 4055-4084 | GPR extract/arith/insert per lane (~20 insn); carries same dest==src hazard as old extmul | POWER8+: `vsubudm(0,src) + vmaxsd(src,neg)`. POWER9: `vnegd + vmaxsd`. Share VR staging. | ~13 | Low |
+| A2 | `negInt32x4` | 3959-3963 | `ZeroSimd128 + EmitVmxBinary(vsubuwm)` (~5) | POWER9: `EmitVmxUnary(vnegw)` (3). POWER8 unchanged. | ~2 on P9 | Low |
+| A3 | `negInt64x2` | 3965-3969 | `ZeroSimd128 + EmitVmxBinary(vsubudm)` (~5) | POWER9: `EmitVmxUnary(vnegd)` (3). POWER8 unchanged. | ~2 on P9 | Low |
+| A4 | `absInt8x16` | 4033-4039 | `ZeroSimd128 + 2 × EmitVmxBinary` (~9) | Inline VR staging: `xxlor VR0=src; vsububm VR1, zero, VR0; vmaxsb VR0, VR0, VR1; xxlor dest=VR0` (~5) | ~4 | Low |
+| A5 | `absInt16x8` | 4041-4046 | same pattern | inline with `vsubuhm`/`vmaxsh` | ~4 | Low |
+| A6 | `absInt32x4` | 4048-4053 | same pattern | inline with `vsubuwm`/`vmaxsw` | ~4 | Low |
+
+**Prerequisite (not yet in assembler):** `as_vnegw`, `as_vnegd`, `as_vmaxsd`, `as_vminsd`, `as_vmaxud`, `as_vminud`. All POWER8+ except `vnegw`/`vnegd` which are POWER9. Verified present in `binutils`' `-mcpu=power9` on the dev box.
+
+### Tier B — structural pattern worth keeping in mind
+
+`EmitVmxBinary` is called 114 times across `MacroAssembler-ppc64-inl.h`. Each call pays a 4-instruction round-trip: `xxlor VR0=lhs; xxlor VR1=rhs; vmxOp VR0,VR0,VR1; xxlor dest=VR0`. For single-VMX-op helpers this is unavoidable — the FPR-space → VR-space staging is an ISA constraint. But **whenever a higher-level op chains two or more VMX ops, the staging dominates**. The extmul fix and the abs helpers above are variations of this. When adding or reviewing any helper that does ≥ 2 VMX ops, check whether a shared VR-staging sequence can replace the pair of `EmitVmxBinary` calls.
+
+### Tier C — deferred / marginal
+
+- **`anyTrueSimd128` / `allTrueInt*` (4210-4270):** ~8 GPR instructions to collapse an OR-of-two-doublewords into a 0/1 boolean. POWER9's `setb` doesn't obviously help (reads CR bits, we'd need a compare first). Skip unless profiling points here.
+- **Pool-based `loadConstantDouble`/`loadConstantFloat32` (Phase 5):** already tracked above; blocked by the `PatchConstantPoolLoad` r12 clobber.
+
+### Pruned — *not* opportunities despite scan suggestions
+
+- `vneg{b,h}` — **do not exist** in any POWER ISA. Current `negInt8x16`/`negInt16x8` using `ZeroSimd128 + vsubuXm` is optimal.
+- `vabs{b,h,w,d}` — **do not exist**. Abs always requires `neg + max`.
+- VSX-direct integer `add`/`sub`/`min`/`max` — **do not exist**. Only logical ops (`xxland`/`xxlor`/`xxlxor`/`xxlnor`/`xxlandc`/`xxlorc`) have VSX counterparts, and those are already used (`bitwiseAndSimd128` etc.).
+- Atomic barriers (compareExchange, atomicFetchOp) already correctly use `lwsync` for acq/rel and only escalate to `sync` for seqcst.
+
+### Verification plan when applying these
+
+1. Run full jit-tests on POWER9 **and** POWER8 (via `MOZ_PPC64_FORCE_POWER8=1`). The ExtMul bug taught us POWER8 paths can have independent issues; never ship a SIMD change verified on only one micro-arch.
+2. Differential-test one representative wasm workload against baseline (e.g. argon2 via `/tmp/test_argon2_ref.js` on 192.168.1.247).
+3. For each helper touched, verify all four aliasing cases: no-alias, `dest == src` (unary) or `dest == lhs` / `dest == rhs` / `lhs == rhs` (binary).
+
+---
+
 ## Lessons Learned — Long-Branch and Stanza Bugs
 
 Every `label->bound()` path must have both short AND long forms:
