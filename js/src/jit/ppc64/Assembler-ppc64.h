@@ -516,7 +516,7 @@ enum PPCOpcodes {
   PPC_mcrf = 0x4C000000,
   PPC_mcrfs = 0xFC000080,
   PPC_mfcr = 0x7C000026,
-  PPC_mfocrf = 0x7C100120,
+  PPC_mfocrf = 0x7C100026,
   PPC_mffs = 0xFC00048E,
   PPC_mfspr = 0x7C0002A6,
   PPC_mfvsrd = 0x7C000066,
@@ -1837,6 +1837,11 @@ class Assembler : public AssemblerShared {
   BufferOffset as_vcmpequh(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vcmpequw(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vcmpequd(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  // Record forms set CR6: LT = all-true, EQ = none-true.
+  BufferOffset as_vcmpequb_rc(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vcmpequh_rc(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vcmpequw_rc(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vcmpequd_rc(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vcmpgtsb(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vcmpgtsh(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vcmpgtsw(uint8_t vrt, uint8_t vra, uint8_t vrb);

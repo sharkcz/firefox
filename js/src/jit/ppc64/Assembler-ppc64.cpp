@@ -1614,6 +1614,22 @@ DEF_VMX_VVV(vcmpgtud)
 
 #undef DEF_VMX_VVV
 
+// VC-form record forms: same as VX-form above with Rc bit (bit 10 LSB) set.
+// vcmpXXX. sets CR6: LT = all-true, EQ = none-true.
+#define DEF_VMX_VVV_RC(op)                                                    \
+  BufferOffset Assembler::as_##op##_rc(uint8_t vrt, uint8_t vra, uint8_t vrb) {\
+    MOZ_ASSERT(vrt < 32 && vra < 32 && vrb < 32);                             \
+    spew(#op ".\tvr%d,vr%d,vr%d", vrt, vra, vrb);                             \
+    return writeInst(PPC_##op | vrt << 21 | vra << 16 | vrb << 11 | 0x400);   \
+  }
+
+DEF_VMX_VVV_RC(vcmpequb)
+DEF_VMX_VVV_RC(vcmpequh)
+DEF_VMX_VVV_RC(vcmpequw)
+DEF_VMX_VVV_RC(vcmpequd)
+
+#undef DEF_VMX_VVV_RC
+
 // VSX float compare (XX3-form).
 #define DEF_VSX_CMP(op) \
   BufferOffset Assembler::as_##op(FloatRegister xt, FloatRegister xa, \

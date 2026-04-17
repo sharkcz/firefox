@@ -4280,48 +4280,50 @@ void MacroAssembler::anyTrueSimd128(FloatRegister src, Register dest) {
   as_neg(dest, dest);          // dest = 1 if nonzero, 0 if zero
 }
 
+// vcmpequX. against zero sets CR6: LT = all input lanes were zero,
+// EQ = no input lane was zero. The latter is exactly "all-true".
+// mfocrf places CR6 at bits 24-27 of the low 32-bit half (LT=24, EQ=26).
+// rlwinm rd,rd,27,31,31 extracts bit 26 (CR6.EQ) right-justified.
+template <typename VmxCmpRcFn>
+static void EmitAllTrueInt(MacroAssembler& masm, FloatRegister src,
+                           Register dest, VmxCmpRcFn vmxCmpRc) {
+  ScratchSimd128Scope scratch(masm);
+  ZeroSimd128(masm, scratch);
+  const uint8_t VR0 = 32;
+  const uint8_t VR1 = 33;
+  masm.as_xxlor_vsr(VR0, src.encoding(), src.encoding());
+  masm.as_xxlor_vsr(VR1, scratch.encoding(), scratch.encoding());
+  vmxCmpRc(static_cast<Assembler&>(masm), 0, 0, 1);
+  masm.as_mfocrf(dest, cr6);
+  masm.as_rlwinm(dest, dest, 27, 31, 31);
+}
+
 void MacroAssembler::allTrueInt8x16(FloatRegister src, Register dest) {
-  ScratchSimd128Scope scratch(*this);
-  ZeroSimd128(*this, scratch);
-  // Compare src with zero: all-ones per element where src == 0
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vcmpequb), src, scratch, scratch);
-  // If any element was zero, scratch has some nonzero bytes.
-  // allTrue = NOT anyTrue(comparison_result)
-  anyTrueSimd128(scratch, dest);
-  as_xori(dest, dest, 1);
+  EmitAllTrueInt(*this, src, dest,
+      [](Assembler& a, uint8_t t, uint8_t r, uint8_t b) {
+        a.as_vcmpequb_rc(t, r, b);
+      });
 }
 
 void MacroAssembler::allTrueInt16x8(FloatRegister src, Register dest) {
-  ScratchSimd128Scope scratch(*this);
-  ZeroSimd128(*this, scratch);
-  // Compare src with zero: all-ones per element where src == 0
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vcmpequh), src, scratch, scratch);
-  // If any element was zero, scratch has some nonzero bytes.
-  // allTrue = NOT anyTrue(comparison_result)
-  anyTrueSimd128(scratch, dest);
-  as_xori(dest, dest, 1);
+  EmitAllTrueInt(*this, src, dest,
+      [](Assembler& a, uint8_t t, uint8_t r, uint8_t b) {
+        a.as_vcmpequh_rc(t, r, b);
+      });
 }
 
 void MacroAssembler::allTrueInt32x4(FloatRegister src, Register dest) {
-  ScratchSimd128Scope scratch(*this);
-  ZeroSimd128(*this, scratch);
-  // Compare src with zero: all-ones per element where src == 0
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vcmpequw), src, scratch, scratch);
-  // If any element was zero, scratch has some nonzero bytes.
-  // allTrue = NOT anyTrue(comparison_result)
-  anyTrueSimd128(scratch, dest);
-  as_xori(dest, dest, 1);
+  EmitAllTrueInt(*this, src, dest,
+      [](Assembler& a, uint8_t t, uint8_t r, uint8_t b) {
+        a.as_vcmpequw_rc(t, r, b);
+      });
 }
 
 void MacroAssembler::allTrueInt64x2(FloatRegister src, Register dest) {
-  ScratchSimd128Scope scratch(*this);
-  ZeroSimd128(*this, scratch);
-  // Compare src with zero: all-ones per element where src == 0
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vcmpequd), src, scratch, scratch);
-  // If any element was zero, scratch has some nonzero bytes.
-  // allTrue = NOT anyTrue(comparison_result)
-  anyTrueSimd128(scratch, dest);
-  as_xori(dest, dest, 1);
+  EmitAllTrueInt(*this, src, dest,
+      [](Assembler& a, uint8_t t, uint8_t r, uint8_t b) {
+        a.as_vcmpequd_rc(t, r, b);
+      });
 }
 
 void MacroAssembler::compareInt8x16(Assembler::Condition cond,
