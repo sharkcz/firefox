@@ -932,6 +932,8 @@ CodeOffset MacroAssembler::farJumpWithPatch() {
 }
 
 // ===============================================================
+void MacroAssembler::flush() { Assembler::flush(); }
+
 // Wasm support.
 
 FaultingCodeOffset MacroAssembler::wasmTrapInstruction() {
@@ -1012,8 +1014,6 @@ void MacroAssembler::storeRegsInMask(LiveRegisterSet set, Address dest,
   }
   MOZ_ASSERT(diffF == 0);
 }
-
-void MacroAssembler::flush() {}
 
 void MacroAssembler::freeStackTo(uint32_t framePushed) {
   MOZ_ASSERT(framePushed <= framePushed_);

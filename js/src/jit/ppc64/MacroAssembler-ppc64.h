@@ -361,6 +361,18 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     uint32_t inst[3] = {hint, NopInst, NopInst};
     return m_buffer.allocEntry(3, 2, (uint8_t*)inst, (uint8_t*)&value);
   }
+  // Load a 128-bit SIMD constant from the inline constant pool.
+  // 5 instructions: bcl+mflr+addi+lxvx+nop (P9) or
+  //                 bcl+mflr+addi+lxvd2x+xxpermdi (P8).
+  // Pool entry is 4 × 4-byte words = 16 bytes.
+  // Clobbers SecondScratchReg (r12) as the PC base register.
+  BufferOffset loadFromPoolSimd128(FloatRegister dest,
+                                   const SimdConstant& v) {
+    uint32_t hint = (uint32_t(dest.encoding()) << 16) |
+                    (uint32_t(PoolLoadSimd128) << 21) | 0xF0000000;
+    uint32_t inst[5] = {hint, NopInst, NopInst, NopInst, NopInst};
+    return m_buffer.allocEntry(5, 4, (uint8_t*)inst, (uint8_t*)v.bytes());
+  }
   void movePtr(wasm::SymbolicAddress imm, Register dest) {
     append(wasm::SymbolicAccess(CodeOffset(currentOffset()), imm));
     emitLoad64Stanza(dest, (uint64_t)-1);
