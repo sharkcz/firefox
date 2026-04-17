@@ -3273,46 +3273,9 @@ void MacroAssembler::moveSimd128(FloatRegister src, FloatRegister dest) {
 
 void MacroAssembler::loadConstantSimd128(const SimdConstant& v,
                                          FloatRegister dest) {
-  // Load 128-bit constant via two 64-bit GPR halves.
-  // Pool-based loading (loadFromPoolSimd128) is available but deferred:
-  // pool data interleaved in the instruction stream shifts relocation
-  // offsets, causing PatchDataWithValueCheck / ExtractLoad64Value to
-  // misread pool guard branches as stanzas. Additionally, some wasm
-  // code paths call size() before flush(), hitting pool_.numEntries()
-  // assertions. Both issues need resolution before migration.
-  UseScratchRegisterScope temps(asMasm());
-  const int64_t* data =
-      reinterpret_cast<const int64_t*>(v.bytes());
-  if (HasPOWER9()) {
-    Register scratch1 = temps.Acquire();
-    Register scratch2 = temps.Acquire();
-    movePtr(ImmWord(data[1]), scratch1);
-    movePtr(ImmWord(data[0]), scratch2);
-    as_mtvsrdd(dest, scratch1, scratch2);
-  } else {
-    Register scratch1 = temps.Acquire();
-    Register scratch2 = temps.Acquire();
-    movePtr(ImmWord(data[1]), scratch1);
-    movePtr(ImmWord(data[0]), scratch2);
-    if (dest != ScratchSimd128Reg) {
-      as_mtvsrd(dest, scratch1);
-      as_mtvsrd(ScratchSimd128Reg, scratch2);
-      as_xxpermdi(dest, dest, ScratchSimd128Reg, 0);
-    } else {
-      as_mtvsrd(dest, scratch1);
-      const uint8_t VR2 = 34;
-      as_xxlor_vsr(VR2, dest.encoding(), dest.encoding());
-      as_mtvsrd(dest, scratch2);
-      uint32_t xt = dest.encoding();
-      uint32_t xa = 34;
-      uint32_t xb = dest.encoding();
-      uint32_t dm = 0;
-      uint32_t insn = (60u << 26) | ((xt & 0x1F) << 21) | ((xa & 0x1F) << 16) |
-                      ((xb & 0x1F) << 11) | (dm << 8) | (10u << 3) |
-                      ((xa >> 5) << 2) | ((xb >> 5) << 1) | (xt >> 5);
-      writeInst(insn);
-    }
-  }
+  // Load 128-bit constant from inline constant pool.
+  // Clobbers SecondScratchReg (r12).
+  loadFromPoolSimd128(dest, v);
 }
 
 // PPC64 LE lane mapping:

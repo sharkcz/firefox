@@ -1263,6 +1263,14 @@ class Assembler : public AssemblerShared {
       dataRelocations_.writeUnsigned(nextOffset().getOffset());
     }
   }
+  void writeDataRelocation(BufferOffset bo, ImmGCPtr ptr) {
+    if (ptr.value) {
+      if (gc::IsInsideNursery(ptr.value)) {
+        embedsNurseryPointers_ = true;
+      }
+      dataRelocations_.writeUnsigned(bo.getOffset());
+    }
+  }
 
   void assertNoGCThings() const {
 #ifdef DEBUG
@@ -1993,7 +2001,7 @@ class Assembler : public AssemblerShared {
   }
 
  public:
-  void flushBuffer() {}
+  void flushBuffer() { m_buffer.flushPool(); }
   void comment(const char* msg) { spew("; %s", msg); }
   static uint32_t NopSize() { return 4; }
 

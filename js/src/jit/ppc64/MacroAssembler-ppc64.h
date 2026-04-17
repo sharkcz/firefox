@@ -374,13 +374,13 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     return m_buffer.allocEntry(5, 4, (uint8_t*)inst, (uint8_t*)v.bytes());
   }
   void movePtr(wasm::SymbolicAddress imm, Register dest) {
-    append(wasm::SymbolicAccess(CodeOffset(currentOffset()), imm));
-    emitLoad64Stanza(dest, (uint64_t)-1);
+    BufferOffset bo = emitLoad64Stanza(dest, (uint64_t)-1);
+    append(wasm::SymbolicAccess(CodeOffset(bo.getOffset()), imm));
   }
   void movePtr(ImmGCPtr imm, Register dest) {
-    Assembler::writeDataRelocation(imm);
-    emitLoad64Stanza(dest,
-                            (uint64_t)uintptr_t(imm.value));
+    BufferOffset bo = emitLoad64Stanza(dest,
+                                       (uint64_t)uintptr_t(imm.value));
+    Assembler::writeDataRelocation(bo, imm);
   }
 
   void moveFloat32(FloatRegister src, FloatRegister dest) {
@@ -400,9 +400,8 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   void branch(JitCode* c) {
     UseScratchRegisterScope temps(*this);
     Register scratch = temps.Acquire();
-    BufferOffset bo = m_buffer.nextOffset();
+    BufferOffset bo = emitLoad64Stanza(scratch, (uint64_t)uintptr_t(c->raw()));
     addPendingJump(bo, ImmPtr(c->raw()), RelocationKind::JITCODE);
-    emitLoad64Stanza(scratch, (uint64_t)uintptr_t(c->raw()));
     xs_mtctr(scratch);
     as_bctr();
   }
@@ -457,9 +456,9 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   }
   void jump(JitCode* code) { branch(code); }
   void jump(ImmPtr ptr) {
-    BufferOffset bo = m_buffer.nextOffset();
+    BufferOffset bo =
+        emitLoad64Stanza(SecondScratchReg, (uint64_t)uintptr_t(ptr.value));
     addPendingJump(bo, ptr, RelocationKind::HARDCODED);
-    emitLoad64Stanza(SecondScratchReg, (uint64_t)uintptr_t(ptr.value));
     xs_mtctr(SecondScratchReg);
     as_bctr();
   }
@@ -783,9 +782,8 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     return offset;
   }
   CodeOffset movWithPatch(ImmWord imm, Register dest) {
-    CodeOffset offset = CodeOffset(currentOffset());
-    emitLoad64Stanza(dest, (uint64_t)imm.value);
-    return offset;
+    BufferOffset bo = emitLoad64Stanza(dest, (uint64_t)imm.value);
+    return CodeOffset(bo.getOffset());
   }
   CodeOffset movWithPatch(ImmPtr imm, Register dest) {
     return movWithPatch(ImmWord(uintptr_t(imm.value)), dest);
@@ -1066,8 +1064,8 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     Register scratch = temps.Acquire();
     MOZ_ASSERT(dest.base != scratch);
     if (val.isGCThing()) {
-      writeDataRelocation(val);
-      movWithPatch(ImmWord(val.asRawBits()), scratch);
+      CodeOffset off = movWithPatch(ImmWord(val.asRawBits()), scratch);
+      writeDataRelocation(off, val);
     } else {
       movePtr(ImmWord(val.asRawBits()), scratch);
     }
@@ -1078,8 +1076,8 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     Register scratch = temps.Acquire();
     MOZ_ASSERT(dest.base != scratch);
     if (val.isGCThing()) {
-      writeDataRelocation(val);
-      movWithPatch(ImmWord(val.asRawBits()), scratch);
+      CodeOffset off = movWithPatch(ImmWord(val.asRawBits()), scratch);
+      writeDataRelocation(off, val);
     } else {
       movePtr(ImmWord(val.asRawBits()), scratch);
     }
@@ -1113,8 +1111,8 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     UseScratchRegisterScope temps(*this);
     Register scratch = temps.Acquire();
     if (val.isGCThing()) {
-      writeDataRelocation(val);
-      movWithPatch(ImmWord(val.asRawBits()), scratch);
+      CodeOffset off = movWithPatch(ImmWord(val.asRawBits()), scratch);
+      writeDataRelocation(off, val);
     } else {
       movePtr(ImmWord(val.asRawBits()), scratch);
     }
@@ -1776,6 +1774,15 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
         embedsNurseryPointers_ = true;
       }
       dataRelocations_.writeUnsigned(currentOffset());
+    }
+  }
+  void writeDataRelocation(CodeOffset off, const Value& val) {
+    if (val.isGCThing()) {
+      gc::Cell* cell = val.toGCThing();
+      if (cell && gc::IsInsideNursery(cell)) {
+        embedsNurseryPointers_ = true;
+      }
+      dataRelocations_.writeUnsigned(off.offset());
     }
   }
 

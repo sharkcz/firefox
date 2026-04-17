@@ -242,7 +242,12 @@ void Assembler::executableCopy(uint8_t* buffer) {
   m_buffer.executableCopy(buffer);
 }
 
-size_t Assembler::size() const { return m_buffer.size(); }
+size_t Assembler::size() const {
+  // AssemblerBufferWithConstantPools::size() asserts pool is empty.
+  // Flush pending pool entries first.
+  const_cast<PPCBufferWithExecutableCopy&>(m_buffer).flushPool();
+  return m_buffer.size();
+}
 
 size_t Assembler::jumpRelocationTableBytes() const {
   return jumpRelocations_.length();

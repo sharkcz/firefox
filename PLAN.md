@@ -46,15 +46,15 @@ jstests: 4 non-PPC64 issues (`shell/os.js` intermittent race, 3x JSPI missing we
 3. ~~Fix SIMD test failures~~ — DONE (191/191 jit-tests, all spec tests pass on both P8 and P9)
 4. ~~WASM_SUPPORTS_HUGE_MEMORY~~ — DONE (signal handler, 4GB+32MB virtual reservation, Google Earth works)
 5. ~~AssemblerBufferWithConstantPools infrastructure~~ — DONE (Phases 1-2, 6-7; enterNoPool guards, executableCopy)
-6. AssemblerBufferWithConstantPools pool loads — Phase 3 (pool API) + Phase 4 (loadConstantSimd128 migration)
-7. Phase 5 (optional movePtr pool path) — deferred, pending code size measurements from Phase 3-4
+6. ~~AssemblerBufferWithConstantPools pool loads~~ — DONE (Phase 3: GPR64/FPR64 API; Phase 4: Simd128 API + loadConstantSimd128 migration)
+7. Phase 5 (optional movePtr pool path) — deferred, pending code size measurements
 8. Upstream submission — squash commits into reviewable patch series (provide up-to-date patch for https://bugzilla.mozilla.org/show_bug.cgi?id=1860412)
 9. Clang full Firefox build — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang)
 10. POWER10 stubs — `HasPOWER10()` detection, `paddi`/`pld`/`plxv` fast paths (future, hardware-dependent)
 
 ### Wasm SIMD Implementation Plan
 
-**Status (2026-04-16):** ALL TIERS (0–10) IMPLEMENTED. SIMD is runtime-enabled. **191/191 jit-tests pass (100%)** on both POWER8 and POWER9. All SIMD spec tests pass. Code size optimized: movePtr uses GCC-style lis+ori+rldimi (5 insns, 20 bytes) instead of bcl+mflr+ld stanza (8 insns, 32 bytes).
+**Status (2026-04-17):** ALL TIERS (0–10) IMPLEMENTED. SIMD is runtime-enabled. **191/191 jit-tests pass (100%)** on both POWER8 and POWER9. All SIMD spec tests pass. Code size optimized: movePtr uses GCC-style lis+ori+rldimi (5 insns, 20 bytes); loadConstantSimd128 uses inline constant pool (5 insns, 20 bytes vs 11-13 insns previously).
 
 **Critical infrastructure fixes:**
 - `Safepoints.cpp`: Added PPC64 `__uint128_t` serialization for 128-bit `FloatRegisters::SetType`
@@ -896,7 +896,7 @@ $JS --baseline-eager --no-ion
 
 ## AssemblerBufferWithConstantPools Migration
 
-**Status (2026-04-17):** Phases 1-2 (buffer switch + callbacks) and Phase 6-7 (enterNoPool guards + executableCopy) complete. Infrastructure active but no pool entries emitted yet. All 13,556 tests pass on both POWER8 and POWER9.
+**Status (2026-04-17):** All phases complete except Phase 5 (optional). `loadConstantSimd128` migrated to inline constant pool. All 13,556 tests pass on both POWER8 and POWER9.
 
 ### Completed Phases
 
@@ -904,8 +904,29 @@ $JS --baseline-eager --no-ion
 |-------|-------------|--------|
 | 1 | Switch PPCBuffer to AssemblerBufferWithConstantPools | DONE |
 | 2 | Implement callbacks (InsertIndexIntoTag, PatchConstantPoolLoad, WritePoolGuard, WritePoolHeader, PatchShortRangeBranchToVeneer) | DONE |
+| 3 | Pool load API: loadFromConstantPool (GPR64), loadFromPoolFloat64 (FPR64), loadFromPoolSimd128 (Simd128) | DONE |
+| 4 | Migrate loadConstantSimd128 to pool + fix relocation offsets and pool flush | DONE |
 | 6 | Add enterNoPool/leaveNoPool guards to all multi-instruction stanzas | DONE |
 | 7 | Remove executableCopy/appendRawCode overrides (inherit parent's pool-flush assertions) | DONE |
+
+### Phase 4 Details — Bugs Found and Fixed
+
+Three bugs were discovered and fixed during the loadConstantSimd128 migration:
+
+**Bug 1: Relocation offsets recorded before pool flush (CRITICAL)**
+All sites that recorded relocation/pending-jump offsets (`writeDataRelocation`, `addPendingJump`) did so BEFORE calling `emitLoad64Stanza`. When `enterNoPool` inside `emitLoad64Stanza` triggered a pool flush, pool data (guard branch + header + constants) was inserted, shifting the stanza to a later offset. The relocation table then pointed at pool data instead of the stanza, causing `ExtractLoad64Value` / `PatchDataWithValueCheck` to read garbage.
+
+Fix: record all relocation offsets using the `BufferOffset` returned by `emitLoad64Stanza`, not `nextOffset()` before it. Affected sites: `movePtr(ImmGCPtr)`, `movePtr(wasm::SymbolicAddress)`, `branch(JitCode*)`, `jump(ImmPtr)`, `call(ImmPtr)`, `call(JitCode*)`, `toggledCall`, `movWithPatch`, `storeValue` (2 overloads), `pushValue`, `moveValue`.
+
+**Bug 2: `flushBuffer()` was a no-op**
+The wasm `FinishOffsets` calls `masm.flushBuffer()` before `masm.size()`, but our `flushBuffer()` was `{}`. Pool entries remained unflushed, triggering `pool_.numEntries() == 0` assertion in `size()`.
+
+Fix: `void flushBuffer() { m_buffer.flushPool(); }`
+
+**Bug 3: `size()` called during codegen with pending pool entries**
+Alignment functions (`haltingAlign`, `nopAlign`) call `size()` in a loop during code generation. With pool entries pending, this triggered the pool-empty assertion.
+
+Fix: `Assembler::size()` now flushes the pool via `const_cast` before calling `m_buffer.size()`.
 
 ### Phase 6 Details — enterNoPool Guard Sizes
 
@@ -918,30 +939,21 @@ Worst-case `ma_b` enterNoPool sizes:
 - `nopPatchableToCall`/`callWithPatch`: `enterNoPool(10)` — 10 NOPs
 - `call(ImmPtr)`: `enterNoPool(10)` — stanza(8)+mtctr+bctrl = 10
 
-### Code Size Optimization — movePtr
+### Code Size Optimization
 
-`movePtr(ImmWord)` now uses GCC-style 5-instruction lis+ori+rldimi format (20 bytes) instead of the 8-instruction bcl+mflr+ld stanza (32 bytes). 37.5% reduction for non-patchable 64-bit loads. The 8-instruction stanza is preserved only for patchable loads (GC pointers, wasm symbolic addresses, code labels, call toggling — 41+ call sites).
+**movePtr(ImmWord):** GCC-style 5-instruction lis+ori+rldimi (20 bytes) instead of 8-instruction stanza (32 bytes). 37.5% reduction for non-patchable 64-bit loads.
 
-### Remaining Phases
+**loadConstantSimd128:** Pool-based 5 instructions (20 bytes) instead of 11-13 instructions (44-52 bytes). ~60% reduction. P9: bcl+mflr+addi+lxvx+nop. P8: bcl+mflr+addi+lxvd2x+xxpermdi. Duplicate SIMD constants share a single 16-byte pool entry.
 
-**Phase 3: Add Pool Load API** (next)
-- `loadFromPool64(Register, uint64_t)` — 3-instruction pool load (bcl+mflr+ld) via `allocEntry(3, 2, ...)`
-- `loadFromPoolSimd128(FloatRegister, SimdConstant)` — pool load for 128-bit constants
-- PoolHintData encoding: bits 0-15 = index, 16-20 = dest register, 21-22 = load type, 28-31 = sentinel 0xF
-
-**Phase 4: Migrate loadConstantSimd128 to Pool**
-- Replace current movePtr×2 + xxpermdi/mtvsrdd approach with single pool entry
-- P8: 3 instructions (bcl+mflr+lxvd2x) + xxpermdi byte-swap = 4 total (vs 8+ currently = ~50% reduction)
-- P9: 3 instructions (bcl+mflr+lxvx) (vs 10+ currently = ~70% reduction)
-- Duplicate SIMD constants share a single pool entry (scales with N)
+### Remaining Phase
 
 **Phase 5: Optional movePtr(ImmWord) Pool Path**
 - Could reduce non-patchable 64-bit loads from 5 instructions (GCC-style) to 3 (pool load)
 - 40% further reduction on top of the 37.5% already achieved
 - Key constraint: `movePtr(ImmWord)` is called from many places including `UseScratchRegisterScope` blocks where pool flushes might trigger pool guard assertions
 - Approach: add `loadFromPool64` as an alternative code path, use in contexts where pool allocation is safe (not inside enterNoPool regions). Leave the 5-instruction format as the default/fallback.
-- Risk: pool overhead (guard branch + header per pool) may not pay off for functions with few constants. Net positive for ≥3 pool entries per function.
-- Decision: defer until Phase 3-4 are validated with empirical code size measurements
+- Risk: pool overhead (guard branch + header per pool) may not pay off for functions with few constants. Net positive for >=3 pool entries per function.
+- Decision: deferred pending empirical code size measurements
 
 ### POWER10 (ISA v3.1) Future Path
 

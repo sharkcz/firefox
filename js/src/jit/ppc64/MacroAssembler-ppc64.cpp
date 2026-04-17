@@ -204,13 +204,12 @@ CodeOffset MacroAssemblerPPC64Compat::toggledCall(JitCode* target,
                                                   bool enabled) {
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
-  BufferOffset bo = nextOffset();
-  CodeOffset offset(bo.getOffset());
-  addPendingJump(bo, ImmPtr(target->raw()), RelocationKind::JITCODE);
   // stanza(8) + mtctr/bctrl(2) = 10 instructions.
   m_buffer.enterNoPool(10);
   BufferOffset boLoad = emitLoad64Stanza(scratch,
                                          (uint64_t)uintptr_t(target->raw()));
+  CodeOffset offset(boLoad.getOffset());
+  addPendingJump(boLoad, ImmPtr(target->raw()), RelocationKind::JITCODE);
   if (enabled) {
     xs_mtctr(scratch);
     as_bctr(LinkBit::LinkB);
@@ -584,12 +583,11 @@ CodeOffset MacroAssembler::call(const Address& addr) {
 }
 
 void MacroAssembler::call(ImmPtr target) {
-  BufferOffset bo = m_buffer.nextOffset();
-  addPendingJump(bo, target, RelocationKind::HARDCODED);
   uint64_t addr = uintptr_t(target.value);
   // stanza(8) + mtctr + bctrl = 10 instructions.
   m_buffer.enterNoPool(10);
-  emitLoad64Stanza(CallReg, addr);
+  BufferOffset bo = emitLoad64Stanza(CallReg, addr);
+  addPendingJump(bo, target, RelocationKind::HARDCODED);
   xs_mtctr(CallReg);
   as_bctr(LinkB);
   m_buffer.leaveNoPool();
@@ -686,8 +684,8 @@ void MacroAssembler::moveValue(const Value& src, const ValueOperand& dest) {
     movePtr(ImmWord(src.asRawBits()), dest.valueReg());
     return;
   }
-  writeDataRelocation(src);
-  movWithPatch(ImmWord(src.asRawBits()), dest.valueReg());
+  CodeOffset off = movWithPatch(ImmWord(src.asRawBits()), dest.valueReg());
+  writeDataRelocation(off, src);
 }
 
 // Branch operations.
@@ -1032,11 +1030,9 @@ void MacroAssembler::call(JitCode* c) {
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
 
-  BufferOffset bo = m_buffer.nextOffset();
-  addPendingJump(bo, ImmPtr(c->raw()), RelocationKind::JITCODE);
-
   uint64_t addr = uintptr_t(c->raw());
-  emitLoad64Stanza(scratch, addr);
+  BufferOffset bo = emitLoad64Stanza(scratch, addr);
+  addPendingJump(bo, ImmPtr(c->raw()), RelocationKind::JITCODE);
 
   callJitNoProfiler(scratch);
 }
