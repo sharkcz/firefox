@@ -337,9 +337,10 @@ Audit of `MacroAssembler-ppc64-inl.h` after fixing the extmul aliasing bug surfa
 
 `EmitVmxBinary` is called 114 times across `MacroAssembler-ppc64-inl.h`. Each call pays a 4-instruction round-trip: `xxlor VR0=lhs; xxlor VR1=rhs; vmxOp VR0,VR0,VR1; xxlor dest=VR0`. For single-VMX-op helpers this is unavoidable — the FPR-space → VR-space staging is an ISA constraint. But **whenever a higher-level op chains two or more VMX ops, the staging dominates**. The extmul fix and the abs helpers above are variations of this. When adding or reviewing any helper that does ≥ 2 VMX ops, check whether a shared VR-staging sequence can replace the pair of `EmitVmxBinary` calls.
 
-### Tier C — deferred / marginal
+### Tier C — applied / deferred
 
-- **`anyTrueSimd128` / `allTrueInt*` (4210-4270):** ~8 GPR instructions to collapse an OR-of-two-doublewords into a 0/1 boolean. POWER9's `setb` doesn't obviously help (reads CR bits, we'd need a compare first). Skip unless profiling points here.
+- **`allTrueInt8x16/16x8/32x4/64x2`:** SHIPPED 2026-04-18 (uncommitted in working tree). Rewritten to use record-form `vcmpequX. + mfocrf cr6 + rlwinm 27,31,31` (extract CR6.EQ). Roughly **12 → 6 instructions** per helper across all four element widths. Also added `as_vcmpequ{b,h,w,d}_rc` to the assembler and **fixed a pre-existing wrong `PPC_mfocrf` encoding** (was `0x7C100120` with bogus XO=144; corrected to `0x7C100026` with XO=19). The bad constant was unused before this change. Verified: 13572/13572 jit-tests on POWER9; 13571/13572 on POWER8 forced (1 unrelated `sharedbuf/growable-sab-memory-barrier-bytelength.js` flake — passed 3/3 on rerun, no SIMD or assembler involvement). Argon2 reference hash matches under default/baseline/optimizing tier.
+- **`anyTrueSimd128`:** unchanged. The compare-to-zero + CR6.LT approach lands at 7 insns vs the current 6 insns (POWER9) / 7 (POWER8). No win, slight P9 regression. Left alone.
 - **Pool-based `loadConstantDouble`/`loadConstantFloat32`:** SHIPPED 2026-04-18 (commit `3adfa647d8`) via POWER9 `addpcis`. POWER8 stays inline by design. See "Phase 5 Investigation Notes" above.
 
 ### Pruned — *not* opportunities despite scan suggestions
