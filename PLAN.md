@@ -201,7 +201,75 @@ All 5817 wasm+simd jit-tests pass on both POWER8 and POWER9.
 - `loadConstantSimd128` already uses the pool (Phase 4b, live). This phase would route the remaining 64-bit immediate loads through it too.
 - Blocked by the r12 clobber and `enterNoPool` constraints above.
 - Possible fix: save/restore r12 in `PatchConstantPoolLoad`, or carve out a dedicated non-allocatable pool-base register.
-- Decision: deferred — the Simd128 win is the largest single code-size improvement and it's already captured; the remaining savings don't justify the infrastructure work yet.
+- Decision: deferred — the Simd128 win is the largest single code-size improvement and it's already captured; the remaining savings don't justify the infrastructure work yet. See "Phase 5 investigation notes" below for a detailed plan if we revisit.
+
+### Phase 5 Investigation Notes (homework, 2026-04-18)
+
+Planning-only pass. No code changes. Summarises what we know so far so the eventual implementation starts with full context.
+
+**Current non-pool cost (FPR constants):**
+
+| Case | Sequence | Insns | Notes |
+|------|----------|------:|-------|
+| `loadConstantDouble(+0.0)` | `xxlxor dest, dest, dest` | 1 | Already optimal, no pool benefit. |
+| `loadConstantDouble(16-bit)` | `li r11, v` + `mtvsrd dest, r11` | 2 | Pool would be 3 insns + 8-byte entry — worse. |
+| `loadConstantDouble(32-bit signed)` | `lis r11, hi` + `ori r11, r11, lo` + `mtvsrd` | 3 | Pool neutral at best. |
+| `loadConstantDouble(64-bit)` | `movePtr` 5-insn GCC stanza + `mtvsrd` | **6** | Pool = **3** insns. Clear win. Also silently uses r12 (or r16 when `dest == r12`) as `movePtr` temp today — so the pool path introduces no new r12 clobber here. |
+| `loadConstantFloat32(+0.0f)` | `xxlxor` | 1 | Optimal. |
+| `loadConstantFloat32(non-zero, P9)` | `lis` + `ori` + `mtvsrws` + `xscvspdpn` | 4 | Pool = 3 via `lfs` + `xscvspdpn` gone (lfs already expands to double). **1 insn saved.** |
+| `loadConstantFloat32(non-zero, P8)` | `lis` + `ori` + `sldi` + `mtvsrd` + `xscvspdpn` | 5 | Pool = 2 via `lfs` alone. **3 insns saved.** |
+
+**Pool stanza cost by hint type (already in `PatchConstantPoolLoad`):**
+
+| Hint | Instructions | Clobbers | Notes |
+|------|--------------|----------|-------|
+| `PoolLoadGPR64` | `bcl` + `mflr dest` + `ld dest, disp(dest)` | LR only (dest is its own base) | Unused today. Cleanest shape — FPR doesn't have this option. |
+| `PoolLoadFPR64` | `bcl` + `mflr r12` + `lfd fD, disp(r12)` | LR + r12 | Defined, never called. Target for Phase 5. |
+| `PoolLoadSimd128` | `bcl` + `mflr r12` + `addi r12, r12, disp` + `lxvx/lxvd2x` + `nop`/`xxpermdi` | LR + r12 | Live in tree, 13,572 tests pass. |
+
+**The r12 clobber is structural**, not incidental: an FPR destination cannot also be the integer base register for the subsequent `lfd`/`lxvx`, so a GPR is required. The current code hard-codes `SecondScratchReg` (r12).
+
+**Proposed fix: switch `PatchConstantPoolLoad` pool base from `r12` to `r16` (`SavedScratchRegister`).**
+- r16 is already non-allocatable (`NonAllocatableMask` includes it). Its named role is "saved scratch" — exactly this "stash a value without colliding with the scratch pool" pattern.
+- Zero extra register pressure: no allocatable GPR is lost.
+- `UseScratchRegisterScope`'s pool is `{r11, r12}`. Switching to r16 removes any conflict with callers that hold r12 via the scope.
+- Existing r16 references are in Simulator and Trampoline (not in Ion-generated code paths), plus the `movePtr` fallback used when `dest == r12`. The pool-load stanza only runs in Ion/baseline JIT output, so the Simulator/Trampoline uses are unaffected. The `movePtr` fallback writes r16 once and consumes it once — no live-range overlap with a pool load.
+- Change is local to `PatchConstantPoolLoad`'s FPR64 and Simd128 branches (~4 lines each).
+
+**`enterNoPool` status — not currently a live issue.**
+- All 17 `enterNoPool` regions in the PPC64 backend are branch/call stanzas, trap stanzas, and conditional-branch long-form veneers. None of them call `loadConstantDouble` or `loadConstantFloat32`.
+- An abundance-of-caution guard in the wrapper (`if (m_buffer.isPoolInhibited()) { /* fall back to inline path */ }`) is still recommended so future no-pool regions don't silently break.
+
+**LR clobber status — compatible with existing callers.**
+- `bcl 20,31,$+4` always clobbers LR. The live Simd128 pool path already does this and passes 13,572 jit-tests plus argon2.
+- Ion codegen runs LR-clobber-tolerant code because LR is saved to the frame at function prologue. Verify once during implementation that no loadConstant call happens between a prologue's raw `mflr` and the corresponding frame store (very unlikely — that's pure integer code).
+
+**Float32 sub-decision — use `lfs` with a 4-byte pool entry.**
+- Add a new hint type `PoolLoadFPR32`. Stanza: `bcl` + `mflr r16` + `lfs fD, disp(r16)`. 3 insns + 4-byte entry.
+- `lfs` loads a single-precision float from memory and expands to double in the FPR, eliminating the `xscvspdpn` step entirely. Net single-instruction win over current P9 path, 3-instruction win over P8.
+
+**Why the previous Phase 5 attempt hit 178 test failures (best inference; no original logs).**
+- `PatchConstantPoolLoad` hard-codes r12. When `loadConstantDouble`/`Float32` was routed through the pool, callers that had acquired r12 via `UseScratchRegisterScope` (two sequential `Acquire()` calls) suffered silent clobber. The fix-to-r16 move eliminates this.
+- A second contributor was likely `allocEntry`'s `inhibitPools_` assertion firing on at least one caller inside an `enterNoPool` region. The `isPoolInhibited()` fallback guard addresses this.
+- LR clobber is less likely the main cause — Simd128 pool has the same LR clobber and works fine.
+
+**Expected code-size impact when Phase 5 lands (back-of-envelope):**
+- Wasm `f64.const` with non-canonical constants: 6 → 3 insns, saves 12 bytes per call site.
+- Wasm `f32.const` with non-canonical constants: 4-5 → 3 insns, saves 4-8 bytes per call site.
+- Ion codegen for arbitrary double literals in `MDiv`/range assertions/etc.: same 6 → 3 wins.
+- Typical wasm module with dozens of FP constants: ~0.3–1 KB code-size reduction on Ion tier.
+- No impact on the `+0.0` fast path (stays 1 insn via `xxlxor`).
+
+**Suggested implementation order (when we actually pick this up):**
+1. Change `PatchConstantPoolLoad`'s `PoolLoadFPR64` and `PoolLoadSimd128` branches to use r16 instead of r12. Rebuild, run full jit-test suite on POWER8 and POWER9 — this alone shouldn't change behaviour (Simd128 path is the only live user and it doesn't care which non-allocatable GPR is used internally).
+2. Add `PoolLoadFPR32` hint + `loadFromPoolFloat32` wrapper using `lfs`.
+3. Wire `loadConstantDouble` to route full-64-bit values through `loadFromPoolFloat64`; keep the +0.0 and small-immediate fast paths.
+4. Wire `loadConstantFloat32` to route non-zero values through `loadFromPoolFloat32`; keep the +0.0f fast path.
+5. Add `m_buffer.isPoolInhibited()` guard in both wrappers; fall back to inline sequence.
+6. Verify: full jit-test suite on both POWER8 and POWER9, argon2 differential harness, spot-check that Ion-compiled code for a wasm module with many f64/f32 constants shrinks as expected.
+
+**Out of scope for Phase 5.**
+- POWER10 `pld` (prefix) is documented in the next section. When we add `HasPOWER10()`, swapping the FPR64 pool stanza for a single `pld` cuts the sequence from 3 insns to 1 (8 bytes) and drops both LR and r16 clobber — but that's a POWER10-only fast path on top of the Phase 5 infrastructure, not a replacement for it.
 
 ### POWER10 (ISA v3.1) Future Path
 
