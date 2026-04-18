@@ -2407,26 +2407,30 @@ void CodeGenerator::visitWasmTernarySimd128(LWasmTernarySimd128* ins) {
       // relaxed laneSelect(v0, v1, mask=v2): same as bitselect
       masm.as_xxsel(dest, v1, v0, v2);
       break;
+    // Lowering uses defineReuseInput on V2Index for ternary ops — the
+    // allocator is required to place `dest` in v2's slot. Assert that
+    // here; the FMA/dot helpers write their result through v2 in-place,
+    // so dest == v2 makes the trailing moveSimd128 unnecessary.
     case wasm::SimdOp::I32x4RelaxedDotI8x16I7x16AddS:
+      MOZ_ASSERT(dest == v2);
       masm.dotInt8x16Int7x16ThenAdd(v0, v1, v2,
                                     ScratchSimd128Reg);
-      if (dest != v2) masm.moveSimd128(v2, dest);
       break;
     case wasm::SimdOp::F32x4RelaxedMadd:
+      MOZ_ASSERT(dest == v2);
       masm.fmaFloat32x4(v0, v1, v2);
-      if (dest != v2) masm.moveSimd128(v2, dest);
       break;
     case wasm::SimdOp::F64x2RelaxedMadd:
+      MOZ_ASSERT(dest == v2);
       masm.fmaFloat64x2(v0, v1, v2);
-      if (dest != v2) masm.moveSimd128(v2, dest);
       break;
     case wasm::SimdOp::F32x4RelaxedNmadd:
+      MOZ_ASSERT(dest == v2);
       masm.fnmaFloat32x4(v0, v1, v2);
-      if (dest != v2) masm.moveSimd128(v2, dest);
       break;
     case wasm::SimdOp::F64x2RelaxedNmadd:
+      MOZ_ASSERT(dest == v2);
       masm.fnmaFloat64x2(v0, v1, v2);
-      if (dest != v2) masm.moveSimd128(v2, dest);
       break;
     default:
       MOZ_CRASH("PPC64: NYI SIMD ternary op");

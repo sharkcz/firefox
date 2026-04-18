@@ -3477,6 +3477,14 @@ void MacroAssembler::replaceLaneInt8x16(unsigned lane, Register rhs,
     //   SH = 8*byteInDword, MB = 56 - 8*byteInDword
     as_rldimi(tmp, rhs, 8 * byteInDword, 56 - 8 * byteInDword);
     as_mtvsrd(scratch128, tmp);
+    // mtvsrd writes scratch128.dw0 from `tmp` and leaves scratch128.dw1
+    // undefined. Both xxpermdi forms below select scratch128.dw0 only:
+    //   DM=0b01 → [scratch.dw0, lhsDest.dw1]
+    //   DM=0b00 → [lhsDest.dw0, scratch.dw0]
+    // So the undefined dw1 is never read. INVARIANT: any future change
+    // to either DM literal MUST first zero scratch128.dw1 via xxlxor or
+    // adopt a different staging scheme; otherwise reads of dw1 produce
+    // POWER9-zero / POWER8-undefined garbage in the output.
     if (dword == 1) {
       as_xxpermdi(lhsDest, scratch128, lhsDest, 1);
     } else {
@@ -3489,7 +3497,8 @@ void MacroAssembler::replaceLaneInt16x8(unsigned lane, Register rhs,
                                         FloatRegister lhsDest) {
   MOZ_ASSERT(lane < 8);
   {
-    // Extract dword, rldimi to insert halfword, write back.
+    // Extract dword, rldimi to insert halfword, write back. Same dw1-undef
+    // invariant as replaceLaneInt8x16 above.
     UseScratchRegisterScope temps(asMasm());
     ScratchSimd128Scope scratch128(*this);
     Register tmp = temps.Acquire();

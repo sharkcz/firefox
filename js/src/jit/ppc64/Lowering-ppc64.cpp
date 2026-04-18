@@ -851,11 +851,22 @@ void LIRGenerator::visitWasmAtomicBinopHeap(MWasmAtomicBinopHeap* ins) {
 void LIRGenerator::visitWasmTernarySimd128(MWasmTernarySimd128* ins) {
 #ifdef ENABLE_WASM_SIMD
   MOZ_ASSERT(ins->type() == MIRType::Simd128);
+  // useRegister for v0/v1 and useRegisterAtStart only for v2 — matches
+  // ARM64's policy (Lowering-arm64.cpp:1035 etc.). defineReuseInput
+  // requires the reused input to be useRegisterAtStart and the others
+  // to remain alive (useRegister); reusing all three policies as
+  // useRegisterAtStart trips the allocator's "*def->output() != alloc"
+  // assertion in RegisterAllocator.cpp because v0/v1 may then share
+  // the slot with the output.
   auto* lir = new (alloc()) LWasmTernarySimd128(
-      useRegisterAtStart(ins->v0()), useRegisterAtStart(ins->v1()),
+      useRegister(ins->v0()), useRegister(ins->v1()),
       useRegisterAtStart(ins->v2()), LDefinition::BogusTemp(),
       ins->simdOp());
-  define(lir, ins);
+  // The PPC64 visitor (CodeGenerator-ppc64.cpp:visitWasmTernarySimd128)
+  // emits the FMA / DOT_THEN_ADD chain with v2 as the implicit
+  // accumulator. defineReuseInput tells the allocator to put `dest`
+  // in v2's slot, eliminating the previous conditional moveSimd128.
+  defineReuseInput(lir, ins, LWasmTernarySimd128::V2Index);
 #else
   MOZ_CRASH("No SIMD");
 #endif
