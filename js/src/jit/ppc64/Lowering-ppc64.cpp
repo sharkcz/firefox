@@ -231,8 +231,11 @@ void LIRGeneratorPPC64::lowerUDiv(MDiv* div) {
   MDefinition* lhs = div->getOperand(0);
   MDefinition* rhs = div->getOperand(1);
   LUDivOrMod* lir = new (alloc()) LUDivOrMod;
-  lir->setOperand(0, useRegister(lhs));
-  lir->setOperand(1, useRegister(rhs));
+  // useRegisterAtStart: visitUDivOrMod (CodeGenerator-ppc64.cpp:871) zero-
+  // extends lhs/rhs into their own slots in place before the 32-bit divwu,
+  // so the inputs must not be required live after the LIR op begins.
+  lir->setOperand(0, useRegisterAtStart(lhs));
+  lir->setOperand(1, useRegisterAtStart(rhs));
   if (div->fallible()) {
     assignSnapshot(lir, div->bailoutKind());
   }
@@ -249,8 +252,9 @@ void LIRGeneratorPPC64::lowerUMod(MMod* mod) {
   MDefinition* lhs = mod->getOperand(0);
   MDefinition* rhs = mod->getOperand(1);
   LUDivOrMod* lir = new (alloc()) LUDivOrMod;
-  lir->setOperand(0, useRegister(lhs));
-  lir->setOperand(1, useRegister(rhs));
+  // See lowerUDiv above for why useRegisterAtStart is required here.
+  lir->setOperand(0, useRegisterAtStart(lhs));
+  lir->setOperand(1, useRegisterAtStart(rhs));
   if (mod->fallible()) {
     assignSnapshot(lir, mod->bailoutKind());
   }
