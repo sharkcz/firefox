@@ -385,6 +385,26 @@ Goal: move Simd128 encoding to VR-namespace (32-63 = VR0-31 = VSR32-63) so VMX o
 **Pre-flight requirements before Phase 2.0:**
 1. **Benchmark harness** ✅ READY 2026-04-19. Scripts at `/tmp/simd_bench.js` (5-bench multi run) and `/tmp/simd_bench_one.js NAME` (single bench, 1M iters, for `perf stat` isolation) on PPC64 box. Baseline numbers captured below; Phase 2.x runs should re-execute the same scripts and diff. Without measurement we can't quantify the actual win or detect regressions.
 
+**ABI volatility audit ✅ COMPLETED 2026-04-19.** Findings — every site that depends on the current "Simd128 = view of FPR" model and "all Simd128 is volatile" assumption:
+
+| Site | File:line | Phase 2 action |
+|---|---|---|
+| `PushRegsInMask` Simd128 path | `MacroAssembler-ppc64.cpp:472` | Currently uses xxpermdi+stfd+stfd dance to save the upper 64 bits of an FPR-as-Simd128. After Phase 2: replace with single `stxvx` (16-byte VSX store) for VR-namespace SIMD. **Simplifies the code.** |
+| `PopRegsInMaskIgnore` Simd128 path | `MacroAssembler-ppc64.cpp:499` | Mirror of PushRegsInMask: replace lfd+lfd+xxpermdi with single `lxvx`. |
+| `storeRegsInMask` Simd128 path | `MacroAssembler-ppc64.cpp:1006` | **Latent bug** — only saves lower 64 bits via `storeDouble` for SIMD regs; upper 64 bits silently dropped. Reachable from `IonCacheIRCompiler` (line 213); whether SIMD ever actually goes through there is the unknown. Phase 2: switch to `storeUnalignedSimd128`. **Worth a separate pre-Phase-2 investigation: is this a current production bug?** |
+| `ReduceSetForPush` / `GetPushSizeInBytes` | `Architecture-ppc64.cpp:39, 62` | Dedupes `set64 & ~simd128Set` assuming Single/Double/Simd128 share the same physical register. After Phase 2: physical regs are distinct (FPRs at 0-31, VRs at 32-63); the dedupe becomes a no-op. Simplify to `set64 = singleSet \| doubleSet` and count Simd128 separately. |
+| `getRegisterDumpOffsetInBytes` | `Architecture-ppc64.cpp:82` | Returns `encoding() * 16`. After Phase 2 with Simd128 encoding 32-63, offsets become 512-1008 bytes which **overflows** the shared `RegisterDump::FPUArray` (sized as `Array<RegisterContent, FloatRegisters::TotalPhys>` = 32 entries = 512 bytes — see `Registers.h:218`). Fix: bump `TotalPhys` to 64 (waste 512 bytes per RegisterDump — acceptable, few instances exist) OR remap encoding 32-63 back to a separate offset range. |
+| `FloatRegisters::TotalPhys = 32` | `Architecture-ppc64.h:237` | Same concern as above. After Phase 2 either bump to 64 or accept that Simd128 lives in a parallel slot range. |
+| `NonVolatileMask` (Simd128 excluded) | `Architecture-ppc64.h:271-274` | Comment says "Simd128 view is all-volatile" — true today (FPR upper-64 is volatile per ELFv2). After Phase 2 move to v0-v31: VR0-VR19 stay volatile; VR20-VR31 become callee-saved per ELFv2 §3.2.2. Update mask to include v20-31 (encodings 52-63 in the new scheme) for Simd128 portion. |
+| `MachineState::SafepointState::addressOfRegister(FloatRegister)` | `JitFrames.cpp:2568` | Cross-arch — `MOZ_ASSERT(!reg.isSimd128())`. Says "exception bailouts with live float registers" only. Survives Phase 2 unchanged ✓ (Simd128 is wasm-only and doesn't reach Ion bailout the same way). |
+| Trampoline `generatePreBarrier` | `Trampoline-ppc64.cpp:611-625` | Pushes `FloatRegisters::VolatileMask` before the C++ call. After Phase 2: VolatileMask excludes v20-v31 (they're callee-saved), so they stay live across the call without explicit save. C++ runtime preserves them per ELFv2. Symmetric ✓ — no code change needed once the mask is updated. |
+| `generateEnterJIT` / `GenerateReturn` | `Trampoline-ppc64.cpp` (HIGH-7 fix) | Already saves/restores VR20-31 via `stvx`/`lvx`. ✓ Phase 2 inherits the existing slots; allocator now actually fills them. |
+| `setupUnalignedABICall` | `MacroAssembler-ppc64.cpp:808` | Only handles SP alignment, not register save/restore. Unaffected by Phase 2. |
+
+**Summary of files touched by Phase 2.0:** `MacroAssembler-ppc64.cpp` (3 functions), `Architecture-ppc64.cpp` (3 functions), `Architecture-ppc64.h` (NonVolatileMask, possibly TotalPhys), `Registers.h` (possibly FPUArray sizing — only if we bump TotalPhys to 64 and want the shared array to stay correct).
+
+**Latent-bug spinoff:** `storeRegsInMask` for Simd128 is suspicious. Verify whether `IonCacheIRCompiler` ever passes SIMD-live regs to it (probably not since Wasm SIMD doesn't go through Ion ICs, but worth confirming with a focused search). If it does, that's a pre-existing upper-half-corruption bug independent of Phase 2.
+
 **Baseline (Phase 1.x, debug build, POWER9 default, 2026-04-19):**
 
 Wall-clock medians from `$JS /tmp/simd_bench.js` (200K iters × 5 repeats):
