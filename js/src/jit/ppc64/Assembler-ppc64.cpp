@@ -1427,17 +1427,31 @@ BufferOffset Assembler::as_stvx(uint8_t vrs, Register ra, Register rb) {
 
 // XX3-form helper: opcode | T[0:4]<<21 | A[0:4]<<16 | B[0:4]<<11 | xo | AX | BX | TX
 // For VSR0-31, AX=BX=TX=0 so bits 0-2 are all 0.
-static uint32_t XX3Form(uint32_t op, FloatRegister xt, FloatRegister xa,
-                        FloatRegister xb) {
-  return op | xt.encoding() << 21 | xa.encoding() << 16 |
-         xb.encoding() << 11;
-}
-
-// XX3-form with full 6-bit VSR numbers (0-63).
-// Bits: AX at bit 2, BX at bit 1, TX at bit 0.
-static uint32_t XX3FormVSR(uint32_t op, uint8_t xt, uint8_t xa, uint8_t xb) {
+// XX3-form: encodes the low 5 bits of each VSR into VRT/VRA/VRB and the
+// high bit (for VSR32-63) into the AX/BX/TX bits at instruction bit
+// positions 2/1/0. FloatRegister.encoding() returns 0-31 today (Single,
+// Double, and Simd128 kinds all share the FPR encoding 0-31), so the
+// high-bit terms evaluate to 0 and this is a NOOP relative to the prior
+// 5-bit-only encoder. Phase 1 of moving Simd128 to VR-namespace
+// (encoding 32-63) needs this. The uint8_t overload below is for
+// VR-staging callers that already work in raw VSR numbers (0-63).
+static uint32_t XX3Form(uint32_t op, uint32_t xt, uint32_t xa, uint32_t xb) {
   return op | (xt & 31) << 21 | (xa & 31) << 16 | (xb & 31) << 11 |
          ((xa >> 5) & 1) << 2 | ((xb >> 5) & 1) << 1 | ((xt >> 5) & 1);
+}
+
+static uint32_t XX3Form(uint32_t op, FloatRegister xt, FloatRegister xa,
+                        FloatRegister xb) {
+  return XX3Form(op, uint32_t(xt.encoding()), uint32_t(xa.encoding()),
+                 uint32_t(xb.encoding()));
+}
+
+// Compatibility shim: previously a separate path for raw VSR (0-63)
+// callers; now just forwards to the unified XX3Form. Kept named-
+// distinct to make the "this caller knows it's working with raw VSR
+// numbers, not FloatRegister" intent explicit at the call site.
+static uint32_t XX3FormVSR(uint32_t op, uint8_t xt, uint8_t xa, uint8_t xb) {
+  return XX3Form(op, uint32_t(xt), uint32_t(xa), uint32_t(xb));
 }
 
 BufferOffset Assembler::as_xxlor(FloatRegister xt, FloatRegister xa,
