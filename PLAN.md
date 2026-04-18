@@ -410,7 +410,7 @@ Five sequential critical-review passes by independent agents over the full PPC64
 
 11. **`visitWasmBinarySimd128WithConstant` I64x2Mul branch is broken.** `CodeGenerator-ppc64.cpp:2904-2929` hard-codes VR0/VR1 staging and contains dead code at `:2917` (`mfvsrd a, f0` overwriting on next line) plus a likely-wrong `xxpermdi DM=0` at `:2927`. Currently unreachable because `Lowering-ppc64.cpp:1264` returns `false` from `specializeForConstantRhs`. Fix: delete the branch or rewrite via `mulInt64x2`.
 
-12. **`visitWrapInt64ToInt32` topHalf path is `MOZ_CRASH("NYI")`.** `CodeGenerator-ppc64.cpp:1553`. Reachable for non-constant topHalf wrap. Fix: `rshiftPtr(Imm32(32), input, output)`.
+12. ~~**`visitWrapInt64ToInt32` topHalf path is `MOZ_CRASH("NYI")`.**~~ **FALSE POSITIVE — verified 2026-04-18.** The reviewer claimed the topHalf path was reachable. Cross-arch check: x64 (`CodeGenerator-x64.cpp:1340`) and ARM64 (`CodeGenerator-arm64.cpp:2722`) have the SAME `MOZ_CRASH("Not implemented.")` for the same `else` branch. The only producer of `bottomHalf=false` MWrapInt64ToInt32 is the GPR-pair argument splitter at `WasmIonCompile.cpp:2380`, gated by `JS_CODEGEN_REGISTER_PAIR` — which is only defined for 32-bit ARM (`arm/Architecture-arm.h:801`). PPC64 is 64-bit and never reaches this path. The crash is correct defensive programming. Tightened the message to match the cross-arch convention and added a clarifying comment so future reviewers don't re-flag (commit-only doc tweak).
 
 13. **`visitWasmPermuteSimd128` `needsZeroRhs` block stomps allocatable VR1/VR2.** `CodeGenerator-ppc64.cpp:3170-3193` writes to VSR33/34 directly via `xxlor_vsr`. Fix: scope through `ScratchSimd128Scope` only.
 

@@ -1550,7 +1550,12 @@ void CodeGenerator::visitWrapInt64ToInt32(LWrapInt64ToInt32* lir) {
       masm.move64To32(ToRegister64(input), output);
     }
   } else {
-    MOZ_CRASH("PPC64: Not implemented - topHalf");
+    // The only producer of `bottomHalf=false` MWrapInt64ToInt32 in the
+    // current MIR pipeline is the GPR-pair argument splitter in
+    // WasmIonCompile.cpp, which is gated on JS_CODEGEN_REGISTER_PAIR
+    // (32-bit ARM only). PPC64 is 64-bit and never reaches this path.
+    // Matches the same defensive crash in x64 / ARM64 backends.
+    MOZ_CRASH("Not implemented.");
   }
 }
 
