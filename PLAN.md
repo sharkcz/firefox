@@ -448,26 +448,37 @@ Five sequential critical-review passes by independent agents over the full PPC64
 
 ### Polish (LOW)
 
-- **Tier B opportunities** (≥ 3-insn wins per helper, no correctness risk):
+**Deferred — perf opps for a future Tier B / SIMD pass:**
+
+- Tier B opportunities (≥ 3-insn wins per helper, no correctness risk):
   - 15 negated-int-compare sites (`compareInt{8,16,32}x* NotEqual/GE/LE/AE/BE`): `MacroAssembler-ppc64-inl.h:4329-4371`.
   - `negInt{8,16}x*` and POWER8 `negInt{32,64}x*`: `:3977, 3984, 3999-4001, 4011-4014`.
   - Variable-shift SIMD with constant pool load: `:3671, 3686`.
   - `dotInt8x16Int7x16` trailing `addInt16x8`: `:4902-4917`.
   - `mulInt64x2` upfront stash: `:5094-5111`.
-- **Spew cosmetics:** `mcrfs/mtfsfi/mtcrf` render integers where binutils uses `cr<n>`/hex.
-- **Redundant `DEF_VMX_UNARY2` macro** identical to `DEF_VMX_UNARY`. `Assembler-ppc64.cpp:1690-1747`.
-- ~~**`PPC_andi`/`PPC_andis` enum names misleading**~~ **FIXED 2026-04-18** as part of HIGH-9. Renamed to `PPC_andi_dot`/`PPC_andis_dot`.
-- **Inline `bcl 20,31,$+4` (`0x42800005`) at `Assembler-ppc64.cpp:2202`** should reuse `xs_bcl_always` for consistency (and would automatically pick up the H2 fix above).
-- **`bailout()` emits an extra unconditional jump-then-retarget.** `CodeGenerator-ppc64.cpp:89-93`. Minor code-size.
-- **`visitWasmSelect` int path** doesn't explicitly handle wasm `anyref` (64-bit) routed through the Int32 branch. `CodeGenerator-ppc64.cpp:1943`. Fragile.
-- **`MOZ_CRASH("unknown SIMD op")` reachable** from unusual wasm programs in ten visitors (ternary, binary, binaryWithConstant, variableShift, constantShift, scalarToSimd128, unary, reduce, reduceAndBranch, reduceToInt64).
-- **`GetPPC64Flags()` returns 0/1** but should be a bitmask for forward-compat with POWER10/VSX4. `Architecture-ppc64.cpp:113`.
-- **`speculationBarrier` is `MOZ_CRASH()`.** `MacroAssembler-ppc64.cpp:1598`. Replace with `ori 31,31,0` (POWER speculation hint nop) or `eieio`.
-- **`handleFailureWithHandlerTail` over-allocates by 16 bytes** when `sizeof(ResumeFromException)` is already aligned. `MacroAssembler-ppc64.cpp:232-233`. Use `(sz + 15) & ~15`.
-- **No `isync` after load-acquire in atomics.** `MacroAssembler-ppc64-inl.h:2886-2895`. OK for current RMW callers; documented for awareness.
-- **`comment()` is empty.** `MacroAssembler-ppc64.cpp:1596`.
-- **`concatAndRightShiftSimd128` uses `FloatRegister(f1, Simd128)` to mean "VR1"** (`MacroAssembler-ppc64-inl.h:3663-3668`). Looks like an `f1` aliasing bug at first read. Fix: comment or helper.
-- **Duplicate `dotInt8x16Int7x16ThenAdd` overloads** `MacroAssembler-ppc64-inl.h:5022, 5376`. Extract a helper.
+- `bailout()` emits an extra unconditional jump-then-retarget. `CodeGenerator-ppc64.cpp:89-93`. Minor code-size.
+- Duplicate `dotInt8x16Int7x16ThenAdd` overloads `MacroAssembler-ppc64-inl.h:5022, 5376`. Extract a helper.
+
+**Deferred — defensive / fragility, no concrete bug:**
+
+- `visitWasmSelect` int path doesn't explicitly handle wasm `anyref` routed through Int32. Audit-only.
+- `MOZ_CRASH("unknown SIMD op")` reachable from unusual wasm programs in ten visitors. Defensive defaults.
+- `speculationBarrier` is `MOZ_CRASH()`. Matches cross-arch convention (riscv64, loong64, mips-shared all `MOZ_CRASH`); only fires under `JitOptions.spectreJitToCxxCalls`. Implementing properly needs an `isync` emitter (not yet in the assembler).
+- `comment()` is empty. PPC64 doesn't carry inline assembly comments through the buffer; matches several other backends.
+- No `isync` after load-acquire in atomics. OK for current RMW callers; documented for awareness.
+- Spew cosmetics for `mcrfs`/`mtfsfi`/`mtcrf`. Cosmetic only.
+
+**Fixed 2026-04-18 (commit `09b5274535`, LOW batch):**
+
+- ~~Redundant `DEF_VMX_UNARY2` macro identical to `DEF_VMX_UNARY`.~~ Moved `vpopcntb` into the original `DEF_VMX_UNARY` block; deleted the duplicate.
+- ~~Inline `0x42800005` magic number repeated 6 times.~~ Extracted into `PPC_bcl_always_plus4` in the `PPCOpcodes` enum. Encoding verified against binutils: `bcl 20, lt, $+4` (BO=20 makes BI=0 don't-care).
+- ~~`GetPPC64Flags()` returns 0/1.~~ Replaced with `enum PPC64FeatureFlags` bitmask; new bits (POWER10, VSX4) are now a 1-line addition.
+- ~~`handleFailureWithHandlerTail` over-allocates by `ABIStackAlignment`.~~ Switched to the canonical `(sz + align - 1) & ~(align - 1)` form.
+- ~~`concatAndRightShiftSimd128` uses `FloatRegister(f1, Simd128)` to mean "VR1".~~ Documented the encoding-space coincidence with a CAUTION comment so the next reader doesn't "fix" it by renaming.
+
+**Already fixed earlier:**
+
+- ~~**`PPC_andi`/`PPC_andis` enum names misleading**~~ FIXED as part of HIGH-9 (commit `51a754a6f0`). Renamed to `PPC_andi_dot`/`PPC_andis_dot`.
 
 ### Recommended action order
 
