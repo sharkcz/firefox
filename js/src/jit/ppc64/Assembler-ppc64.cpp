@@ -929,14 +929,14 @@ DEF_ALU2(eqv)
 
 // --- ALU immediate ---
 
+// D-form ALU-immediate ops have no Rc bit at instruction LSB (that bit
+// is part of the 16-bit immediate). The only valid record-form variant
+// in this group is `addic.`, which is a separate primary opcode (13)
+// hand-written below; subfic and mulli have no record form at all.
 #define DEF_ALUI(op)                                                           \
   BufferOffset Assembler::as_##op(Register rd, Register ra, int16_t im) {      \
     spew(#op "\t%3s,%3s,%d", rd.name(), ra.name(), im);                        \
     return writeInst(InstImm(PPC_##op, rd, ra, im).encode());                  \
-  }                                                                            \
-  BufferOffset Assembler::as_##op##_rc(Register rd, Register ra, int16_t im) { \
-    spew(#op ".\t%3s,%3s,%d", rd.name(), ra.name(), im);                       \
-    return writeInst(InstImm(PPC_##op, rd, ra, im).encode() | 0x1);            \
   }
 
 BufferOffset Assembler::as_addi(Register rd, Register ra, int16_t im,
@@ -969,6 +969,13 @@ DEF_ALUI(addic)
 DEF_ALUI(mulli)
 DEF_ALUI(subfic)
 #undef DEF_ALUI
+
+// addic. — separate primary opcode (13), unlike addic (12). The CR0
+// update bit is implicit in the opcode itself, not bit 0 of the insn.
+BufferOffset Assembler::as_addic_rc(Register rd, Register ra, int16_t im) {
+  spew("addic.\t%3s,%3s,%d", rd.name(), ra.name(), im);
+  return writeInst(InstImm(PPC_addic_dot, rd, ra, im).encode());
+}
 
 // --- ALU unary/extended ---
 
@@ -1044,12 +1051,12 @@ DEF_DFORMS(xoris)
 
 BufferOffset Assembler::as_andi_rc(Register rd, Register ra, uint16_t im) {
   spew("andi.\t%3s,%3s,%d", rd.name(), ra.name(), im);
-  return writeInst(InstImm(PPC_andi, ra, rd, im).encode());
+  return writeInst(InstImm(PPC_andi_dot, ra, rd, im).encode());
 }
 
 BufferOffset Assembler::as_andis_rc(Register rd, Register ra, uint16_t im) {
   spew("andis.\t%3s,%3s,%d", rd.name(), ra.name(), im);
-  return writeInst(InstImm(PPC_andis, ra, rd, im).encode());
+  return writeInst(InstImm(PPC_andis_dot, ra, rd, im).encode());
 }
 
 // --- Sign extension ---

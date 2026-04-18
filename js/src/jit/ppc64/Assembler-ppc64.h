@@ -405,13 +405,16 @@ enum PPCOpcodes {
   PPC_addo = 0x7C000614,
   PPC_addi = 0x38000000,
   PPC_addic = 0x30000000,
+  // addic. is a separate primary opcode (13), not addic | Rc.
+  PPC_addic_dot = 0x34000000,
   PPC_addis = 0x3C000000,
   PPC_addme = 0x7C0001D4,
   PPC_addze = 0x7C000194,
   PPC_and_ = 0x7C000038,
   PPC_andc = 0x7C000078,
-  PPC_andi = 0x70000000,
-  PPC_andis = 0x74000000,
+  // andi./andis. are always record form (no non-record andi/andis exists).
+  PPC_andi_dot = 0x70000000,
+  PPC_andis_dot = 0x74000000,
   PPC_b = 0x48000000,
   PPC_bc = 0x40000000,
   PPC_bctr = 0x4E800420,
@@ -1482,11 +1485,11 @@ class Assembler : public AssemblerShared {
   BufferOffset as_addis(Register rd, Register ra, int16_t im,
                         bool actually_lis = false);
   BufferOffset as_addic(Register rd, Register ra, int16_t im);
+  // addic. uses a distinct primary opcode (13). subfic and mulli have
+  // NO record form in the ISA — do not add as_subfic_rc / as_mulli_rc.
   BufferOffset as_addic_rc(Register rd, Register ra, int16_t im);
   BufferOffset as_mulli(Register rd, Register ra, int16_t im);
-  BufferOffset as_mulli_rc(Register rd, Register ra, int16_t im);
   BufferOffset as_subfic(Register rd, Register ra, int16_t im);
-  BufferOffset as_subfic_rc(Register rd, Register ra, int16_t im);
 
   // ALU unary/extended.
   BufferOffset as_addme(Register rd, Register ra);
