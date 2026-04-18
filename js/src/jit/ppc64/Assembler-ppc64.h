@@ -699,10 +699,6 @@ enum PPCOpcodes {
   PPC_vmsumuhm = 0x10000026,
   PPC_vperm = 0x1000002B,
   PPC_vpopcntb = 0x10000703,
-  PPC_vinsertb = 0x1000030D,
-  PPC_vinsertd = 0x100003CD,
-  PPC_vinserth = 0x1000034D,
-  PPC_vinsertw = 0x1000038D,
   PPC_vsl = 0x100001C4,
   PPC_vslb = 0x10000104,
   PPC_vsld = 0x100005C4,
@@ -2014,10 +2010,6 @@ class Assembler : public AssemblerShared {
   BufferOffset as_vsplth(FloatRegister vrt, FloatRegister vrb, uint8_t uim);
   BufferOffset as_vsldoi(FloatRegister vrt, FloatRegister vra,
                          FloatRegister vrb, uint8_t shb);
-  BufferOffset as_vinsertb(FloatRegister vrt, FloatRegister vrb, uint8_t uim);
-  BufferOffset as_vinserth(FloatRegister vrt, FloatRegister vrb, uint8_t uim);
-  BufferOffset as_vinsertw(FloatRegister vrt, FloatRegister vrb, uint8_t uim);
-  BufferOffset as_vinsertd(FloatRegister vrt, FloatRegister vrb, uint8_t uim);
 
   // Barrier and sync instructions.
   BufferOffset as_eieio();

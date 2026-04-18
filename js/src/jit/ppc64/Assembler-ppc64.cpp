@@ -1593,39 +1593,6 @@ BufferOffset Assembler::as_vsldoi(FloatRegister vrt, FloatRegister vra,
                    vrb.encoding() << 11 | (uint32_t)shb << 6);
 }
 
-// VX-form insert instructions (POWER9).
-BufferOffset Assembler::as_vinsertb(FloatRegister vrt, FloatRegister vrb,
-                                    uint8_t uim) {
-  MOZ_ASSERT(uim < 16);
-  spew("vinsertb\t%3s,%3s,%d", vrt.name(), vrb.name(), uim);
-  return writeInst(PPC_vinsertb | vrt.encoding() << 21 | (uint32_t)uim << 16 |
-                   vrb.encoding() << 11);
-}
-
-BufferOffset Assembler::as_vinserth(FloatRegister vrt, FloatRegister vrb,
-                                    uint8_t uim) {
-  MOZ_ASSERT(uim < 16 && (uim & 1) == 0);
-  spew("vinserth\t%3s,%3s,%d", vrt.name(), vrb.name(), uim);
-  return writeInst(PPC_vinserth | vrt.encoding() << 21 | (uint32_t)uim << 16 |
-                   vrb.encoding() << 11);
-}
-
-BufferOffset Assembler::as_vinsertw(FloatRegister vrt, FloatRegister vrb,
-                                    uint8_t uim) {
-  MOZ_ASSERT(uim < 16 && (uim & 3) == 0);
-  spew("vinsertw\t%3s,%3s,%d", vrt.name(), vrb.name(), uim);
-  return writeInst(PPC_vinsertw | vrt.encoding() << 21 | (uint32_t)uim << 16 |
-                   vrb.encoding() << 11);
-}
-
-BufferOffset Assembler::as_vinsertd(FloatRegister vrt, FloatRegister vrb,
-                                    uint8_t uim) {
-  MOZ_ASSERT(uim < 16 && (uim & 7) == 0);
-  spew("vinsertd\t%3s,%3s,%d", vrt.name(), vrb.name(), uim);
-  return writeInst(PPC_vinsertd | vrt.encoding() << 21 | (uint32_t)uim << 16 |
-                   vrb.encoding() << 11);
-}
-
 // --- VMX integer arithmetic (VR registers only) ---
 
 // VX-form: (4<<26) | VRT<<21 | VRA<<16 | VRB<<11 | XO
