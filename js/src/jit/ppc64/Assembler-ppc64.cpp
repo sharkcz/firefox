@@ -1360,6 +1360,23 @@ BufferOffset Assembler::as_stxvd2x(FloatRegister xs, Register ra,
                    rb.code() << 11);
 }
 
+// VMX load/store: opcode 31, XO=103 (lvx) / 231 (stvx), Rc=0.
+// Encoded as 0x7C000000 | (vr<<21) | (ra<<16) | (rb<<11) | (XO<<1).
+// Verified against binutils for several (vr, ra, rb) combinations.
+BufferOffset Assembler::as_lvx(uint8_t vrt, Register ra, Register rb) {
+  MOZ_ASSERT(vrt < 32);
+  spew("lvx\tvr%d,%3s,%3s", vrt, ra.name(), rb.name());
+  return writeInst(0x7C000000u | uint32_t(vrt) << 21 | ra.code() << 16 |
+                   rb.code() << 11 | (103u << 1));
+}
+
+BufferOffset Assembler::as_stvx(uint8_t vrs, Register ra, Register rb) {
+  MOZ_ASSERT(vrs < 32);
+  spew("stvx\tvr%d,%3s,%3s", vrs, ra.name(), rb.name());
+  return writeInst(0x7C000000u | uint32_t(vrs) << 21 | ra.code() << 16 |
+                   rb.code() << 11 | (231u << 1));
+}
+
 // --- VSX SIMD register operations ---
 
 // XX3-form helper: opcode | T[0:4]<<21 | A[0:4]<<16 | B[0:4]<<11 | xo | AX | BX | TX
@@ -1817,7 +1834,13 @@ BufferOffset Assembler::xs_mr(Register rd, Register ra) {
 BufferOffset Assembler::xs_bcl_always(int16_t off, LikelyBit lkb) {
   spew("bcl 20,4*cr7+so,.+%d", off);
   MOZ_ASSERT(!(off & 0x03));
-  return writeInst(PPC_bc | (20 << 21) | (31 << 16) | off | 0x01);
+  // Mask off to the 14-bit BD field (bits 16..29 of the instruction in
+  // MSB-0 numbering, i.e. the low 16 bits with the bottom 2 bits forced
+  // to 0 by ISA). Without the cast-and-mask, a negative int16_t
+  // sign-extends to 32 bits when OR'd, clobbering BO/BI/hint and the
+  // primary opcode. Currently dead code; fixed for safety.
+  return writeInst(PPC_bc | (20 << 21) | (31 << 16) |
+                   (uint32_t(uint16_t(off)) & 0xFFFCu) | 0x01);
 }
 
 BufferOffset Assembler::xs_mtctr(Register ra) {

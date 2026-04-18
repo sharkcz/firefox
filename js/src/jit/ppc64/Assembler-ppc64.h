@@ -1755,6 +1755,15 @@ class Assembler : public AssemblerShared {
   BufferOffset as_lxvd2x(FloatRegister xt, Register ra, Register rb);
   BufferOffset as_stxvd2x(FloatRegister xs, Register ra, Register rb);
 
+  // VMX SIMD load/store (X-form, indexed). Take a raw VR number (0-31)
+  // because VR20-VR31 are outside the FloatRegister encoding (which only
+  // covers VSR0-31 = f0-f31). Used by the JIT trampoline to save/restore
+  // the ELFv2 callee-saved VR20-VR31. EA is force-aligned to 16 bytes
+  // (low 4 bits of the address are ignored), so the slot's alignment
+  // matters for layout but not for trap avoidance.
+  BufferOffset as_lvx(uint8_t vrt, Register ra, Register rb);
+  BufferOffset as_stvx(uint8_t vrs, Register ra, Register rb);
+
   // VSX SIMD register operations (XX3-form / XX1-form / XX2-form).
   BufferOffset as_xxlor(FloatRegister xt, FloatRegister xa, FloatRegister xb);
   // xxlor with full 6-bit VSR numbers (0-63). Used to copy between FPR

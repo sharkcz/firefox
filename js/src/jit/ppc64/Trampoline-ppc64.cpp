@@ -26,9 +26,31 @@ static const LiveRegisterSet AllRegs =
 
 static_assert(sizeof(uintptr_t) == sizeof(uint64_t), "Not 64-bit clean.");
 
-// PPC64 ELFv2: non-volatile GPRs r14-r31, non-volatile FPRs f14-f31, plus LR.
+// PPC64 ELFv2 callee-saved: GPRs r14-r31, FPRs f14-f31, VRs VR20-VR31, LR.
 // We also save reg_vp (r10 / IntArgReg7) so we can use it after the JIT call.
-struct EnterJITRegs {
+//
+// Layout is alignas(16) so that after `reserveStack(sizeof(EnterJITRegs))`
+// the SP-relative offset of every VR slot is 16-byte aligned, satisfying
+// the 16-byte alignment requirement of stxvd2x / stvx (stvx is technically
+// alignment-tolerant, but we'd rather align by construction). Padding at
+// the end keeps sizeof a multiple of 16 so SP stays quadword-aligned per
+// the ELFv2 stack-pointer rule.
+struct alignas(16) EnterJITRegs {
+  // VR20-VR31 first so their SP-relative offsets are 0, 16, 32, ... — all
+  // 16-byte aligned regardless of what follows.
+  uint8_t vr20[16];
+  uint8_t vr21[16];
+  uint8_t vr22[16];
+  uint8_t vr23[16];
+  uint8_t vr24[16];
+  uint8_t vr25[16];
+  uint8_t vr26[16];
+  uint8_t vr27[16];
+  uint8_t vr28[16];
+  uint8_t vr29[16];
+  uint8_t vr30[16];
+  uint8_t vr31[16];
+
   double f31;
   double f30;
   double f29;
@@ -71,6 +93,12 @@ struct EnterJITRegs {
   // Save reg_vp (r10) on stack so we can use it after the JIT call returns.
   uint64_t r10;
 };
+// alignas(16) on the struct ensures sizeof is a multiple of 16, which keeps
+// SP quadword-aligned after `reserveStack(sizeof(EnterJITRegs))`. The
+// existing fields total 312 bytes; with the 192 bytes of VR slots we are
+// at 504, which alignas(16) bumps to 512.
+static_assert((sizeof(EnterJITRegs) % 16) == 0,
+              "EnterJITRegs must be 16-byte aligned to keep SP aligned");
 
 static void GenerateReturn(MacroAssembler& masm) {
   MOZ_ASSERT(masm.framePushed() == sizeof(EnterJITRegs));
@@ -119,6 +147,17 @@ static void GenerateReturn(MacroAssembler& masm) {
   masm.as_lfd(f29, StackPointer, offsetof(EnterJITRegs, f29));
   masm.as_lfd(f30, StackPointer, offsetof(EnterJITRegs, f30));
   masm.as_lfd(f31, StackPointer, offsetof(EnterJITRegs, f31));
+
+  // Restore callee-saved VR20-VR31 (ELFv2). lvx uses indexed addressing
+  // (RA + RB), and r0's value is used here as RB (RA = StackPointer is
+  // non-zero, so its value is added). r0 is non-allocatable.
+#define RESTORE_VR(N)                                                 \
+  masm.xs_li(r0, offsetof(EnterJITRegs, vr##N));                      \
+  masm.as_lvx(N, StackPointer, r0)
+  RESTORE_VR(20); RESTORE_VR(21); RESTORE_VR(22); RESTORE_VR(23);
+  RESTORE_VR(24); RESTORE_VR(25); RESTORE_VR(26); RESTORE_VR(27);
+  RESTORE_VR(28); RESTORE_VR(29); RESTORE_VR(30); RESTORE_VR(31);
+#undef RESTORE_VR
 
   masm.freeStack(sizeof(EnterJITRegs));
 
@@ -177,6 +216,19 @@ static void GeneratePrologue(MacroAssembler& masm) {
   masm.as_stfd(f29, StackPointer, offsetof(EnterJITRegs, f29));
   masm.as_stfd(f30, StackPointer, offsetof(EnterJITRegs, f30));
   masm.as_stfd(f31, StackPointer, offsetof(EnterJITRegs, f31));
+
+  // Save callee-saved VR20-VR31 (ELFv2). The JIT freely uses VMX registers
+  // via EmitVmxBinary etc.; without this save the C caller's VR20-VR31
+  // contents would be trashed on return. stvx uses indexed addressing —
+  // r0 holds the offset (non-allocatable in JIT regalloc; safe to use as
+  // a free temp here).
+#define SAVE_VR(N)                                                    \
+  masm.xs_li(r0, offsetof(EnterJITRegs, vr##N));                      \
+  masm.as_stvx(N, StackPointer, r0)
+  SAVE_VR(20); SAVE_VR(21); SAVE_VR(22); SAVE_VR(23);
+  SAVE_VR(24); SAVE_VR(25); SAVE_VR(26); SAVE_VR(27);
+  SAVE_VR(28); SAVE_VR(29); SAVE_VR(30); SAVE_VR(31);
+#undef SAVE_VR
 }
 
 void JitRuntime::generateEnterJIT(JSContext* cx, MacroAssembler& masm) {
