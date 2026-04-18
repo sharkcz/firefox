@@ -405,6 +405,28 @@ Goal: move Simd128 encoding to VR-namespace (32-63 = VR0-31 = VSR32-63) so VMX o
 
 **Latent-bug spinoff:** `storeRegsInMask` for Simd128 is suspicious. Verify whether `IonCacheIRCompiler` ever passes SIMD-live regs to it (probably not since Wasm SIMD doesn't go through Ion ICs, but worth confirming with a focused search). If it does, that's a pre-existing upper-half-corruption bug independent of Phase 2.
 
+**Latent-bug investigation ✅ COMPLETED 2026-04-19.** Verdict: **NOT a current production bug.** `storeRegsInMask` has exactly one caller in the entire firefox tree (`IonCacheIRCompiler.cpp:213`). IonCacheIR is the JS optimizing-compiler IC path and `v128` is wasm-exclusive — Wasm SIMD never reaches Ion ICs. The asymmetry between `storeRegsInMask` (saves only lower 64 bits via `storeDouble`) and `PopRegsInMask` (restores both halves via xxpermdi+lfd+lfd) is a real code-symmetry break but is unreachable today. Phase 2 fixes it for free when refactoring PushRegsInMask to use `stxvx`.
+
+**Cross-arch invariant note:** `MacroAssembler.h:489-499` documents *"We have no targets where the SIMD registers and FP register sets are disjoint"*. **Phase 2 makes PPC64 the first such target** (FPRs at VSR0-31, SIMD at VSR32-63 = different physical registers). The shared code's buffer-sizing and `ignore`-set semantics rely on this overlap. Verify `PushRegsInMaskSizeInBytes` correctly accounts for both pools independently and that `PopRegsInMaskIgnore`'s "v17 in `ignore` ⇒ skip restore of physical reg with encoding 17" semantics still make sense (after Phase 2 they don't — v17 and d17 are different physical regs).
+
+**Cross-kind helper audit ✅ COMPLETED 2026-04-19.** Every cross-kind helper (mixed Float/Double + Simd128 args) routes through XX-form encoders that handle TX/AX/BX bits correctly under Phase 2:
+
+| Helper | Cross-kind path | Phase 2 verdict |
+|---|---|---|
+| `splatX4(Float, Simd)` | `xscvdpspn` + `xxspltw` (XX2-form) | ✓ unified XX2Form sets TX/BX |
+| `splatX2(Double, Simd)` | `xxpermdi` (XX3-form) | ✓ unified XX3Form sets TX/AX/BX |
+| `splatX2(Register64, Simd)` | `mtvsrd` + `xxpermdi` | ✓ XX1Form + XX3Form |
+| `replaceLaneFloat32x4(Float, Simd_lhsDest)` | `xscvdpspn` + `xxinsertw` (XX2-form) | ✓ unified XX2Form |
+| `replaceLaneFloat64x2(Double, Simd_lhsDest)` | `xxpermdi` (XX3-form) | ✓ unified XX3Form |
+| `extractLaneFloat32x4(Simd, Float)` | `xxspltw` + `xscvspdpn` (XX2-form) | ✓ unified XX2Form |
+| `extractLaneFloat64x2(Simd, Double)` | `xxpermdi` (XX3-form) | ✓ unified XX3Form |
+| `moveSimd128(Simd, Simd)` | `xxlor` (XX3-form, same-kind) | ✓ unified XX3Form |
+| `byteSwap64(Reg64)` | `mtvsrd` + `xxbrd` + `mfvsrd` | ✓ XX1Form (Float-kind scratch f0) |
+
+**Scratch-aliasing risk: zero.** Mechanical scan of every function in `MacroAssembler-ppc64-inl.h` (600 blocks) and `MacroAssembler-ppc64.cpp` (180 blocks) found **zero** functions that use both `ScratchSimd128*` AND `ScratchDouble*`/`ScratchFloat32*`. Today's overlap (all = f0) is incidental, not load-bearing. Phase 2 can split them (`ScratchSimd128Reg` → v0, `ScratchDoubleReg` stays f0) without breaking anything.
+
+**Encoding-space coincidence trick survives:** `MacroAssembler-ppc64-inl.h:3785` constructs `FloatRegister(f1, Simd128)` to mean VR1 (= VSR33). After Phase 2, this becomes `FloatRegister(v1, Simd128)` with encoding 33. The XX-form encoders extract `(encoding & 31) = 1` for the VR field, which is still correct. The inline comment will need a tweak; the math survives.
+
 **Baseline (Phase 1.x, debug build, POWER9 default, 2026-04-19):**
 
 Wall-clock medians from `$JS /tmp/simd_bench.js` (200K iters × 5 repeats):
