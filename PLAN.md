@@ -412,7 +412,7 @@ Five sequential critical-review passes by independent agents over the full PPC64
 
 12. ~~**`visitWrapInt64ToInt32` topHalf path is `MOZ_CRASH("NYI")`.**~~ **FALSE POSITIVE — verified 2026-04-18.** The reviewer claimed the topHalf path was reachable. Cross-arch check: x64 (`CodeGenerator-x64.cpp:1340`) and ARM64 (`CodeGenerator-arm64.cpp:2722`) have the SAME `MOZ_CRASH("Not implemented.")` for the same `else` branch. The only producer of `bottomHalf=false` MWrapInt64ToInt32 is the GPR-pair argument splitter at `WasmIonCompile.cpp:2380`, gated by `JS_CODEGEN_REGISTER_PAIR` — which is only defined for 32-bit ARM (`arm/Architecture-arm.h:801`). PPC64 is 64-bit and never reaches this path. The crash is correct defensive programming. Tightened the message to match the cross-arch convention and added a clarifying comment so future reviewers don't re-flag (commit-only doc tweak).
 
-13. **`visitWasmPermuteSimd128` `needsZeroRhs` block stomps allocatable VR1/VR2.** `CodeGenerator-ppc64.cpp:3170-3193` writes to VSR33/34 directly via `xxlor_vsr`. Fix: scope through `ScratchSimd128Scope` only.
+13. ~~**`visitWasmPermuteSimd128` `needsZeroRhs` block stomps allocatable VR1/VR2.**~~ **FALSE POSITIVE — verified 2026-04-18.** Identical reviewer confusion to HIGH-4: writing VSR33/34 via `as_xxlor_vsr` targets VMX `v1`/`v2` (caller-saved scratch space), NOT allocatable scalar `f1`/`f2` (which are VSR1/VSR2 in scalar FPR encoding). The block correctly uses VMX scratch for the vperm staging. No fix needed.
 
 ### Latent — fix soon (MED)
 
