@@ -15,7 +15,7 @@
 
 **Browser benchmarks (POWER9):**
 - Speedometer 3.1: Runs to completion
-- JetStream 3.0: **Runs to completion end-to-end. Overall score 36.82** (POWER9, default tier, 2026-04-18; first full successful run after the wasm trap-site / constant-pool fix).
+- JetStream 3.0: **Runs to completion end-to-end** on both POWER9 and POWER8-forced paths (2026-04-18, after the wasm trap-site / constant-pool fix and the `xxinsertw` POWER8 fallbacks). Overall scores: **POWER9 default = 36.82 pts**, **POWER8 forced = 35.50 pts** (~3.6% slower under the POWER8 fallback paths, as expected — VR-staged abs/neg, inline FP constant loads, and rldimi-based replaceLane all trade insns for runtime).
 - Google Maps: Functional with full Wasm tiering
 - Google Earth: Functional (requires WASM_SUPPORTS_HUGE_MEMORY)
 
