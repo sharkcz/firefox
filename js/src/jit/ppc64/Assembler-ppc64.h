@@ -505,6 +505,7 @@ enum PPCOpcodes {
   PPC_fnmsub = 0xFC00003C,
   PPC_fmadd = 0xFC00003A,
   PPC_isel = 0x7C00001E,
+  PPC_lbarx = 0x7C000068,
   PPC_lbz = 0x88000000,
   PPC_lbzx = 0x7C0000AE,
   PPC_ld = 0xE8000000,
@@ -517,6 +518,7 @@ enum PPCOpcodes {
   PPC_lfs = 0xC0000000,
   PPC_lfsx = 0x7C00042E,
   PPC_lha = 0xA8000000,
+  PPC_lharx = 0x7C0000E8,
   PPC_lhax = 0x7C0002AE,
   PPC_lhz = 0xA0000000,
   PPC_lhzx = 0x7C00022E,
@@ -578,6 +580,7 @@ enum PPCOpcodes {
   PPC_srd = 0x7C000436,
   PPC_srw = 0x7C000430,
   PPC_stb = 0x98000000,
+  PPC_stbcx = 0x7C00056D,
   PPC_stbx = 0x7C0001AE,
   PPC_std = 0xF8000000,
   PPC_stdcx = 0x7C0001AD,
@@ -592,6 +595,7 @@ enum PPCOpcodes {
   PPC_stfsu = 0xD4000000,
   PPC_stfsx = 0x7C00052E,
   PPC_sth = 0xB0000000,
+  PPC_sthcx = 0x7C0005AD,
   PPC_sthx = 0x7C00032E,
   PPC_sthbrx = 0x7C00072C,
   PPC_stop = 0x4C0002E4,
@@ -1618,13 +1622,17 @@ class Assembler : public AssemblerShared {
   BufferOffset as_lwzx(Register rd, Register ra, Register rb);
   BufferOffset as_lwbrx(Register rd, Register ra, Register rb);
   BufferOffset as_lwarx(Register rd, Register ra, Register rb);
+  BufferOffset as_lbarx(Register rd, Register ra, Register rb);
+  BufferOffset as_lharx(Register rd, Register ra, Register rb);
   BufferOffset as_ldx(Register rd, Register ra, Register rb);
   BufferOffset as_ldarx(Register rd, Register ra, Register rb);
   BufferOffset as_stbx(Register rd, Register ra, Register rb);
+  BufferOffset as_stbcx(Register rd, Register ra, Register rb);
   BufferOffset as_stwx(Register rd, Register ra, Register rb);
   BufferOffset as_stwux(Register rd, Register ra, Register rb);
   BufferOffset as_stwbrx(Register rd, Register ra, Register rb);
   BufferOffset as_sthx(Register rd, Register ra, Register rb);
+  BufferOffset as_sthcx(Register rd, Register ra, Register rb);
   BufferOffset as_sthbrx(Register rd, Register ra, Register rb);
   BufferOffset as_stdx(Register rd, Register ra, Register rb);
   BufferOffset as_stdcx(Register rd, Register ra, Register rb);

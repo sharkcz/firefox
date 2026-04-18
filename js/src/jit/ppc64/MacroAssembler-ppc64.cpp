@@ -2221,13 +2221,13 @@ static void CompareExchange(MacroAssembler& masm,
     return;
   }
 
-  // Sub-word (1 or 2 byte) compare-exchange.
-  masm.as_andi_rc(offsetTemp, scratch, 3);
-  masm.subPtr(offsetTemp, scratch);
-  masm.x_slwi(offsetTemp, offsetTemp, 3);
-  masm.move32(Imm32(UINT32_MAX >> ((4 - nbytes) * 8)), maskTemp);
-  masm.as_slw(maskTemp, maskTemp, offsetTemp);
-  masm.x_not(maskTemp, maskTemp);
+  // Sub-word (1 or 2 byte) compare-exchange via native lbarx/lharx + stbcx./sthcx.
+  // POWER7+ (well below our POWER8 baseline). Replaces the prior round-down-to-word
+  // + mask + RMW dance. lXarx zero-extends the loaded byte/half; stXcx. stores only
+  // the low 8/16 bits of RS, so no pre-masking is needed on the store side.
+  // offsetTemp / maskTemp are still allocated by the lowering but unused here.
+  (void)offsetTemp;
+  (void)maskTemp;
 
   masm.memoryBarrierBefore(sync);
 
@@ -2239,27 +2239,23 @@ static void CompareExchange(MacroAssembler& masm,
                 FaultingCodeOffset(masm.currentOffset()));
   }
 
-  masm.as_lwarx(scratch2, r0, scratch);
-
-  masm.as_srw(output, scratch2, offsetTemp);
-
   switch (nbytes) {
     case 1:
+      masm.as_lbarx(output, r0, scratch);
       if (signExtend) {
         masm.as_extsb(valueTemp, oldval);
         masm.as_extsb(output, output);
       } else {
         masm.as_andi_rc(valueTemp, oldval, 0xff);
-        masm.as_andi_rc(output, output, 0xff);
       }
       break;
     case 2:
+      masm.as_lharx(output, r0, scratch);
       if (signExtend) {
         masm.as_extsh(valueTemp, oldval);
         masm.as_extsh(output, output);
       } else {
         masm.as_rlwinm(valueTemp, oldval, 0, 16, 31);
-        masm.as_rlwinm(output, output, 0, 16, 31);
       }
       break;
   }
@@ -2267,13 +2263,11 @@ static void CompareExchange(MacroAssembler& masm,
   masm.ma_cmp(output, valueTemp, Assembler::NotEqual, /* is32bit */ true);
   masm.ma_b(Assembler::NotEqual, &end);
 
-  masm.as_slw(valueTemp, newval, offsetTemp);
-  masm.as_andc(valueTemp, valueTemp, maskTemp);
-  masm.as_and_(scratch2, scratch2, maskTemp);
-  masm.as_or_(scratch2, scratch2, valueTemp);
-
-  masm.as_stwcx(scratch2, r0, scratch);
-
+  if (nbytes == 1) {
+    masm.as_stbcx(newval, r0, scratch);
+  } else {
+    masm.as_sthcx(newval, r0, scratch);
+  }
   masm.ma_b(Assembler::NotEqual, &again);
 
   masm.memoryBarrierAfter(sync);
@@ -2373,22 +2367,12 @@ static void AtomicExchange(MacroAssembler& masm,
     return;
   }
 
-  // Sub-word exchange.
-  masm.as_andi_rc(offsetTemp, memTemp, 3);
-  masm.subPtr(offsetTemp, memTemp);
-  masm.x_slwi(offsetTemp, offsetTemp, 3);
-  masm.move32(Imm32(UINT32_MAX >> ((4 - nbytes) * 8)), maskTemp);
-  masm.as_slw(maskTemp, maskTemp, offsetTemp);
-  masm.x_not(maskTemp, maskTemp);
-  switch (nbytes) {
-    case 1:
-      masm.as_andi_rc(valueTemp, value, 0xff);
-      break;
-    case 2:
-      masm.as_rlwinm(valueTemp, value, 0, 16, 31);
-      break;
-  }
-  masm.as_slw(valueTemp, valueTemp, offsetTemp);
+  // Sub-word exchange via native lbarx/lharx + stbcx./sthcx. (POWER7+).
+  // valueTemp / offsetTemp / maskTemp are still allocated by the lowering but
+  // unused here.
+  (void)valueTemp;
+  (void)offsetTemp;
+  (void)maskTemp;
 
   masm.memoryBarrierBefore(sync);
 
@@ -2400,32 +2384,23 @@ static void AtomicExchange(MacroAssembler& masm,
                 FaultingCodeOffset(masm.currentOffset()));
   }
 
-  masm.as_lwarx(output, r0, memTemp);
-  masm.as_and_(scratch, output, maskTemp);
-  masm.as_or_(scratch, scratch, valueTemp);
-
-  masm.as_stwcx(scratch, r0, memTemp);
-
+  if (nbytes == 1) {
+    masm.as_lbarx(output, r0, memTemp);
+    masm.as_stbcx(value, r0, memTemp);
+  } else {
+    masm.as_lharx(output, r0, memTemp);
+    masm.as_sthcx(value, r0, memTemp);
+  }
   masm.ma_b(Assembler::NotEqual, &again);
 
-  masm.as_srw(output, output, offsetTemp);
-
-  switch (nbytes) {
-    case 1:
-      if (signExtend) {
-        masm.as_extsb(output, output);
-      } else {
-        masm.as_andi_rc(output, output, 0xff);
-      }
-      break;
-    case 2:
-      if (signExtend) {
-        masm.as_extsh(output, output);
-      } else {
-        masm.as_rlwinm(output, output, 0, 16, 31);
-      }
-      break;
+  if (signExtend) {
+    if (nbytes == 1) {
+      masm.as_extsb(output, output);
+    } else {
+      masm.as_extsh(output, output);
+    }
   }
+  // Unsigned: lbarx/lharx already zero-extend; output is canonical.
 
   masm.memoryBarrierAfter(sync);
 }
@@ -2537,13 +2512,14 @@ static void AtomicFetchOp(MacroAssembler& masm,
     return;
   }
 
-  // Sub-word fetch-and-op.
-  masm.as_andi_rc(offsetTemp, memTemp, 3);
-  masm.subPtr(offsetTemp, memTemp);
-  masm.x_slwi(offsetTemp, offsetTemp, 3);
-  masm.move32(Imm32(UINT32_MAX >> ((4 - nbytes) * 8)), maskTemp);
-  masm.as_slw(maskTemp, maskTemp, offsetTemp);
-  masm.x_not(maskTemp, maskTemp);
+  // Sub-word fetch-and-op via native lbarx/lharx + stbcx./sthcx. (POWER7+).
+  // `output` holds the pre-op loaded value (returned to caller); `valueTemp`
+  // is the post-op value we condition-store. stXcx. only stores low 8/16 bits
+  // of RS, so no pre-mask of valueTemp is needed.
+  // offsetTemp / maskTemp are still allocated by the lowering but unused; the
+  // local `scratch` is only used in the 4-byte branch above.
+  (void)offsetTemp;
+  (void)maskTemp;
 
   masm.memoryBarrierBefore(sync);
 
@@ -2555,8 +2531,11 @@ static void AtomicFetchOp(MacroAssembler& masm,
                 FaultingCodeOffset(masm.currentOffset()));
   }
 
-  masm.as_lwarx(scratch, r0, memTemp);
-  masm.as_srw(output, scratch, offsetTemp);
+  if (nbytes == 1) {
+    masm.as_lbarx(output, r0, memTemp);
+  } else {
+    masm.as_lharx(output, r0, memTemp);
+  }
 
   switch (op) {
     case AtomicOp::Add:
@@ -2578,40 +2557,21 @@ static void AtomicFetchOp(MacroAssembler& masm,
       MOZ_CRASH();
   }
 
-  switch (nbytes) {
-    case 1:
-      masm.as_andi_rc(valueTemp, valueTemp, 0xff);
-      break;
-    case 2:
-      masm.as_rlwinm(valueTemp, valueTemp, 0, 16, 31);
-      break;
+  if (nbytes == 1) {
+    masm.as_stbcx(valueTemp, r0, memTemp);
+  } else {
+    masm.as_sthcx(valueTemp, r0, memTemp);
   }
-
-  masm.as_slw(valueTemp, valueTemp, offsetTemp);
-
-  masm.as_and_(scratch, scratch, maskTemp);
-  masm.as_or_(scratch, scratch, valueTemp);
-
-  masm.as_stwcx(scratch, r0, memTemp);
-
   masm.ma_b(Assembler::NotEqual, &again);
 
-  switch (nbytes) {
-    case 1:
-      if (signExtend) {
-        masm.as_extsb(output, output);
-      } else {
-        masm.as_andi_rc(output, output, 0xff);
-      }
-      break;
-    case 2:
-      if (signExtend) {
-        masm.as_extsh(output, output);
-      } else {
-        masm.as_rlwinm(output, output, 0, 16, 31);
-      }
-      break;
+  if (signExtend) {
+    if (nbytes == 1) {
+      masm.as_extsb(output, output);
+    } else {
+      masm.as_extsh(output, output);
+    }
   }
+  // Unsigned: lbarx/lharx already zero-extend; output is canonical.
 
   masm.memoryBarrierAfter(sync);
 }
@@ -2736,13 +2696,13 @@ static void AtomicEffectOp(MacroAssembler& masm,
     return;
   }
 
-  // Sub-word effect-only op.
-  masm.as_andi_rc(offsetTemp, scratch, 3);
-  masm.subPtr(offsetTemp, scratch);
-  masm.x_slwi(offsetTemp, offsetTemp, 3);
-  masm.move32(Imm32(UINT32_MAX >> ((4 - nbytes) * 8)), maskTemp);
-  masm.as_slw(maskTemp, maskTemp, offsetTemp);
-  masm.x_not(maskTemp, maskTemp);
+  // Sub-word effect-only op via native lbarx/lharx + stbcx./sthcx. (POWER7+).
+  // No output to return; scratch2 holds the load+op+store value.
+  // valueTemp / offsetTemp / maskTemp are still allocated by the lowering but
+  // unused here.
+  (void)valueTemp;
+  (void)offsetTemp;
+  (void)maskTemp;
 
   masm.memoryBarrierBefore(sync);
 
@@ -2754,45 +2714,37 @@ static void AtomicEffectOp(MacroAssembler& masm,
                 FaultingCodeOffset(masm.currentOffset()));
   }
 
-  masm.as_lwarx(scratch2, r0, scratch);
-  masm.as_srw(valueTemp, scratch2, offsetTemp);
+  if (nbytes == 1) {
+    masm.as_lbarx(scratch2, r0, scratch);
+  } else {
+    masm.as_lharx(scratch2, r0, scratch);
+  }
 
   switch (op) {
     case AtomicOp::Add:
-      masm.as_add(valueTemp, valueTemp, value);
+      masm.as_add(scratch2, scratch2, value);
       break;
     case AtomicOp::Sub:
-      masm.as_subf(valueTemp, value, valueTemp);
+      masm.as_subf(scratch2, value, scratch2);
       break;
     case AtomicOp::And:
-      masm.as_and_(valueTemp, valueTemp, value);
+      masm.as_and_(scratch2, scratch2, value);
       break;
     case AtomicOp::Or:
-      masm.as_or_(valueTemp, valueTemp, value);
+      masm.as_or_(scratch2, scratch2, value);
       break;
     case AtomicOp::Xor:
-      masm.as_xor_(valueTemp, valueTemp, value);
+      masm.as_xor_(scratch2, scratch2, value);
       break;
     default:
       MOZ_CRASH();
   }
 
-  switch (nbytes) {
-    case 1:
-      masm.as_andi_rc(valueTemp, valueTemp, 0xff);
-      break;
-    case 2:
-      masm.as_rlwinm(valueTemp, valueTemp, 0, 16, 31);
-      break;
+  if (nbytes == 1) {
+    masm.as_stbcx(scratch2, r0, scratch);
+  } else {
+    masm.as_sthcx(scratch2, r0, scratch);
   }
-
-  masm.as_slw(valueTemp, valueTemp, offsetTemp);
-
-  masm.as_and_(scratch2, scratch2, maskTemp);
-  masm.as_or_(scratch2, scratch2, valueTemp);
-
-  masm.as_stwcx(scratch2, r0, scratch);
-
   masm.ma_b(Assembler::NotEqual, &again);
 
   masm.memoryBarrierAfter(sync);

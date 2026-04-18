@@ -1841,15 +1841,20 @@ Maybe<TrapMachineInsn> SummarizeTrapInstruction(const uint8_t* insnAddr) {
         return Some(TrapMachineInsn::Store128);
 
       // Atomic (load-reserve / store-conditional).
-      case 20:  // lwarx
-      case 84:  // ldarx
+      case 20:   // lwarx
+      case 52:   // lbarx (POWER7+)
+      case 84:   // ldarx
+      case 116:  // lharx (POWER7+)
         return Some(TrapMachineInsn::Atomic);
       default:
         break;
     }
-    // stwcx. (XO=150, Rc=1) and stdcx. (XO=214, Rc=1) have bit 0 set.
+    // stwcx. (XO=150, Rc=1), stdcx. (XO=214, Rc=1), stbcx. (XO=694, Rc=1)
+    // and sthcx. (XO=726, Rc=1) have bit 0 set. Note xo above already
+    // discards bit 0, so we need a separate low-11-bit match.
     const uint32_t xoRc = insn & 0x7FF;  // bits 10..0
-    if (xoRc == ((150 << 1) | 1) || xoRc == ((214 << 1) | 1)) {
+    if (xoRc == ((150 << 1) | 1) || xoRc == ((214 << 1) | 1) ||
+        xoRc == ((694 << 1) | 1) || xoRc == ((726 << 1) | 1)) {
       return Some(TrapMachineInsn::Atomic);
     }
   }
