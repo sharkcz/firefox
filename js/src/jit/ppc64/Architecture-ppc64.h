@@ -127,10 +127,18 @@ class Registers {
   // r0, r11, r12 are also volatile but handled separately.
   static const SetType VolatileMask = ArgRegMask;
 
-  // We include r2 (TOC) and r13 (TLS) here even though they are reserved,
-  // so that they get saved/restored on function entry/exit.
+  // ELFv2 callee-saved GPRs are r14..r31. r2 (TOC) and r13 (TLS) are
+  // dedicated registers, NOT general callee-saved: r2 is restored by the
+  // PLT-call linkage convention (`ld r2, 24(r1)` after every cross-module
+  // call); r13 is the thread pointer and must NEVER be written. Including
+  // them here previously made `PushRegsInMask(NonVolatileMask)` save and
+  // restore them — wasted 16 bytes per wasm-stub frame at best, latent
+  // TLS corruption if save/restore were ever misordered. Verified that
+  // no JIT-emitted code writes r2 or r13 (both are NonAllocatable, and
+  // grep across js/src/jit/ppc64/ finds no `as_*` site assigning to
+  // them), so they're preserved across the JIT body for free.
   static const SetType NonVolatileMask =
-      (1U << Registers::r2) | (1U << Registers::r13) | (1U << Registers::r14) |
+      (1U << Registers::r14) |
       (1U << Registers::r15) | (1U << Registers::r16) | (1U << Registers::r17) |
       (1U << Registers::r18) | (1U << Registers::r19) | (1U << Registers::r20) |
       (1U << Registers::r21) | (1U << Registers::r22) | (1U << Registers::r23) |
