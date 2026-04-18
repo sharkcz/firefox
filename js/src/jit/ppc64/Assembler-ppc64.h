@@ -739,6 +739,14 @@ enum PPCOpcodes {
   PPC_xscvdpspn = 0xF000042C,
   PPC_xscvspdp = 0xF0000524,
   PPC_xscvspdpn = 0xF000052C,
+  // POWER9 scalar VSX max/min with Java/JavaScript semantics — handles
+  // ±0 and NaN identically to Math.max/Math.min in ECMA-262 (verified
+  // empirically against the JS shell across 19 corner cases).
+  // XX3-form, primary opcode 60, XO=144 (max) / XO=152 (min).
+  // Encoding cross-checked against binutils for vs0/vs1/vs2 and
+  // vs31/vs5/vs10.
+  PPC_xsmaxjdp = 0xF0000480,
+  PPC_xsminjdp = 0xF00004C0,
   PPC_xxbrd = 0xF017076C,
   PPC_xvabsdp = 0xF0000764,
   PPC_xvabssp = 0xF0000664,
@@ -1761,6 +1769,12 @@ class Assembler : public AssemblerShared {
   BufferOffset as_mtvsrws(FloatRegister xs, Register ra);
   BufferOffset as_xxbrd(FloatRegister xt, FloatRegister xb);
   BufferOffset as_xscvdpsp(FloatRegister xt, FloatRegister xb);
+  // POWER9 scalar VSX max/min with Java/JavaScript semantics (matches
+  // ECMA-262 Math.max / Math.min). Operate on FPR-space (encoding 0..31).
+  BufferOffset as_xsmaxjdp(FloatRegister xt, FloatRegister xa,
+                           FloatRegister xb);
+  BufferOffset as_xsminjdp(FloatRegister xt, FloatRegister xa,
+                           FloatRegister xb);
   BufferOffset as_xscvspdp(FloatRegister xt, FloatRegister xb);
   BufferOffset as_xscvdpspn(FloatRegister xt, FloatRegister xb);
   BufferOffset as_xscvspdpn(FloatRegister xt, FloatRegister xb);

@@ -1357,6 +1357,23 @@ BufferOffset Assembler::as_xscvspdpn(FloatRegister xt, FloatRegister xb) {
   return writeInst(XForm(PPC_xscvspdpn, xt, f0, xb, false));
 }
 
+// XX3-form, FPR-space only (encoding 0..31 → VSR0..31, all AX/BX/TX = 0).
+// Java/JavaScript-style scalar max/min — semantics verified to match
+// ECMA-262 Math.max/Math.min including ±0 and NaN propagation. POWER9-only.
+BufferOffset Assembler::as_xsmaxjdp(FloatRegister xt, FloatRegister xa,
+                                    FloatRegister xb) {
+  spew("xsmaxjdp\t%3s,%3s,%3s", xt.name(), xa.name(), xb.name());
+  return writeInst(PPC_xsmaxjdp | xt.encoding() << 21 |
+                   xa.encoding() << 16 | xb.encoding() << 11);
+}
+
+BufferOffset Assembler::as_xsminjdp(FloatRegister xt, FloatRegister xa,
+                                    FloatRegister xb) {
+  spew("xsminjdp\t%3s,%3s,%3s", xt.name(), xa.name(), xb.name());
+  return writeInst(PPC_xsminjdp | xt.encoding() << 21 |
+                   xa.encoding() << 16 | xb.encoding() << 11);
+}
+
 // --- VSX SIMD load/store ---
 
 // For VSX0-31 (FPR), the 6th register bit (TX/SX/BX) is 0.
