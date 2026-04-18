@@ -2906,32 +2906,22 @@ void CodeGenerator::visitWasmBinarySimd128WithConstant(
         case wasm::SimdOp::I32x4Mul:
           masm.mulInt32x4(lhs, scratch, dest);
           break;
-        case wasm::SimdOp::I64x2Mul: {
-          UseScratchRegisterScope temps(masm);
-          Register a = temps.Acquire();
-          Register b = temps.Acquire();
-          // Save both operands to VR space — extract clobbers FPRs.
-          masm.as_xxlor_vsr(32, lhs.encoding(), lhs.encoding());
-          masm.as_xxlor_vsr(33, scratch.encoding(), scratch.encoding());
-          // Lane 0
-          masm.extractLaneInt64x2(0, lhs, Register64(a));
-          masm.extractLaneInt64x2(0, scratch, Register64(b));
-          masm.as_mulld(a, a, b);
-          masm.as_mtvsrd(dest, a);
-          // Lane 1 — re-extract from VR space to avoid clobbering dest.
-          masm.as_mfvsrd(a, FloatRegister(FloatRegisters::f0, FloatRegisters::Double));
-          // VR0 (VSR32) has lhs, VR1 (VSR33) has scratch.
-          // Extract lane 1 = dw0 via mfvsrd from VR space directly.
-          // mfvsrd extracts dw0. For VR0: xxlor_vsr(scratch, 32, 32) then mfvsrd.
-          masm.as_xxlor_vsr(scratch.encoding(), 32, 32);
-          masm.as_mfvsrd(a, scratch);
-          masm.as_xxlor_vsr(scratch.encoding(), 33, 33);
-          masm.as_mfvsrd(b, scratch);
-          masm.as_mulld(a, a, b);
-          masm.as_mtvsrd(scratch, a);
-          masm.as_xxpermdi(dest, scratch, dest, 0);
-          break;
-        }
+        case wasm::SimdOp::I64x2Mul:
+          // Unreachable on PPC64: MWasmBinarySimd128::specializeForConstantRhs
+          // returns false (Lowering-ppc64.cpp:1268), so MIR with a constant
+          // rhs to I64x2Mul is never created on this backend.
+          //
+          // The previous in-place implementation was broken in three ways
+          // (per PR Review HIGH-11): hard-coded VR0/VR1 staging assumed an
+          // ordering that didn't match the surrounding code; a dead
+          // `mfvsrd(a, f0)` clobbered `a` immediately before the next
+          // mfvsrd; and the trailing `xxpermdi(dest, scratch, dest, 0)`
+          // with DM=0 placed lane-0 in the wrong half. Rather than ship
+          // dead-but-broken code, crash loudly if reachability ever
+          // changes — the future enabler must write a correct lowering
+          // (e.g. via masm.mulInt64x2 with explicit temps).
+          MOZ_CRASH("PPC64: I64x2Mul with constant rhs unimplemented "
+                    "(specializeForConstantRhs returns false)");
         case wasm::SimdOp::V128AndNot:
           masm.bitwiseAndNotSimd128(lhs, scratch, dest);
           break;
