@@ -5673,20 +5673,35 @@ void MacroAssembler::widenDotInt16x8(FloatRegister lhs, FloatRegister rhs,
 
 // Shift and FMA stubs
 
-void MacroAssembler::leftShiftInt8x16(FloatRegister lhs, Register rhs,
-                                            FloatRegister dest) {
-  ScratchSimd128Scope scratch(*this);
-  splatX16(rhs, scratch);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vslb), lhs, scratch, dest);
-}
+// splatX16 / splatX8 clobber their `src` GPR (they reuse it as a temp).
+// The shared helper contract preserves `rhs` (matches ARM64's `Dup`),
+// so the 8-bit and 16-bit shift helpers must copy `rhs` into a scratch
+// before calling splat. The UseScratchRegisterScope pool has 2 GPRs
+// (r11, r12); this caller takes one and splat takes the other — fits.
+// 32-bit and 64-bit shifts call splatX4 which does NOT clobber its
+// `src`, so they don't need the copy.
+#define DEF_VAR_SHIFT_NARROW(helper, splatFn, vmxOp)                       \
+  void MacroAssembler::helper(FloatRegister lhs, Register rhs,             \
+                              FloatRegister dest) {                        \
+    ScratchSimd128Scope scratch(*this);                                    \
+    UseScratchRegisterScope temps(asMasm());                               \
+    Register rhsCopy = temps.Acquire();                                    \
+    xs_mr(rhsCopy, rhs);                                                   \
+    splatFn(rhsCopy, scratch);                                             \
+    EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmxOp), lhs, scratch, dest);   \
+  }
 
-void MacroAssembler::leftShiftInt16x8(FloatRegister lhs, Register rhs,
-                                            FloatRegister dest) {
-  ScratchSimd128Scope scratch(*this);
-  splatX8(rhs, scratch);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vslh), lhs, scratch, dest);
-}
+DEF_VAR_SHIFT_NARROW(leftShiftInt8x16,          splatX16, vslb)
+DEF_VAR_SHIFT_NARROW(rightShiftInt8x16,         splatX16, vsrab)
+DEF_VAR_SHIFT_NARROW(unsignedRightShiftInt8x16, splatX16, vsrb)
+DEF_VAR_SHIFT_NARROW(leftShiftInt16x8,          splatX8,  vslh)
+DEF_VAR_SHIFT_NARROW(rightShiftInt16x8,         splatX8,  vsrah)
+DEF_VAR_SHIFT_NARROW(unsignedRightShiftInt16x8, splatX8,  vsrh)
+#undef DEF_VAR_SHIFT_NARROW
 
+// 32-bit and 64-bit shifts: splatX4 does not clobber its src GPR, so
+// pass `rhs` directly. Output FPR uses ScratchSimd128Scope for splat
+// staging.
 void MacroAssembler::leftShiftInt32x4(FloatRegister lhs, Register rhs,
                                             FloatRegister dest) {
   ScratchSimd128Scope scratch(*this);
@@ -5701,20 +5716,6 @@ void MacroAssembler::leftShiftInt64x2(FloatRegister lhs, Register rhs,
   EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsld), lhs, scratch, dest);
 }
 
-void MacroAssembler::rightShiftInt8x16(FloatRegister lhs, Register rhs,
-                                             FloatRegister dest) {
-  ScratchSimd128Scope scratch(*this);
-  splatX16(rhs, scratch);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsrab), lhs, scratch, dest);
-}
-
-void MacroAssembler::rightShiftInt16x8(FloatRegister lhs, Register rhs,
-                                             FloatRegister dest) {
-  ScratchSimd128Scope scratch(*this);
-  splatX8(rhs, scratch);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsrah), lhs, scratch, dest);
-}
-
 void MacroAssembler::rightShiftInt32x4(FloatRegister lhs, Register rhs,
                                              FloatRegister dest) {
   ScratchSimd128Scope scratch(*this);
@@ -5727,20 +5728,6 @@ void MacroAssembler::rightShiftInt64x2(FloatRegister lhs, Register rhs,
   ScratchSimd128Scope scratch(*this);
   splatX4(rhs, scratch);
   EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsrad), lhs, scratch, dest);
-}
-
-void MacroAssembler::unsignedRightShiftInt8x16(FloatRegister lhs, Register rhs,
-                                                     FloatRegister dest) {
-  ScratchSimd128Scope scratch(*this);
-  splatX16(rhs, scratch);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsrb), lhs, scratch, dest);
-}
-
-void MacroAssembler::unsignedRightShiftInt16x8(FloatRegister lhs, Register rhs,
-                                                     FloatRegister dest) {
-  ScratchSimd128Scope scratch(*this);
-  splatX8(rhs, scratch);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsrh), lhs, scratch, dest);
 }
 
 void MacroAssembler::unsignedRightShiftInt32x4(FloatRegister lhs, Register rhs,
