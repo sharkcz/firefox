@@ -1777,9 +1777,14 @@ class Assembler : public AssemblerShared {
 
   // VSX SIMD register operations (XX3-form / XX1-form / XX2-form).
   BufferOffset as_xxlor(FloatRegister xt, FloatRegister xa, FloatRegister xb);
-  // xxlor with full 6-bit VSR numbers (0-63). Used to copy between FPR
-  // space (VSR0-31) and VR space (VSR32-63).
+  // VSX bitwise ops with full 6-bit VSR numbers (0-63). Used to operate
+  // directly on VR-space scratch (VSR32-63) without staging through an
+  // FPR-space register first. The neg / cmp inline-VR-staging helpers
+  // need _vsr forms of xxlxor / xxlnor for the same reason xxlor
+  // needed one.
   BufferOffset as_xxlor_vsr(uint8_t xt, uint8_t xa, uint8_t xb);
+  BufferOffset as_xxlxor_vsr(uint8_t xt, uint8_t xa, uint8_t xb);
+  BufferOffset as_xxlnor_vsr(uint8_t xt, uint8_t xa, uint8_t xb);
 
   // VSX bitwise operations (XX3-form).
   BufferOffset as_xxland(FloatRegister xt, FloatRegister xa, FloatRegister xb);

@@ -1429,6 +1429,18 @@ BufferOffset Assembler::as_xxlor_vsr(uint8_t xt, uint8_t xa, uint8_t xb) {
   return writeInst(XX3FormVSR(PPC_xxlor, xt, xa, xb));
 }
 
+BufferOffset Assembler::as_xxlxor_vsr(uint8_t xt, uint8_t xa, uint8_t xb) {
+  MOZ_ASSERT(xt < 64 && xa < 64 && xb < 64);
+  spew("xxlxor\tvsr%d,vsr%d,vsr%d", xt, xa, xb);
+  return writeInst(XX3FormVSR(PPC_xxlxor, xt, xa, xb));
+}
+
+BufferOffset Assembler::as_xxlnor_vsr(uint8_t xt, uint8_t xa, uint8_t xb) {
+  MOZ_ASSERT(xt < 64 && xa < 64 && xb < 64);
+  spew("xxlnor\tvsr%d,vsr%d,vsr%d", xt, xa, xb);
+  return writeInst(XX3FormVSR(PPC_xxlnor, xt, xa, xb));
+}
+
 BufferOffset Assembler::as_xxland(FloatRegister xt, FloatRegister xa,
                                   FloatRegister xb) {
   spew("xxland\t%3s,%3s,%3s", xt.name(), xa.name(), xb.name());

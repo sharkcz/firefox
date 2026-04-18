@@ -3180,6 +3180,25 @@ static void EmitVmxBinary(MacroAssembler& masm, VmxBinaryFn vmxOp,
     a.as_##vmxInst(vrt, vra, vrb);                             \
   }
 
+// Inline emit of `vmxOp(VR0, lhsVR, rhsVR)` followed by an xxlnor on
+// VR0 in place, then stage out to dest. Used by the negated branches
+// of EmitVmxCompare to fold the bitwiseNot into VR space before the
+// final stage-out, saving one instruction per call vs the
+// EmitVmxBinary + bitwiseNotSimd128(dest, dest) pattern (which would
+// stage VR0 → dest, then run xxlnor on dest).
+template <typename VmxBinaryFnT>
+static void EmitVmxBinaryNot(MacroAssembler& masm, VmxBinaryFnT vmxOp,
+                             FloatRegister lhs, FloatRegister rhs,
+                             FloatRegister dest) {
+  const uint8_t VR0 = 32;
+  const uint8_t VR1 = 33;
+  masm.as_xxlor_vsr(VR0, lhs.encoding(), lhs.encoding());
+  masm.as_xxlor_vsr(VR1, rhs.encoding(), rhs.encoding());
+  vmxOp(static_cast<Assembler&>(masm), 0, 0, 1);
+  masm.as_xxlnor_vsr(VR0, VR0, VR0);
+  masm.as_xxlor_vsr(dest.encoding(), VR0, VR0);
+}
+
 // Integer SIMD compare helper. VMX compare instructions produce all-ones
 // for true, all-zeros for false per element.
 // Available VMX compares: vcmpequ* (eq), vcmpgts* (signed gt), vcmpgtu* (unsigned gt).
@@ -3194,16 +3213,14 @@ static void EmitVmxCompare(MacroAssembler& masm, Assembler::Condition cond,
       EmitVmxBinary(masm, eqFn, lhs, rhs, dest);
       break;
     case Assembler::NotEqual:
-      EmitVmxBinary(masm, eqFn, lhs, rhs, dest);
-      masm.bitwiseNotSimd128(dest, dest);
+      EmitVmxBinaryNot(masm, eqFn, lhs, rhs, dest);
       break;
     case Assembler::GreaterThan:
       EmitVmxBinary(masm, gtsFn, lhs, rhs, dest);
       break;
     case Assembler::GreaterThanOrEqual:
       // !(rhs > lhs)
-      EmitVmxBinary(masm, gtsFn, rhs, lhs, dest);
-      masm.bitwiseNotSimd128(dest, dest);
+      EmitVmxBinaryNot(masm, gtsFn, rhs, lhs, dest);
       break;
     case Assembler::LessThan:
       // rhs > lhs (swap)
@@ -3211,22 +3228,19 @@ static void EmitVmxCompare(MacroAssembler& masm, Assembler::Condition cond,
       break;
     case Assembler::LessThanOrEqual:
       // !(lhs > rhs)
-      EmitVmxBinary(masm, gtsFn, lhs, rhs, dest);
-      masm.bitwiseNotSimd128(dest, dest);
+      EmitVmxBinaryNot(masm, gtsFn, lhs, rhs, dest);
       break;
     case Assembler::Above:
       EmitVmxBinary(masm, gtuFn, lhs, rhs, dest);
       break;
     case Assembler::AboveOrEqual:
-      EmitVmxBinary(masm, gtuFn, rhs, lhs, dest);
-      masm.bitwiseNotSimd128(dest, dest);
+      EmitVmxBinaryNot(masm, gtuFn, rhs, lhs, dest);
       break;
     case Assembler::Below:
       EmitVmxBinary(masm, gtuFn, rhs, lhs, dest);
       break;
     case Assembler::BelowOrEqual:
-      EmitVmxBinary(masm, gtuFn, lhs, rhs, dest);
-      masm.bitwiseNotSimd128(dest, dest);
+      EmitVmxBinaryNot(masm, gtuFn, lhs, rhs, dest);
       break;
     default:
       MOZ_CRASH("Unexpected SIMD integer condition");
@@ -4051,19 +4065,22 @@ void MacroAssembler::q15MulrSatInt16x8(FloatRegister lhs, FloatRegister rhs,
       }, lhs, rhs, scratch, dest);
 }
 
-void MacroAssembler::negInt8x16(FloatRegister src, FloatRegister dest) {
-  // No vnegb exists in any ISA; decompose as 0 - src.
-  ScratchSimd128Scope scratch(*this);
-  ZeroSimd128(*this, scratch);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsububm), scratch, src, dest);
-}
+// neg = 0 - src. Materialize the zero directly in VR space via
+// xxlxor_vsr instead of going through ZeroSimd128 + an extra
+// xxlor_vsr stage-in: 4 insns instead of 5 (the previous
+// EmitVmxBinary path paid xxlxor scratch, xxlor VR0=scratch,
+// xxlor VR1=src, vsubXm, xxlor dest=VR0). vneg{b,h} doesn't
+// exist in any POWER ISA.
+#define DEF_NEG_INTNxM_VSUB(helper, vmxOp)                            \
+  void MacroAssembler::helper(FloatRegister src, FloatRegister dest) {\
+    as_xxlxor_vsr(32, 32, 32);                                        \
+    as_xxlor_vsr(33, src.encoding(), src.encoding());                 \
+    vmxOp(0, 0, 1);                                                   \
+    as_xxlor_vsr(dest.encoding(), 32, 32);                            \
+  }
 
-void MacroAssembler::negInt16x8(FloatRegister src, FloatRegister dest) {
-  // No vnegh exists; decompose as 0 - src.
-  ScratchSimd128Scope scratch(*this);
-  ZeroSimd128(*this, scratch);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsubuhm), scratch, src, dest);
-}
+DEF_NEG_INTNxM_VSUB(negInt8x16, as_vsububm)
+DEF_NEG_INTNxM_VSUB(negInt16x8, as_vsubuhm)
 
 void MacroAssembler::negInt32x4(FloatRegister src, FloatRegister dest) {
   if (HasPOWER9()) {
@@ -4072,10 +4089,11 @@ void MacroAssembler::negInt32x4(FloatRegister src, FloatRegister dest) {
         src, dest);
     return;
   }
-  // POWER8 fallback: 0 - src.
-  ScratchSimd128Scope scratch(*this);
-  ZeroSimd128(*this, scratch);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsubuwm), scratch, src, dest);
+  // POWER8 fallback: same inline VR-staged pattern as the no-vneg widths.
+  as_xxlxor_vsr(32, 32, 32);
+  as_xxlor_vsr(33, src.encoding(), src.encoding());
+  as_vsubuwm(0, 0, 1);
+  as_xxlor_vsr(dest.encoding(), 32, 32);
 }
 
 void MacroAssembler::negInt64x2(FloatRegister src, FloatRegister dest) {
@@ -4085,11 +4103,13 @@ void MacroAssembler::negInt64x2(FloatRegister src, FloatRegister dest) {
         src, dest);
     return;
   }
-  // POWER8 fallback: 0 - src.
-  ScratchSimd128Scope scratch(*this);
-  ZeroSimd128(*this, scratch);
-  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsubudm), scratch, src, dest);
+  // POWER8 fallback: same inline VR-staged pattern.
+  as_xxlxor_vsr(32, 32, 32);
+  as_xxlor_vsr(33, src.encoding(), src.encoding());
+  as_vsubudm(0, 0, 1);
+  as_xxlor_vsr(dest.encoding(), 32, 32);
 }
+#undef DEF_NEG_INTNxM_VSUB
 
 void MacroAssembler::unsignedAddSatInt8x16(FloatRegister lhs, FloatRegister rhs,
                                            FloatRegister dest) {
@@ -5010,18 +5030,20 @@ void MacroAssembler::pseudoMaxFloat64x2(FloatRegister lhs, FloatRegister rhs,
 void MacroAssembler::dotInt8x16Int7x16(FloatRegister lhs, FloatRegister rhs,
                                        FloatRegister dest) {
   // result[k] = lhs[2k]*rhs[2k] + lhs[2k+1]*rhs[2k+1] for k=0..7
-  // vmulesb/vmulosb give even/odd byte products as i16. Sum = adjacent pairs.
-  // Save lhs/rhs to VR space to avoid dest aliasing.
+  // vmulesb/vmulosb give even/odd byte products as i16; sum = adjacent
+  // pairs. Keep both products in VR space and add inline rather than
+  // round-tripping each through dest + a scratch128 + addInt16x8
+  // (which would re-stage everything via VR0/VR1). Saves 4 insns vs the
+  // previous 10-insn version.
+  //
+  // Stage operands into VR2/VR3 once; the writes are read-only after,
+  // so dest-aliasing of lhs or rhs is naturally handled.
   as_xxlor_vsr(34, lhs.encoding(), lhs.encoding());  // VR2 = lhs
   as_xxlor_vsr(35, rhs.encoding(), rhs.encoding());  // VR3 = rhs
-  // vmulesb on VR2,VR3 → VR0
-  as_vmulesb(0, 2, 3);
-  as_xxlor_vsr(dest.encoding(), 32, 32);  // dest = even products
-  // vmulosb on VR2,VR3 → VR0
-  as_vmulosb(0, 2, 3);
-  ScratchSimd128Scope scratch(*this);
-  as_xxlor_vsr(scratch.encoding(), 32, 32);  // scratch = odd products
-  addInt16x8(dest, scratch, dest);
+  as_vmulesb(0, 2, 3);                                // VR0 = even products (i16)
+  as_vmulosb(1, 2, 3);                                // VR1 = odd products (i16)
+  as_vadduhm(0, 0, 1);                                // VR0 = pairwise sums (i16x8)
+  as_xxlor_vsr(dest.encoding(), 32, 32);              // dest = VR0
 }
 
 void MacroAssembler::ceilFloat32x4(FloatRegister src, FloatRegister dest) {
