@@ -9,28 +9,32 @@
 - **Remote test machine:** `tle@192.168.1.247` — Fedora 44, ppc64le, POWER9, 32 cores, 64GB RAM, GCC 16.0.1
 - **Bug:** https://bugzilla.mozilla.org/show_bug.cgi?id=1860412
 
-## Status (2026-04-17)
+## Status (2026-04-18)
 
 **SpiderMonkey JIT + Full Firefox: FULLY WORKING**
 
 **Browser benchmarks (POWER9):**
 - Speedometer 3.1: Runs to completion
-- JetStream 3.0: Runs to completion
+- JetStream 3.0: **Runs to completion end-to-end. Overall score 36.82** (POWER9, default tier, 2026-04-18; first full successful run after the wasm trap-site / constant-pool fix).
 - Google Maps: Functional with full Wasm tiering
 - Google Earth: Functional (requires WASM_SUPPORTS_HUGE_MEMORY)
 
-**jit-test results (2026-04-17):**
+**jit-test results (2026-04-18):**
 
 | Build | POWER9 | POWER8 (forced) |
 |-------|--------|-----------------|
 | Release (GCC) | **PASSED ALL** | **PASSED ALL** |
-| Debug+opt (GCC) | **PASSED ALL** (13,556) | **PASSED ALL** (13,556) |
+| Debug+opt (GCC) | **13,572 / 13,572** | **13,572 / 13,572*** |
 | SIMD jit-tests (191) | **191/191 PASS** | **191/191 PASS** |
 | SIMD spec tests | **PASSED ALL** | **PASSED ALL** |
 
-Release + Debug+opt: zero failures on both POWER8 and POWER9 (13,556 tests).
+<sup>* POWER8-forced occasionally shows 1 sporadic failure in `sharedbuf/growable-sab-memory-barrier-bytelength.js` unrelated to PPC64 (passes 30/30 in isolation; only fails under heavy concurrent load). See `feedback_verify_flakes.md`.</sup>
+
+Release + Debug+opt: zero PPC64-specific failures on both POWER8 and POWER9 (13,572 tests).
 jstests: 21 JSPI failures only (non-PPC64, same on ARM64).
 Firefox browser build: 14 seconds with `-j32`, 0 warnings.
+
+**Important caveat about "POWER8 forced" testing:** `MOZ_PPC64_FORCE_POWER8=1` only flips runtime gating (`HasPOWER9()` returns false); the underlying CPU still executes whatever instructions are in the code stream. Our dev box is POWER9, so any path that emits a POWER9-only instruction *unconditionally* will pass our "POWER8 forced" suite and fail the moment real POWER8 silicon runs the same code. The PR Review (below) identified four such ungated `xxinsertw` sites in SIMD `replaceLane*` / `convertFloat64x2ToFloat32x4` helpers — those would crash on real POWER8. Acquiring POWER8 hardware (or a QEMU-power8 CI lane) is the way to close this gap.
 
 **POWER8/POWER9 support:** Runtime detection via `getauxval(AT_HWCAP2)`. POWER9 uses native `cnttzd/w`, `xxbrd`, `mtvsrws`, `mcrxrx`, `modsw/moduw/modsd/modud`. POWER8 has fallback sequences for all. Test with `MOZ_PPC64_FORCE_POWER8=1`.
 
@@ -370,11 +374,13 @@ Five sequential critical-review passes by independent agents over the full PPC64
 
 **Correctness bugs reachable from current codegen:**
 
-1. **`xxinsertw` ungated (POWER9-only) at multiple call sites.**
-   - MA helpers: `replaceLaneInt32x4` (`MacroAssembler-ppc64-inl.h:3523`), `replaceLaneFloat32x4` (`:3532`), `convertFloat64x2ToFloat32x4` (`:4716, :4720`).
-   - CodeGen visitors that reach them without a `HasPOWER9()` gate: `visitWasmReplaceLaneSimd128` (`CodeGenerator-ppc64.cpp:3207, 3210, 3213, 3224`), `visitWasmUnarySimd128` (`:3352, 3354`), `visitWasmLoadLaneSimd128` (`:3575`).
-   - Verified empirically: `as -mpower8 xxinsertw 0,1,0` rejects the opcode.
-   - Fix: add `HasPOWER9()` fast path in each helper; POWER8 fallback via `xxpermdi`/`vperm` (model on `replaceLaneInt16x8`).
+1. ~~**`xxinsertw` ungated (POWER9-only) at multiple call sites.**~~ **FIXED 2026-04-18.**
+   - MA helpers were: `replaceLaneInt32x4` (`MacroAssembler-ppc64-inl.h:3523`), `replaceLaneFloat32x4` (`:3532`), `convertFloat64x2ToFloat32x4` (`:4716, :4720`). All three now branch on `HasPOWER9()` with explicit POWER8 fallbacks.
+   - **`replaceLaneInt32x4` POWER8 path** (~5 insns): mirrors `replaceLaneInt16x8` — extract dword to GPR via `mfvsrd`/`xxpermdi+mfvsrd`, `rldimi rhs into the right 32-bit slot, `mtvsrd` back, `xxpermdi` recombine.
+   - **`replaceLaneFloat32x4` POWER8 path** (~8 insns): convert `rhs` to single via `xscvdpspn`, extract float bits to a GPR via `mfvsrd + srdi 32`, then route through the int-insert sequence.
+   - **`convertFloat64x2ToFloat32x4` POWER8 path** (~14 insns): per-lane extract to GPR (`xxpermdi(swap halves) + xscvdpsp + mfvsrd + srdi/rldicr`), combine via `or`, place in LE dw0 of dest with high half zeroed (`mtvsrd + xxpermdi DM=0`).
+   - Verified: 191/191 SIMD jit-tests + 13572/13572 full jit-tests on **POWER9 default** AND **POWER8 forced**. Argon2 reference hash matches on both.
+   - Caveat: `MOZ_PPC64_FORCE_POWER8=1` only flips runtime gating; real POWER8 hardware has not been used to validate. The fallbacks are mechanically correct (modeled on the existing `replaceLaneInt16x8` POWER8 path) but a P8 silicon validation is still recommended before declaring this closed for production.
 
 2. **`convertDoubleToInt32` / `convertDoubleToPtr` / `convertFloat32ToInt32` reject every negative value when `negativeZeroCheck=true`.** `MacroAssembler-ppc64.cpp:113-119, 136-142, 158-164`. The sign-bit branch at the top fails before the round-trip exactness check runs, so e.g. `Math.floor(-3.5) | 0` bails to slow path on every site that requests negative-zero handling. Reachable from shared `CodeGenerator.cpp:1162, 1171` (`visitDoubleToInt32`, `visitFloat32ToInt32`). Fix: do the truncate + round-trip first, then consult the sign bit only when the integer result equals 0.
 
