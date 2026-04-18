@@ -646,6 +646,73 @@ static uint32_t DForm(uint32_t op, FloatRegister frt, Register ra,
           ((uint16_t)imm & 0xffff));
 }
 
+// XX-form encoders. Each form has its own X-bit positions (per ISA v3.0B
+// section 1.6.1). All take uint32_t encodings (0-63) so they correctly
+// emit the high bit for VSR32-63. FloatRegister.encoding() returns 0-31
+// today (Single, Double, and Simd128 kinds all share FPR encoding 0-31),
+// so the high-bit terms evaluate to 0 and these are NOOPs vs the prior
+// 5-bit-only encoders. Phase 2 (move Simd128 to VR-namespace, encoding
+// 32-63) needs this groundwork.
+
+// XX1-form: T + GPR (RA) + GPR (RB). TX bit at instruction bit 0.
+// Used by lxvx, stxvx, lxvd2x, stxvd2x, mtvsrdd, mtvsrd, mtvsrws, mtvsrwz.
+static uint32_t XX1Form(uint32_t op, uint32_t xt, uint32_t ra, uint32_t rb) {
+  return op | (xt & 31) << 21 | (ra & 31) << 16 | (rb & 31) << 11 |
+         ((xt >> 5) & 1);
+}
+
+// XX1-form for mfvsrX: GPR (RT) + VSR (XS). TX bit ("SX") at instruction
+// bit 0; the X spec calls this SX since the source register is the VSR.
+// Used by mfvsrd, mfvsrld.
+static uint32_t XX1FormMfvsr(uint32_t op, uint32_t rt, uint32_t xs) {
+  return op | (xs & 31) << 21 | (rt & 31) << 16 |
+         ((xs >> 5) & 1);
+}
+
+// XX2-form: T + B (no A field; bits 16-20 unused or hold a UIM). BX bit
+// at instruction bit 1, TX bit at instruction bit 0. The bits16-20 slot
+// is set by callers — for plain XX2 it must be 0, for XX2 with UIM it
+// holds the immediate.
+// Used by xxbrd, xxbrh, xxbrw, xxbrq, xscvdpsp, xscvspdp, xscvdpspn,
+// xscvspdpn, xxspltw (UIM=2 bits), xxinsertw (UIM=4 bits),
+// xxextractuw (UIM=4 bits), xvabs*/xvneg*/xvsqrt*/xvr* etc. via
+// DEF_VSX_UN.
+static uint32_t XX2Form(uint32_t op, uint32_t xt, uint32_t xb,
+                        uint32_t bits16to20 = 0) {
+  return op | (xt & 31) << 21 | (bits16to20 & 31) << 16 |
+         (xb & 31) << 11 | ((xb >> 5) & 1) << 1 | ((xt >> 5) & 1);
+}
+
+// XX3-form: T + A + B. AX/BX/TX bits at instruction bits 2/1/0.
+// Used by xxlor, xxland, xxlxor, xxlnor, xxlandc, xxpermdi, xsmaxjdp,
+// xsminjdp, xvadd*, xvcmp*, etc.
+static uint32_t XX3Form(uint32_t op, uint32_t xt, uint32_t xa, uint32_t xb) {
+  return op | (xt & 31) << 21 | (xa & 31) << 16 | (xb & 31) << 11 |
+         ((xa >> 5) & 1) << 2 | ((xb >> 5) & 1) << 1 | ((xt >> 5) & 1);
+}
+
+// XX4-form: T + A + B + C. CX/AX/BX/TX bits at instruction bits 3/2/1/0.
+// Used by xxsel.
+static uint32_t XX4Form(uint32_t op, uint32_t xt, uint32_t xa, uint32_t xb,
+                        uint32_t xc) {
+  return op | (xt & 31) << 21 | (xa & 31) << 16 | (xb & 31) << 11 |
+         (xc & 31) << 6 | ((xc >> 5) & 1) << 3 | ((xa >> 5) & 1) << 2 |
+         ((xb >> 5) & 1) << 1 | ((xt >> 5) & 1);
+}
+
+// FloatRegister convenience overload for XX3Form (the most common form).
+static uint32_t XX3Form(uint32_t op, FloatRegister xt, FloatRegister xa,
+                        FloatRegister xb) {
+  return XX3Form(op, uint32_t(xt.encoding()), uint32_t(xa.encoding()),
+                 uint32_t(xb.encoding()));
+}
+
+// Compatibility shim: VR-staging callers work in raw VSR numbers (0-63).
+// Kept named-distinct to make the intent explicit at the call site.
+static uint32_t XX3FormVSR(uint32_t op, uint8_t xt, uint8_t xa, uint8_t xb) {
+  return XX3Form(op, uint32_t(xt), uint32_t(xa), uint32_t(xb));
+}
+
 // --- Macro-defined instruction emitters ---
 
 // X-form: rd in bits 21-25, ra in 16-20, rb in 11-15.
@@ -1315,47 +1382,47 @@ BufferOffset Assembler::as_mcrfs(CRegisterID bf, uint8_t bfa) {
 
 BufferOffset Assembler::as_mfvsrd(Register ra, FloatRegister xs) {
   spew("mfvsrd\t%3s,%3s", ra.name(), xs.name());
-  return writeInst(XForm(PPC_mfvsrd, xs, ra, r0, false));
+  return writeInst(XX1FormMfvsr(PPC_mfvsrd, ra.code(), xs.encoding()));
 }
 
 BufferOffset Assembler::as_mtvsrd(FloatRegister xt, Register ra) {
   spew("mtvsrd\t%3s,%3s", xt.name(), ra.name());
-  return writeInst(XForm(PPC_mtvsrd, xt, ra, r0, false));
+  return writeInst(XX1Form(PPC_mtvsrd, xt.encoding(), ra.code(), 0));
 }
 
 BufferOffset Assembler::as_mtvsrws(FloatRegister xt, Register ra) {
   spew("mtvsrws\t%3s,%3s", xt.name(), ra.name());
-  return writeInst(XForm(PPC_mtvsrws, xt, ra, r0, false));
+  return writeInst(XX1Form(PPC_mtvsrws, xt.encoding(), ra.code(), 0));
 }
 
 BufferOffset Assembler::as_mtvsrwz(FloatRegister xt, Register ra) {
   spew("mtvsrwz\t%3s,%3s", xt.name(), ra.name());
-  return writeInst(XForm(PPC_mtvsrwz, xt, ra, r0, false));
+  return writeInst(XX1Form(PPC_mtvsrwz, xt.encoding(), ra.code(), 0));
 }
 
 BufferOffset Assembler::as_xxbrd(FloatRegister xt, FloatRegister xb) {
   spew("xxbrd\t%3s,%3s", xt.name(), xb.name());
-  return writeInst(XForm(PPC_xxbrd, xt, f0, xb, false));
+  return writeInst(XX2Form(PPC_xxbrd, xt.encoding(), xb.encoding()));
 }
 
 BufferOffset Assembler::as_xscvdpsp(FloatRegister xt, FloatRegister xb) {
   spew("xscvdpsp\t%3s,%3s", xt.name(), xb.name());
-  return writeInst(XForm(PPC_xscvdpsp, xt, f0, xb, false));
+  return writeInst(XX2Form(PPC_xscvdpsp, xt.encoding(), xb.encoding()));
 }
 
 BufferOffset Assembler::as_xscvspdp(FloatRegister xt, FloatRegister xb) {
   spew("xscvspdp\t%3s,%3s", xt.name(), xb.name());
-  return writeInst(XForm(PPC_xscvspdp, xt, f0, xb, false));
+  return writeInst(XX2Form(PPC_xscvspdp, xt.encoding(), xb.encoding()));
 }
 
 BufferOffset Assembler::as_xscvdpspn(FloatRegister xt, FloatRegister xb) {
   spew("xscvdpspn\t%3s,%3s", xt.name(), xb.name());
-  return writeInst(XForm(PPC_xscvdpspn, xt, f0, xb, false));
+  return writeInst(XX2Form(PPC_xscvdpspn, xt.encoding(), xb.encoding()));
 }
 
 BufferOffset Assembler::as_xscvspdpn(FloatRegister xt, FloatRegister xb) {
   spew("xscvspdpn\t%3s,%3s", xt.name(), xb.name());
-  return writeInst(XForm(PPC_xscvspdpn, xt, f0, xb, false));
+  return writeInst(XX2Form(PPC_xscvspdpn, xt.encoding(), xb.encoding()));
 }
 
 // XX3-form, FPR-space only (encoding 0..31 → VSR0..31, all AX/BX/TX = 0).
@@ -1364,15 +1431,13 @@ BufferOffset Assembler::as_xscvspdpn(FloatRegister xt, FloatRegister xb) {
 BufferOffset Assembler::as_xsmaxjdp(FloatRegister xt, FloatRegister xa,
                                     FloatRegister xb) {
   spew("xsmaxjdp\t%3s,%3s,%3s", xt.name(), xa.name(), xb.name());
-  return writeInst(PPC_xsmaxjdp | xt.encoding() << 21 |
-                   xa.encoding() << 16 | xb.encoding() << 11);
+  return writeInst(XX3Form(PPC_xsmaxjdp, xt, xa, xb));
 }
 
 BufferOffset Assembler::as_xsminjdp(FloatRegister xt, FloatRegister xa,
                                     FloatRegister xb) {
   spew("xsminjdp\t%3s,%3s,%3s", xt.name(), xa.name(), xb.name());
-  return writeInst(PPC_xsminjdp | xt.encoding() << 21 |
-                   xa.encoding() << 16 | xb.encoding() << 11);
+  return writeInst(XX3Form(PPC_xsminjdp, xt, xa, xb));
 }
 
 // --- VSX SIMD load/store ---
@@ -1383,27 +1448,23 @@ BufferOffset Assembler::as_xsminjdp(FloatRegister xt, FloatRegister xa,
 
 BufferOffset Assembler::as_lxvx(FloatRegister xt, Register ra, Register rb) {
   spew("lxvx\t%3s,%3s,%3s", xt.name(), ra.name(), rb.name());
-  return writeInst(PPC_lxvx | xt.encoding() << 21 | ra.code() << 16 |
-                   rb.code() << 11);
+  return writeInst(XX1Form(PPC_lxvx, xt.encoding(), ra.code(), rb.code()));
 }
 
 BufferOffset Assembler::as_stxvx(FloatRegister xs, Register ra, Register rb) {
   spew("stxvx\t%3s,%3s,%3s", xs.name(), ra.name(), rb.name());
-  return writeInst(PPC_stxvx | xs.encoding() << 21 | ra.code() << 16 |
-                   rb.code() << 11);
+  return writeInst(XX1Form(PPC_stxvx, xs.encoding(), ra.code(), rb.code()));
 }
 
 BufferOffset Assembler::as_lxvd2x(FloatRegister xt, Register ra, Register rb) {
   spew("lxvd2x\t%3s,%3s,%3s", xt.name(), ra.name(), rb.name());
-  return writeInst(PPC_lxvd2x | xt.encoding() << 21 | ra.code() << 16 |
-                   rb.code() << 11);
+  return writeInst(XX1Form(PPC_lxvd2x, xt.encoding(), ra.code(), rb.code()));
 }
 
 BufferOffset Assembler::as_stxvd2x(FloatRegister xs, Register ra,
                                     Register rb) {
   spew("stxvd2x\t%3s,%3s,%3s", xs.name(), ra.name(), rb.name());
-  return writeInst(PPC_stxvd2x | xs.encoding() << 21 | ra.code() << 16 |
-                   rb.code() << 11);
+  return writeInst(XX1Form(PPC_stxvd2x, xs.encoding(), ra.code(), rb.code()));
 }
 
 // VMX load/store: opcode 31, XO=103 (lvx) / 231 (stvx), Rc=0.
@@ -1427,33 +1488,6 @@ BufferOffset Assembler::as_stvx(uint8_t vrs, Register ra, Register rb) {
 
 // XX3-form helper: opcode | T[0:4]<<21 | A[0:4]<<16 | B[0:4]<<11 | xo | AX | BX | TX
 // For VSR0-31, AX=BX=TX=0 so bits 0-2 are all 0.
-// XX3-form: encodes the low 5 bits of each VSR into VRT/VRA/VRB and the
-// high bit (for VSR32-63) into the AX/BX/TX bits at instruction bit
-// positions 2/1/0. FloatRegister.encoding() returns 0-31 today (Single,
-// Double, and Simd128 kinds all share the FPR encoding 0-31), so the
-// high-bit terms evaluate to 0 and this is a NOOP relative to the prior
-// 5-bit-only encoder. Phase 1 of moving Simd128 to VR-namespace
-// (encoding 32-63) needs this. The uint8_t overload below is for
-// VR-staging callers that already work in raw VSR numbers (0-63).
-static uint32_t XX3Form(uint32_t op, uint32_t xt, uint32_t xa, uint32_t xb) {
-  return op | (xt & 31) << 21 | (xa & 31) << 16 | (xb & 31) << 11 |
-         ((xa >> 5) & 1) << 2 | ((xb >> 5) & 1) << 1 | ((xt >> 5) & 1);
-}
-
-static uint32_t XX3Form(uint32_t op, FloatRegister xt, FloatRegister xa,
-                        FloatRegister xb) {
-  return XX3Form(op, uint32_t(xt.encoding()), uint32_t(xa.encoding()),
-                 uint32_t(xb.encoding()));
-}
-
-// Compatibility shim: previously a separate path for raw VSR (0-63)
-// callers; now just forwards to the unified XX3Form. Kept named-
-// distinct to make the "this caller knows it's working with raw VSR
-// numbers, not FloatRegister" intent explicit at the call site.
-static uint32_t XX3FormVSR(uint32_t op, uint8_t xt, uint8_t xa, uint8_t xb) {
-  return XX3Form(op, uint32_t(xt), uint32_t(xa), uint32_t(xb));
-}
-
 BufferOffset Assembler::as_xxlor(FloatRegister xt, FloatRegister xa,
                                  FloatRegister xb) {
   spew("xxlor\t%3s,%3s,%3s", xt.name(), xa.name(), xb.name());
@@ -1502,20 +1536,19 @@ BufferOffset Assembler::as_xxlandc(FloatRegister xt, FloatRegister xa,
   return writeInst(XX3Form(PPC_xxlandc, xt, xa, xb));
 }
 
-// xxsel is XX4-form: [0:5]=60 [6:10]=T [11:15]=A [16:20]=B [21:25]=C [26:31]=XO+ext
 BufferOffset Assembler::as_xxsel(FloatRegister xt, FloatRegister xa,
                                  FloatRegister xb, FloatRegister xc) {
   spew("xxsel\t%3s,%3s,%3s,%3s", xt.name(), xa.name(), xb.name(), xc.name());
-  return writeInst(PPC_xxsel | xt.encoding() << 21 | xa.encoding() << 16 |
-                   xb.encoding() << 11 | xc.encoding() << 6);
+  return writeInst(XX4Form(PPC_xxsel, xt.encoding(), xa.encoding(),
+                           xb.encoding(), xc.encoding()));
 }
 
 BufferOffset Assembler::as_xxpermdi(FloatRegister xt, FloatRegister xa,
                                     FloatRegister xb, uint8_t dm) {
   MOZ_ASSERT(dm < 4);
   spew("xxpermdi\t%3s,%3s,%3s,%d", xt.name(), xa.name(), xb.name(), dm);
-  return writeInst(PPC_xxpermdi | xt.encoding() << 21 | xa.encoding() << 16 |
-                   xb.encoding() << 11 | (uint32_t)dm << 8);
+  return writeInst(XX3Form(PPC_xxpermdi | (uint32_t(dm) << 8),
+                           xt, xa, xb));
 }
 
 // xxpermdi with raw VSR numbers (0-63). Used by multi-VMX helpers to combine
@@ -1532,14 +1565,13 @@ BufferOffset Assembler::as_xxpermdi_vsr(uint8_t xt, uint8_t xa, uint8_t xb,
 // POWER9 (ISA 3.0). XX1-form with two GPR sources.
 BufferOffset Assembler::as_mtvsrdd(FloatRegister xt, Register ra, Register rb) {
   spew("mtvsrdd\t%3s,%3s,%3s", xt.name(), ra.name(), rb.name());
-  return writeInst(PPC_mtvsrdd | xt.encoding() << 21 | ra.code() << 16 |
-                   rb.code() << 11);
+  return writeInst(XX1Form(PPC_mtvsrdd, xt.encoding(), ra.code(), rb.code()));
 }
 
 // POWER9 (ISA 3.0). XX1-form: move lower doubleword of VSR to GPR.
 BufferOffset Assembler::as_mfvsrld(Register rt, FloatRegister xs) {
   spew("mfvsrld\t%3s,%3s", rt.name(), xs.name());
-  return writeInst(PPC_mfvsrld | xs.encoding() << 21 | rt.code() << 16);
+  return writeInst(XX1FormMfvsr(PPC_mfvsrld, rt.code(), xs.encoding()));
 }
 
 // --- XX2-form VSX instructions ---
@@ -1551,51 +1583,55 @@ BufferOffset Assembler::as_xxspltw(FloatRegister xt, FloatRegister xb,
                                    uint8_t uim) {
   MOZ_ASSERT(uim < 4);
   spew("xxspltw\t%3s,%3s,%d", xt.name(), xb.name(), uim);
-  return writeInst(PPC_xxspltw | xt.encoding() << 21 | (uint32_t)uim << 16 |
-                   xb.encoding() << 11);
+  return writeInst(XX2Form(PPC_xxspltw, xt.encoding(), xb.encoding(), uim));
 }
 
 BufferOffset Assembler::as_xxinsertw(FloatRegister xt, FloatRegister xb,
                                      uint8_t uim) {
   MOZ_ASSERT(uim <= 12 && (uim & 3) == 0);
   spew("xxinsertw\t%3s,%3s,%d", xt.name(), xb.name(), uim);
-  return writeInst(PPC_xxinsertw | xt.encoding() << 21 | (uint32_t)uim << 16 |
-                   xb.encoding() << 11);
+  return writeInst(XX2Form(PPC_xxinsertw, xt.encoding(), xb.encoding(), uim));
 }
 
 BufferOffset Assembler::as_xxextractuw(FloatRegister xt, FloatRegister xb,
                                        uint8_t uim) {
   MOZ_ASSERT(uim <= 12 && (uim & 3) == 0);
   spew("xxextractuw\t%3s,%3s,%d", xt.name(), xb.name(), uim);
-  return writeInst(PPC_xxextractuw | xt.encoding() << 21 |
-                   (uint32_t)uim << 16 | xb.encoding() << 11);
+  return writeInst(XX2Form(PPC_xxextractuw, xt.encoding(), xb.encoding(), uim));
 }
 
-// POWER9 (ISA 3.0). XX1-form: VT[4:0]<<21 | UIM8<<11 | XO | TX (bit 0).
-// xt is FPR-encoded (0..31) so TX is implicitly 0.
+// POWER9 (ISA 3.0). XX1-form-ish: T(5) + UIM8(8) + XO + TX. UIM8 occupies
+// bits 18..11 (a non-standard slot that XX1Form doesn't fit), so encode
+// inline. TX bit at instruction bit 0; xt.encoding() is 0-31 today so
+// TX = 0, but the bit is included for Phase 2.
 BufferOffset Assembler::as_xxspltib(FloatRegister xt, uint8_t imm8) {
   spew("xxspltib\t%3s,%u", xt.name(), imm8);
-  return writeInst(PPC_xxspltib | xt.encoding() << 21 |
-                   (uint32_t)imm8 << 11);
+  uint32_t enc = uint32_t(xt.encoding());
+  return writeInst(PPC_xxspltib | (enc & 31) << 21 |
+                   (uint32_t)imm8 << 11 | ((enc >> 5) & 1));
 }
 
 // --- VMX instructions ---
 
 // VX-form: (4<<26) | VRT<<21 | UIMM<<16 | VRB<<11 | XO
+// VRT/VRB are 5-bit raw VR numbers (0-31). When passed a Simd128
+// FloatRegister whose encoding is in 32-63 (Phase 2 of the SIMD-in-VR
+// move), masking with & 31 maps it back to the VR offset 0-31. NOOP
+// today because all FloatRegister.encoding() returns are 0-31.
 BufferOffset Assembler::as_vspltb(FloatRegister vrt, FloatRegister vrb,
                                   uint8_t uim) {
   MOZ_ASSERT(uim < 16);
   spew("vspltb\t%3s,%3s,%d", vrt.name(), vrb.name(), uim);
-  return writeInst(PPC_vspltb | vrt.encoding() << 21 | (uint32_t)uim << 16 |
-                   vrb.encoding() << 11);
+  return writeInst(PPC_vspltb | (vrt.encoding() & 31) << 21 |
+                   (uint32_t)uim << 16 | (vrb.encoding() & 31) << 11);
 }
 
 BufferOffset Assembler::as_vsplth(FloatRegister vrt, FloatRegister vrb,
                                   uint8_t uim) {
   MOZ_ASSERT(uim < 8);
   spew("vsplth\t%3s,%3s,%d", vrt.name(), vrb.name(), uim);
-  return writeInst(PPC_vsplth | vrt.encoding() << 21 | (uint32_t)uim << 16 |
-                   vrb.encoding() << 11);
+  return writeInst(PPC_vsplth | (vrt.encoding() & 31) << 21 |
+                   (uint32_t)uim << 16 | (vrb.encoding() & 31) << 11);
 }
 
 // VA-form: (4<<26) | VRT<<21 | VRA<<16 | VRB<<11 | SHB<<6 | XO(6-bit)
@@ -1603,8 +1639,9 @@ BufferOffset Assembler::as_vsldoi(FloatRegister vrt, FloatRegister vra,
                                   FloatRegister vrb, uint8_t shb) {
   MOZ_ASSERT(shb < 16);
   spew("vsldoi\t%3s,%3s,%3s,%d", vrt.name(), vra.name(), vrb.name(), shb);
-  return writeInst(PPC_vsldoi | vrt.encoding() << 21 | vra.encoding() << 16 |
-                   vrb.encoding() << 11 | (uint32_t)shb << 6);
+  return writeInst(PPC_vsldoi | (vrt.encoding() & 31) << 21 |
+                   (vra.encoding() & 31) << 16 |
+                   (vrb.encoding() & 31) << 11 | (uint32_t)shb << 6);
 }
 
 // --- VMX integer arithmetic (VR registers only) ---
@@ -1740,12 +1777,11 @@ DEF_VSX_BIN(xvnmsubasp) DEF_VSX_BIN(xvnmsubadp)
 #undef DEF_VSX_BIN
 
 // VSX unary (XX2-form): op | xt<<21 | xb<<11 | XO<<2
-// For XX2, the 'xa' slot (bits 11-15) is either unused or holds UIM.
-// Unary: xa=0 (unused).
+// XX2-form unary VSX op: T + B, no UIM. Uses XX2Form helper for TX/BX bits.
 #define DEF_VSX_UN(op) \
   BufferOffset Assembler::as_##op(FloatRegister xt, FloatRegister xb) { \
     spew(#op "\t%3s,%3s", xt.name(), xb.name()); \
-    return writeInst(PPC_##op | xt.encoding() << 21 | xb.encoding() << 11); \
+    return writeInst(XX2Form(PPC_##op, xt.encoding(), xb.encoding())); \
   }
 DEF_VSX_UN(xvabssp) DEF_VSX_UN(xvabsdp)
 DEF_VSX_UN(xvnegsp) DEF_VSX_UN(xvnegdp)
