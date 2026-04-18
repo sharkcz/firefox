@@ -410,6 +410,26 @@ Goal: move Simd128 encoding to VR-namespace (32-63 = VR0-31 = VSR32-63) so VMX o
 
 **Cross-arch invariant note:** `MacroAssembler.h:489-499` documents *"We have no targets where the SIMD registers and FP register sets are disjoint"*. **Phase 2 makes PPC64 the first such target** (FPRs at VSR0-31, SIMD at VSR32-63 = different physical registers). The shared code's buffer-sizing and `ignore`-set semantics rely on this overlap. Verify `PushRegsInMaskSizeInBytes` correctly accounts for both pools independently and that `PopRegsInMaskIgnore`'s "v17 in `ignore` ⇒ skip restore of physical reg with encoding 17" semantics still make sense (after Phase 2 they don't — v17 and d17 are different physical regs).
 
+**Phase 2.0 full atomic-landing attempt + REVERT (2026-04-19, no commit):** Tried the full atomic landing — encoding switch (Simd128 → 32-63), `aliases()/numAliased()/aliased()` partition, `NonVolatileMask` includes Simd128 v20-v31, `getRegisterDumpOffsetInBytes` masks for Simd128, `ReduceSetForPush`/`GetPushSizeInBytes` drop the Simd128-Float dedup, `Trampoline-ppc64.cpp::AllRegs` shrunk to exclude Simd128, `PushRegsInMask`/`PopRegsInMaskIgnore`/`storeRegsInMask` Simd128 paths use `stxvx`/`lxvx`, `PatchConstantPoolLoad` PoolLoadSimd128 sets TX bit, `loadFromPoolSimd128` masks encoding to 5 bits.
+
+Build clean. **938 jit-tests failed** — all with the same assertion: `uintptr_t(framePointer_) == machine_.read(FramePointer)` at `Bailouts.cpp:66`. Reverted to clean state.
+
+**Root cause:** `BailoutStack` (`Bailouts.cpp:35`) is a packed struct: `RegisterDump::FPUArray fpregs_;` (32 × 16 = 512 bytes) followed by `RegisterDump::GPRArray regs_;` (32 × 8 = 256 bytes). PushRegsInMask must produce **exactly** that layout — the 32 × 16 = 512-byte FP region is non-negotiable because `RegisterContent` is sized for 16-byte v128 cross-arch.
+
+The OLD code achieved this via the `set64 & ~simd128Set` dedup-to-Simd128 trick: every physical FPR in `AllRegs` (which had Single|Double|Simd128 views of all 32 phys regs) ended up saved as a 16-byte Simd128 slot, the lower 8 bytes of which happened to match what `stfd` of the corresponding Double would have written. The trick worked **because** Single/Double/Simd128 shared the same physical register.
+
+After Phase 2 (Simd128 = different physical reg from FPR), the dedup trick is fundamentally broken. My replacement either:
+- Shrunk `AllRegs` to exclude Simd128 → FP region became 32 × 8 = 256 bytes → BailoutStack offsets shifted by 256 bytes → `regs_` lookup hits garbage → FramePointer assertion fails.
+- Kept `AllRegs` including Simd128 → FP region became 32 × 16 (FPRs) + 32 × 16 (VRs) = 1024 bytes → also wrong size.
+
+**Implication:** Phase 2 **cannot** simply move Simd128 to VR-namespace without also reshaping `BailoutStack`/`RegisterDump`. Three credible paths forward, all requiring deeper work:
+
+1. **Pad FPRs to 16-byte slots in PushRegsInMask** (waste 8 bytes per FPR but keep BailoutStack layout). PPC64-local change. Needs custom `getPushSizeInBytes`/`ReduceSetForPush` that allocates 16 bytes per FPR slot regardless of kind.
+2. **Shrink `RegisterContent` to 8 bytes for PPC64** (drop the v128 union member). Cross-arch `RegisterDump`/`BailoutStack` then naturally become smaller. Risk: any cross-arch caller that uses `RegisterContent::v128` would need a `#ifdef`.
+3. **Per-arch BailoutStack layout.** Make `BailoutStack` use a per-arch FP region size. Largest blast radius; cleanest separation.
+
+Phase 2.0 is therefore a **multi-week project**, not a single atomic commit. The encoder infrastructure (Phase 1.0/1.1/1.2) is the right groundwork; the architectural switch needs careful design + cross-arch coordination. Pausing Phase 2 until the BailoutStack reshape strategy is decided.
+
 **Phase 2.0a attempt + revert lesson (2026-04-19, commit `f87bb89e7a`):** I tried to land the PushRegsInMask Simd128-path refactor (replace the storeDouble + xxpermdi + storeDouble + xxpermdi dance with a single `stxvx`) as a NOOP-ish standalone precursor. It built clean but **broke 4 bailout tests** (`bailout-float-regs.js`, `bug1762343.js`, `bug1897792.js`, `warp/bug1769410.js`).
 
 **Root cause:** The OLD layout has a hidden invariant — for any FP-encoded register K, the first 8 bytes of its 16-byte slot in the Push frame are interpretable as a scalar Double (= what `stfd` would write for a Double-kind reg of the same encoding). `BailoutStack` and `RegisterDump::FPUArray` rely on this: `fpregs_[K].d` reads bytes [K\*16..K\*16+8] as a scalar Double. The OLD code preserved this even for Simd128-kind saves by storing the lower-64 first via stfd then xxpermdi-saving the upper-64 to offset+8. `stxvx` instead places the v128's LE element 0 at offset 0, which is the **wrong half** for the cross-kind read.
