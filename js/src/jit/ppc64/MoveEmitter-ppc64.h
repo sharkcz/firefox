@@ -34,8 +34,6 @@ class MoveEmitterPPC64 {
   FloatRegister spilledFloatReg_;
 
   void assertDone();
-  Register tempReg();
-  FloatRegister tempFloatReg();
   Address cycleSlot(uint32_t slot, uint32_t subslot = 0) const;
   int32_t getAdjustedOffset(const MoveOperand& operand);
   Address getAdjustedAddress(const MoveOperand& operand);
@@ -59,6 +57,9 @@ class MoveEmitterPPC64 {
 
   void emit(const MoveResolver& moves);
   void finish();
+  // setScratchRegister is part of the cross-arch MoveEmitter interface
+  // but we never spill, so there's no scratch to set. No-op kept for
+  // shared-code compatibility.
   void setScratchRegister(Register reg) {}
 };
 

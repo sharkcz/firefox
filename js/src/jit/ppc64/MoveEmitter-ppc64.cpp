@@ -350,16 +350,6 @@ void MoveEmitterPPC64::emit(const MoveOp& move) {
 
 void MoveEmitterPPC64::assertDone() { MOZ_ASSERT(inCycle_ == 0); }
 
-Register MoveEmitterPPC64::tempReg() {
-  spilledReg_ = InvalidReg;
-  return InvalidReg;
-}
-
-FloatRegister MoveEmitterPPC64::tempFloatReg() {
-  spilledFloatReg_ = InvalidFloatReg;
-  return InvalidFloatReg;
-}
-
 void MoveEmitterPPC64::finish() {
   assertDone();
 

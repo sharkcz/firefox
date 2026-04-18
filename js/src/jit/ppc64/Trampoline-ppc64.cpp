@@ -168,9 +168,18 @@ static void GeneratePrologue(MacroAssembler& masm) {
   // Save LR first (PPC64 LR is SPR, not GPR).
   masm.xs_mflr(r0);
 
+  // ELFv2 prologue convention: save LR at caller's frame [SP+16] BEFORE
+  // decrementing SP. External unwinders (gdb, perf, libunwind) walk the
+  // stack by reading LR-save slots at [SP+16] of every frame; without
+  // this write they'd find junk at our caller's slot. Costs 1 extra
+  // instruction; we still keep the in-frame save below for clean
+  // restore symmetry.
+  masm.as_std(r0, StackPointer, 16);
+
   masm.reserveStack(sizeof(EnterJITRegs));
 
-  // Save LR.
+  // Save LR (also kept in our own frame for the clean restore in
+  // GenerateReturn — see comment there).
   masm.as_std(r0, StackPointer, offsetof(EnterJITRegs, lr));
 
   // Save non-volatile GPRs.

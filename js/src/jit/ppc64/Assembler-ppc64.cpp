@@ -675,6 +675,7 @@ static uint32_t DForm(uint32_t op, FloatRegister frt, Register ra,
 #define DEF_XFORMS_I(op)                                                       \
   BufferOffset Assembler::as_##op(Register rd, Register ra, uint8_t sh) {      \
     spew(#op "\t%3s,%3s,%d", rd.name(), ra.name(), sh);                        \
+    MOZ_ASSERT(sh < 32);                                                       \
     return writeInst(PPC_##op | ra.code() << 21 | rd.code() << 16 | sh << 11); \
   }
 
@@ -725,6 +726,8 @@ static uint32_t DForm(uint32_t op, FloatRegister frt, Register ra,
   BufferOffset Assembler::as_##op(Register rd, Register rs, Register rb,      \
                                   uint8_t mb, uint8_t me) {                   \
     spew(#op "\t%3s,%3s,%3s,%d,%d", rd.name(), rs.name(), rb.name(), mb, me); \
+    MOZ_ASSERT(mb < 32);                                                      \
+    MOZ_ASSERT(me < 32);                                                      \
     return writeInst(PPC_##op | rs.code() << 21 | rd.code() << 16 |           \
                      rb.code() << 11 | mb << 6 | me << 1);                    \
   }
@@ -736,6 +739,7 @@ static uint32_t DForm(uint32_t op, FloatRegister frt, Register ra,
     spew(#op "\t%3s,%3s,%d,%d,%d", rd.name(), rs.name(), sh, mb, me);          \
     MOZ_ASSERT(sh < 32);                                                       \
     MOZ_ASSERT(mb < 32);                                                       \
+    MOZ_ASSERT(me < 32);                                                       \
     return writeInst(PPC_##op | rs.code() << 21 | rd.code() << 16 | sh << 11 | \
                      mb << 6 | me << 1);                                       \
   }
@@ -746,6 +750,7 @@ static uint32_t DForm(uint32_t op, FloatRegister frt, Register ra,
     spew(#op ".\t%3s,%3s,%d,%d,%d", rd.name(), rs.name(), sh, mb, me);         \
     MOZ_ASSERT(sh < 32);                                                       \
     MOZ_ASSERT(mb < 32);                                                       \
+    MOZ_ASSERT(me < 32);                                                       \
     return writeInst(PPC_##op | rs.code() << 21 | rd.code() << 16 | sh << 11 | \
                      mb << 6 | me << 1 | 1);                                   \
   }
@@ -887,6 +892,7 @@ DEF_MDFORM(rldimi)
 
 BufferOffset Assembler::as_sradi(Register rd, Register rs, int sh) {
   spew("sradi\t%3s,%3s,%d", rd.name(), rs.name(), sh);
+  MOZ_ASSERT(sh >= 0 && sh < 64);
   return writeInst(PPC_sradi | rd.code() << 16 | rs.code() << 21 |
                    (sh & 0x1f) << 11 | (sh & 0x20) >> 4);
 }
@@ -1113,10 +1119,27 @@ DEF_DFORM(stdu)
 #define DEF_MEMx(op) DEF_XFORM(op)
 DEF_MEMx(lbzx) DEF_MEMx(lhax) DEF_MEMx(lhzx) DEF_MEMx(lhbrx) DEF_MEMx(lwzx)
     DEF_MEMx(lwbrx) DEF_MEMx(lwarx) DEF_MEMx(ldx) DEF_MEMx(ldarx) DEF_MEMx(stbx)
-        DEF_MEMx(stwx) DEF_MEMx(stwux) DEF_MEMx(stwbrx) DEF_MEMx(sthx)
-            DEF_MEMx(sthbrx) DEF_MEMx(stdx) DEF_MEMx(stdcx) DEF_MEMx(stdux)
+        DEF_MEMx(stwx) DEF_MEMx(stwbrx) DEF_MEMx(sthx)
+            DEF_MEMx(sthbrx) DEF_MEMx(stdx) DEF_MEMx(stdcx)
                 DEF_MEMx(stwcx)
 #undef DEF_MEMx
+
+// X-form "with update" indexed stores. Per ISA v3.0B "Store Word with
+// Update Indexed": RA = 0 makes the instruction form invalid (the
+// instruction writes EA back to RA after the store, and RA = 0 would
+// mean writing to literal-zero, which has no register backing).
+// Rather than emit an invalid encoding silently, assert.
+BufferOffset Assembler::as_stwux(Register rd, Register ra, Register rb) {
+  MOZ_ASSERT(ra != r0);
+  spew("stwux\t%3s,%3s,%3s", rd.name(), ra.name(), rb.name());
+  return writeInst(InstReg(PPC_stwux, rd, ra, rb).encode());
+}
+
+BufferOffset Assembler::as_stdux(Register rd, Register ra, Register rb) {
+  MOZ_ASSERT(ra != r0);
+  spew("stdux\t%3s,%3s,%3s", rd.name(), ra.name(), rb.name());
+  return writeInst(InstReg(PPC_stdux, rd, ra, rb).encode());
+}
 
     // --- Integer select ---
 
