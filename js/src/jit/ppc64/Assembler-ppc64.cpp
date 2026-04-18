@@ -1746,6 +1746,7 @@ DEF_VMX_UNARY(vupkhsw) DEF_VMX_UNARY(vupklsw)
 // POWER9 per-lane integer negate. The VRA field holds the subop code
 // (6 for vnegw, 7 for vnegd) which is already baked into PPC_vneg{w,d}.
 DEF_VMX_UNARY(vnegw) DEF_VMX_UNARY(vnegd)
+DEF_VMX_UNARY(vpopcntb)
 #undef DEF_VMX_UNARY
 
 // POWER9 addpcis (DX-form). Computes rT = (CIA + 4) + (D << 16).
@@ -1782,16 +1783,6 @@ DEF_VMX_VVV(vmuleuh) DEF_VMX_VVV(vmulouh)
 DEF_VMX_VVV(vmulesw) DEF_VMX_VVV(vmulosw)
 DEF_VMX_VVV(vmuleuw) DEF_VMX_VVV(vmulouw)
 #undef DEF_VMX_VVV
-
-// VMX unary (redefine macro for these)
-#define DEF_VMX_UNARY2(op) \
-  BufferOffset Assembler::as_##op(uint8_t vrt, uint8_t vrb) { \
-    MOZ_ASSERT(vrt < 32 && vrb < 32); \
-    spew(#op "\tvr%d,vr%d", vrt, vrb); \
-    return writeInst(PPC_##op | vrt << 21 | vrb << 11); \
-  }
-DEF_VMX_UNARY2(vpopcntb)
-#undef DEF_VMX_UNARY2
 
 // vperm VA-form: (4<<26) | VRT<<21 | VRA<<16 | VRB<<11 | VRC<<6 | XO
 BufferOffset Assembler::as_vperm(uint8_t vrt, uint8_t vra, uint8_t vrb,
@@ -1964,7 +1955,7 @@ void Assembler::bind(InstImm* inst, uintptr_t branch, uintptr_t target) {
   intptr_t offset = target - branch;
   Instruction* i0 = (Instruction*)inst;
 
-  if (i0->next()->encode() == 0x42800005) {
+  if (i0->next()->encode() == PPC_bcl_always_plus4) {
     // Pre-existing long stanza (load64 literal pool, bcl marker at [1]).
     addLongJump(BufferOffset(branch), BufferOffset(target));
     return;
@@ -2206,7 +2197,7 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
     MOZ_ASSERT((displacement & 0x3) == 0);
     MOZ_ASSERT(displacement >= -32768 && displacement < 32768);
     // [0] bcl 20,31,$+4
-    inst[0] = 0x42800005;
+    inst[0] = PPC_bcl_always_plus4;
     // [1] mflr rD
     inst[1] = PPC_mfspr | (destReg << 21) | PPC_SPR(spr_lr);
     // [2] ld rD, displacement(rD)
@@ -2252,7 +2243,7 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
     } else {
       MOZ_ASSERT(displacement >= -32768 && displacement < 32768);
       // [0] bcl 20,31,$+4
-      inst[0] = 0x42800005;
+      inst[0] = PPC_bcl_always_plus4;
       // [1] mflr r16
       inst[1] = PPC_mfspr | (baseReg << 21) | PPC_SPR(spr_lr);
       // [2] lfd/lfs fD, displacement(r16)
@@ -2271,7 +2262,7 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
     MOZ_ASSERT(displacement >= -32768 && displacement < 32768);
     uint32_t baseReg = SavedScratchRegister.code();
     // [0] bcl 20,31,$+4
-    inst[0] = 0x42800005;
+    inst[0] = PPC_bcl_always_plus4;
     inst[1] = PPC_mfspr | (baseReg << 21) | PPC_SPR(spr_lr);
     inst[2] = PPC_addi | (baseReg << 21) | (baseReg << 16) |
               (displacement & 0xFFFF);
@@ -2334,7 +2325,7 @@ void Assembler::WriteLoad64Instructions(Instruction* inst0, Register reg,
   // [0] mflr r0
   inst0->setData(PPC_mfspr | (r0.code() << 21) | PPC_SPR(spr_lr));
   // [1] bcl 20,31,.+4
-  i1->setData(0x42800005);
+  i1->setData(PPC_bcl_always_plus4);
   // [2] mflr rD
   i2->setData(PPC_mfspr | (reg.code() << 21) | PPC_SPR(spr_lr));
   // [3] mtlr r0
@@ -2366,8 +2357,8 @@ uint64_t Assembler::ExtractLoad64Value(Instruction* inst0) {
 void Assembler::UpdateLoad64Value(Instruction* inst0, uint64_t value) {
   // Verify inst0 is actually the start of a load64 stanza.
   // [0] must be mflr r0 = PPC_mfspr | (r0 << 21) | PPC_SPR(spr_lr)
-  // [1] must be bcl 20,31,.+4 = 0x42800005
-  MOZ_ASSERT(inst0[1].encode() == 0x42800005,
+  // [1] must be bcl 20,lt,$+4 (the PPC_bcl_always_plus4 encoding).
+  MOZ_ASSERT(inst0[1].encode() == PPC_bcl_always_plus4,
              "UpdateLoad64Value: inst0 is not a load64 stanza");
 
   // Just write the 8-byte data at inst0[6..7].

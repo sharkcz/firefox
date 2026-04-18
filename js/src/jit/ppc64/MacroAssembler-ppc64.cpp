@@ -240,7 +240,12 @@ CodeOffset MacroAssemblerPPC64Compat::toggledCall(JitCode* target,
 void MacroAssemblerPPC64Compat::handleFailureWithHandlerTail(
     Label* profilerExitTail, Label* bailoutTail,
     uint32_t* returnValueCheckOffset) {
-  int size = (sizeof(ResumeFromException) + ABIStackAlignment) &
+  // Round sizeof(ResumeFromException) up to ABIStackAlignment. The
+  // canonical (sz + align - 1) & ~(align - 1) form is exact: when sz
+  // is already a multiple of `align` the rounding is a no-op. The
+  // previous (sz + align) & ~(align - 1) over-allocated by `align`
+  // bytes whenever sz was already aligned.
+  int size = (sizeof(ResumeFromException) + ABIStackAlignment - 1) &
              ~(ABIStackAlignment - 1);
   asMasm().subPtr(Imm32(size), StackPointer);
   // Use r3 (first argument register).

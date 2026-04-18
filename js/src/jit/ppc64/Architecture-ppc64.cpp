@@ -110,7 +110,19 @@ bool HasPOWER9() {
 
 bool CPUFlagsHaveBeenComputed() { return sCPUFlagsComputed; }
 
-uint32_t GetPPC64Flags() { return sPOWER9Detected ? 1 : 0; }
+// Per-bit feature flags packed into the wasm code signature. Adding a
+// new bit (e.g., POWER10, VSX4) should be a 1-line change here plus a
+// corresponding HasPOWER10()/IsVSX4Available() probe above. The value
+// is also assert-checked into a fixed-width field at
+// js/src/wasm/WasmCompile.cpp:94 — if that field ever overflows, widen
+// it there before landing more bits here.
+uint32_t GetPPC64Flags() {
+  uint32_t flags = 0;
+  if (sPOWER9Detected) {
+    flags |= PPC64Flag_POWER9;
+  }
+  return flags;
+}
 
 #ifndef JS_SIMULATOR
 // Cache line sizes, detected once at startup from ELF auxiliary vector.

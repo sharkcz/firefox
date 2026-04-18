@@ -518,6 +518,16 @@ FloatRegister::LiveAsIndexableSet<RegTypeName::Any>(SetType set) {
 inline bool hasUnaliasedDouble() { return false; }
 inline bool hasMultiAlias() { return false; }
 
+// PPC64 feature bits packed into the value GetPPC64Flags() returns,
+// which feeds wasm/WasmCompile.cpp's per-architecture code signature.
+// Defined as enum constants (not enum class) so callers can OR/AND
+// freely. New bits should remain backward-compatible — older signatures
+// must keep meaning the same set of features.
+enum PPC64FeatureFlags : uint32_t {
+  PPC64Flag_POWER9 = 1u << 0,
+  // Future: PPC64Flag_POWER10 = 1u << 1, PPC64Flag_VSX4 = 1u << 2, ...
+};
+
 uint32_t GetPPC64Flags();
 void ComputePPC64Flags();
 bool HasPOWER9();

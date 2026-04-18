@@ -3723,6 +3723,20 @@ void MacroAssembler::concatAndRightShiftSimd128(FloatRegister lhs,
   }
   // vsldoi VRT,VRA,VRB,SH: result[i] = (VRA||VRB)[SH+i]
   // VRA = high part = lhs, VRB = low part = rhs
+  //
+  // Stage lhs/rhs into VMX scratch v0/v1 (= VSR32/33) via xxlor_vsr,
+  // then run vsldoi on those VMX register numbers.
+  //
+  // CAUTION: `vr1` is constructed as `FloatRegister(FloatRegisters::f1,
+  // Simd128)` because we need a FloatRegister whose `.encoding()`
+  // returns 1 — not because we want to address scalar `f1`. as_vsldoi
+  // takes FloatRegister params and uses .encoding() raw, so encoding=1
+  // ends up in the VRB field of the VMX vsldoi, addressing VMX v1
+  // (= VSR33), which is exactly the staging register we just wrote
+  // above. The encoding-space overlap is the trick. (vr0 is
+  // ScratchSimd128Reg = f0, encoding 0, addressing VMX v0 = VSR32 the
+  // same way.) Do NOT change vr1 to a different name — touching scalar
+  // f1 would be allocator-visible and wrong.
   FloatRegister vr0 = ScratchSimd128Reg;
   FloatRegister vr1(FloatRegisters::f1, FloatRegisters::Simd128);
   as_xxlor_vsr(32, lhs.encoding(), lhs.encoding());
