@@ -383,7 +383,31 @@ Goal: move Simd128 encoding to VR-namespace (32-63 = VR0-31 = VSR32-63) so VMX o
 | **2.2** | Delete `as_xxlor_vsr` and other `_vsr` helpers (no longer needed); audit residual sites | Cleanup | Low |
 
 **Pre-flight requirements before Phase 2.0:**
-1. **Benchmark harness** — measure dynamic instruction count for argon2 + a SIMD-heavy wasm before/after. Without measurement we can't quantify the actual win or detect regressions.
+1. **Benchmark harness** ✅ READY 2026-04-19. Scripts at `/tmp/simd_bench.js` (5-bench multi run) and `/tmp/simd_bench_one.js NAME` (single bench, 1M iters, for `perf stat` isolation) on PPC64 box. Baseline numbers captured below; Phase 2.x runs should re-execute the same scripts and diff. Without measurement we can't quantify the actual win or detect regressions.
+
+**Baseline (Phase 1.x, debug build, POWER9 default, 2026-04-19):**
+
+Wall-clock medians from `$JS /tmp/simd_bench.js` (200K iters × 5 repeats):
+
+| Bench       | Median (ms) | Min (ms) | Ops per iter |
+|---|---|---|---|
+| binary x16  | 5.60  | 5.60  | 16 (i*x*.add/sub/mul, v128.and/or/xor, eq/lt/gt) |
+| unary x8    | 3.50  | 3.49  | 8 (i*x*.neg, i*x*.abs) |
+| ternary x3  | 0.54  | 0.54  | 3 (v128.bitselect) |
+| ne64 x3     | 0.72  | 0.72  | 3 (i64x2.eq — uses xxlnor staging) |
+| mixed x5    | 1.33  | 1.33  | 5 (combo) |
+
+Per-bench `perf stat -e instructions,cycles` (1M iters each):
+
+| Bench    | Instructions | Cycles      | Wall (s) |
+|---|---|---|---|
+| binary   | 462,651,305  | 511,985,288 | 0.275 |
+| unary    | 374,002,951  | 350,097,506 | 0.195 |
+| ternary  | 340,834,880  | 214,447,548 | 0.133 |
+| ne64     | 337,676,285  | 200,964,959 | 0.191 |
+| mixed    | 353,914,167  | 271,329,458 | 0.233 |
+
+After subtracting shell-startup baseline (~330M instr — visible as the floor across benches), the binary bench's "extra" instructions for 16M dynamic SIMD ops ≈ 130M, i.e. ~8 insns per VMX op call. Phase 2 target: drop staging ⇒ ~1-3 insns per VMX op call ⇒ shave roughly 80-100M insns from the binary bench (≈ 20% of its total). Other benches scale similarly.
 2. **ABI volatility audit** — confirm no current code relies on Simd128 = all-volatile assumption (e.g. spill-skipping in wasm calls).
 3. **Cross-kind helper audit** — every `splatX*(FloatRegister, FloatRegister)` etc. needs to handle src.kind ≠ dest.kind correctly under the new encoding. The XX-form encoders handle this via TX/TA/TB bits.
 4. **Encoding-coincidence trick survival** — `MacroAssembler-ppc64-inl.h` has at least one site where `FloatRegister(f1, Simd128)` is used as a stand-in for VR1 (encoding-space coincidence trick documented inline). Survives Phase 2 because `(encoding & 31)` works for both old (1) and new (33) encodings, but the inline comments will need updating.
