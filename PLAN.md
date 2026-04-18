@@ -358,6 +358,115 @@ Audit of `MacroAssembler-ppc64-inl.h` after fixing the extmul aliasing bug surfa
 
 ---
 
+## PR Review Findings — 2026-04-18
+
+Five sequential critical-review passes by independent agents over the full PPC64 backend (~27,775 lines, 20 files). Findings are deduplicated where multiple reviewers flagged the same root cause.
+
+**Tally:** 22 HIGH, 22 MED, 18 LOW (62 findings).
+
+**Test-gap caveat surfaced during review.** `MOZ_PPC64_FORCE_POWER8=1` only flips runtime gating (`HasPOWER9()` returns false); the underlying CPU still executes whatever instruction is in the code stream. Our dev box is POWER9, so any SIMD path that emits a POWER9-only instruction *unconditionally* will pass our "POWER8 forced" suite and fail the moment real POWER8 silicon runs the same wasm program. Several findings below depend on this gap. Until we have actual POWER8 hardware (or a POWER8-emulating QEMU run), these stay uncaught by CI.
+
+### Critical — fix before merge (HIGH)
+
+**Correctness bugs reachable from current codegen:**
+
+1. **`xxinsertw` ungated (POWER9-only) at multiple call sites.**
+   - MA helpers: `replaceLaneInt32x4` (`MacroAssembler-ppc64-inl.h:3523`), `replaceLaneFloat32x4` (`:3532`), `convertFloat64x2ToFloat32x4` (`:4716, :4720`).
+   - CodeGen visitors that reach them without a `HasPOWER9()` gate: `visitWasmReplaceLaneSimd128` (`CodeGenerator-ppc64.cpp:3207, 3210, 3213, 3224`), `visitWasmUnarySimd128` (`:3352, 3354`), `visitWasmLoadLaneSimd128` (`:3575`).
+   - Verified empirically: `as -mpower8 xxinsertw 0,1,0` rejects the opcode.
+   - Fix: add `HasPOWER9()` fast path in each helper; POWER8 fallback via `xxpermdi`/`vperm` (model on `replaceLaneInt16x8`).
+
+2. **`convertDoubleToInt32` / `convertDoubleToPtr` / `convertFloat32ToInt32` reject every negative value when `negativeZeroCheck=true`.** `MacroAssembler-ppc64.cpp:113-119, 136-142, 158-164`. The sign-bit branch at the top fails before the round-trip exactness check runs, so e.g. `Math.floor(-3.5) | 0` bails to slow path on every site that requests negative-zero handling. Reachable from shared `CodeGenerator.cpp:1162, 1171` (`visitDoubleToInt32`, `visitFloat32ToInt32`). Fix: do the truncate + round-trip first, then consult the sign bit only when the integer result equals 0.
+
+3. **Variable-shift SIMD helpers clobber GPR `rhs` (shift count) without telling the register allocator.** `MacroAssembler-ppc64-inl.h:5591-5672` — twelve `{left,right,unsignedRight}Shift{8,16,32,64}x*(lhs, Register rhs, dest)` overloads call `splatX8/X16(rhs, scratch)` which clobber `rhs`. Lowering uses `useRegisterAtStart(rhs)` (`Lowering-ppc64.cpp:933-935`), and the visitor (`CodeGenerator-ppc64.cpp:2946-2991`) doesn't request a temp. Currently survives because no other LIR op in the same range reads the shift count, but any allocator/LIR-reordering change silently corrupts. Fix: acquire a scratch GPR via `UseScratchRegisterScope`, copy `rhs` into it, pass scratch to `splatX*`.
+
+4. **`dotInt8x16Int7x16ThenAdd` clobbers allocatable VR2-VR5.** `MacroAssembler-ppc64-inl.h:5022, 5376` (4-arg and 3-arg forms) hard-code VR2/3/4/5 (= VSR34-37 = `f2`-`f5`), all allocatable scalar FPRs. Any live FP value in `f2`-`f5` is destroyed. CodeGen visitor at `CodeGenerator-ppc64.cpp:2406` doesn't allocate a `tempSimd128`. Fix: helper should use `ScratchSimd128Reg` plus an explicit `tempSimd128` requested by Lowering.
+
+5. **`visitUDivOrMod` mutates `useRegister` inputs in place.** `CodeGenerator-ppc64.cpp:900-901` zero-extends `lhs`/`rhs` via `move32To64ZeroExtend(reg, Register64(reg))`. Lowering at `Lowering-ppc64.cpp:234-235, 252-253` declares `useRegister` (not `useRegisterAtStart`), telling the allocator the inputs stay live. Currently safe by accident. Fix: zero-extend into a `temp()` instead of in place, or switch Lowering to `useRegisterAtStart`.
+
+6. **SIMD128 cycle spill slot is undersized.** `Architecture-ppc64.h:298` sets `SpillSlotSize = sizeof(double) = 8`. `MoveEmitter-ppc64.cpp:128-133` reserves `numCycles * SpillSlotSize` bytes; `breakCycle`/`completeCycle` for `MoveOp::SIMD128` (`:56-64, :114-122`) write 16-byte stores into 8-byte slots, overrunning by 8 bytes. Plus `cycleSlot` (`:140-143`) uses an 8-byte stride, so two SIMD cycles overlap. Fix: bump `SpillSlotSize` to 16 (and audit assumers), or stride per cycle by `endCycleType()` width.
+
+7. **`generateEnterJIT` does not save VR20-VR31** (callee-saved per ELFv2). `Trampoline-ppc64.cpp:31-73` `EnterJITRegs` saves r14-r31 and f14-f31 only. JIT freely clobbers VR20-VR31 via SIMD codegen. On return to a C caller that uses VSX in callee-saved regs, those regs are trashed. Fix: extend `EnterJITRegs` with 12× 16-byte VR slots; `stxvd2x` in prologue, restore in epilogue.
+
+8. **`Registers::NonVolatileMask` includes `r2` (TOC) and `r13` (TLS).** `Architecture-ppc64.h:132-139`. `PushRegsInMask(NonVolatileMask)` then save/restores them as if they were ordinary callee-saved. `r2` is dedicated (TOC) and must be restored via the ELFv2 `ld r2, 24(r1)` convention after PLT calls; `r13` is the thread pointer and must never be touched. Misordered save/restore can corrupt TLS. Fix: drop r2 and r13 from `NonVolatileMask`.
+
+**Latent bugs (unreachable today but will fire if exercised):**
+
+9. **`as_addic_rc`, `as_subfic_rc`, `as_mulli_rc` corrupt the immediate field.** `Assembler-ppc64.cpp:932-940` (`DEF_ALUI` macro) ORs `0x1` into D-form ops to "set Rc". D-form has no Rc bit at LSB — that bit is part of the immediate. `addic.` is a separate opcode (`0x34000000`); `subfic` and `mulli` have **no** Rc form. Fix: delete `as_subfic_rc`/`as_mulli_rc`; reimplement `as_addic_rc` against a new `PPC_addic_dot = 0x34000000`.
+
+10. **`xs_bcl_always` doesn't mask sign-extended `off`.** `Assembler-ppc64.cpp:1810-1814` ORs an `int16_t` into the instruction word; negative values clobber BO/BI/hint bits. Currently no callers. Fix: `((uint16_t)off & 0xFFFC) | 0x01`, plus drop the unused `lkb` param.
+
+11. **`visitWasmBinarySimd128WithConstant` I64x2Mul branch is broken.** `CodeGenerator-ppc64.cpp:2904-2929` hard-codes VR0/VR1 staging and contains dead code at `:2917` (`mfvsrd a, f0` overwriting on next line) plus a likely-wrong `xxpermdi DM=0` at `:2927`. Currently unreachable because `Lowering-ppc64.cpp:1264` returns `false` from `specializeForConstantRhs`. Fix: delete the branch or rewrite via `mulInt64x2`.
+
+12. **`visitWrapInt64ToInt32` topHalf path is `MOZ_CRASH("NYI")`.** `CodeGenerator-ppc64.cpp:1553`. Reachable for non-constant topHalf wrap. Fix: `rshiftPtr(Imm32(32), input, output)`.
+
+13. **`visitWasmPermuteSimd128` `needsZeroRhs` block stomps allocatable VR1/VR2.** `CodeGenerator-ppc64.cpp:3170-3193` writes to VSR33/34 directly via `xxlor_vsr`. Fix: scope through `ScratchSimd128Scope` only.
+
+### Latent — fix soon (MED)
+
+**ABI / runtime correctness:**
+
+- **ELFv2 linkage area under-allocated by `callWithABIPre`.** `MacroAssembler-ppc64.cpp:612-651`. Reserves only 8 bytes for LR; ELFv2 callees do `std r0, 16(r1)` against the JIT's frame, colliding with anything at `[SP+16]`. Fix: reserve ≥ 32 bytes for the linkage area.
+- **Trampoline LR save in wrong slot.** `Trampoline-ppc64.cpp:128-159` saves LR inside the callee's own frame, not at `caller_SP + 16`. External unwinders (gdb, perf, libunwind) won't walk the stack correctly. Fix: emit `std r0, 16(r1)` *before* SP decrement, per standard ELFv2 prologue.
+- **Sub-word atomics silently produce wrong data on misaligned addresses.** `MacroAssembler-ppc64.cpp:2198-2203, 2347-2352, 2508-2513, 2704-2709`. Code rounds the address down to a word boundary; if a 2-byte access straddles a word boundary the high byte is masked out. JS guarantees alignment, wasm traps on misalignment elsewhere — but this path neither traps nor asserts. Fix: switch to `lbarx`/`stbcx.` and `lharx`/`sthcx.` (POWER8+).
+- **Reservation not cancelled on compareExchange fail path.** `MacroAssembler-ppc64.cpp:2184, 2240, 2284`. Fragile if any subsequent `stwcx.` runs before a fresh `lwarx`. Fix: emit a dummy `stwcx.` to a stash slot before branching to `&end`.
+- **`computeConditionCode` clobbers `r0` on POWER8 overflow path.** `Assembler-ppc64.cpp:444-448`. Currently safe because callers don't have a live `r0`, but any future caller emitting Overflow/NotOverflow near a `lwarx` using `rA=r0` will silently miscompile. Fix: acquire scratch via `UseScratchRegisterScope`.
+- **`EmitCallIC` uses `R2.scratchReg()` (`r4`) as scratch.** `SharedICHelpers-ppc64.h:38-47`. R2 is also `IntArgReg1`/`PreBarrierReg`; if any caller has set up IC args in r4, they're destroyed. Fix: use `SecondScratchReg`.
+- **`ICStubReg = r27` and tail-call reg `r26` are allocatable callee-saved GPRs.** `SharedICRegisters-ppc64.h:30-31`. Not in `NonAllocatableMask`. Allocator can grab them across an IC boundary. Fix: add to `NonAllocatableMask` or verify `BaselineICAvailableGeneralRegs` excludes them at every site.
+
+**SIMD correctness brittleness:**
+
+- **`replaceLaneInt{8,16}x{16,8}` rely on `xxpermdi DM` semantics to ignore the undefined DW1 of `mtvsrd`.** `MacroAssembler-ppc64-inl.h:3479-3484, 3505-3510`. Currently safe but silently breaks if DM is changed. Fix: zero scratch128 via `xxlxor` first (1-insn cost) or document the invariant.
+- **`EmitVmxCompare` negated conditions waste a round-trip.** `MacroAssembler-ppc64-inl.h:3196-3230`. NotEqual/GE/LE/AE/BE could collapse vcmp+xxlnor inline. Fix: add `EmitVmxCompareNot`.
+- **`visitWasmTernarySimd128` relaxed-FMA: dest mismatch causes an extra moveSimd128.** `CodeGenerator-ppc64.cpp:2410-2425`, Lowering at `:850-853`. Fix: switch Lowering to `defineReuseInput` for the v2 slot.
+- **`visitWasmTruncateToInt64` passes `InvalidFloatReg` as tempReg.** `CodeGenerator-ppc64.cpp:1646, 1649, 1653, 1657`. Latent dependency on the MA helpers' `InvalidFloatReg` branches working. Fix: declare an explicit `tempDouble()` in Lowering.
+
+**Encoding / assembler hygiene:**
+
+- Missing field-overflow asserts: `DEF_MFORM*` lacks `me<32`; `DEF_XFORMS_I` (used by `srawi`) lacks `sh<32`; `as_sradi` lacks `sh<64`. `Assembler-ppc64.cpp:728-750, 675-679, 888-892`.
+- `stwux`/`stdux` and other "with update" indexed forms lack `ra != r0` assertion. `Assembler-ppc64.cpp:1106-1111`.
+
+**MoveEmitter dead/wrong helpers:**
+
+- `tempReg()` / `tempFloatReg()` return `InvalidReg`. `MoveEmitter-ppc64.cpp:348-356`. Currently no callers; will silently break if any shared code starts using them. Fix: `MOZ_CRASH("not implemented")` or delete.
+- `setScratchRegister` is empty. `MoveEmitter-ppc64.h:62`. Harmless; remove.
+- `EnterJITRegs::r10` slot referenced via `offsetof` works correctly but the layout is fragile to field reordering. `Trampoline-ppc64.cpp:159, 324`. Fix: add a `static_assert` on the offset relationship.
+- `R1 = r15` (non-volatile) is occasionally used as `R1.scratchReg()`. `SharedICRegisters-ppc64.h:20-22`. Audit each scratch use.
+- `generateBailoutThunk` / `generateVMWrapper` ABI-call setup is fragile to live-arg overlap with the chosen scratch. `Trampoline-ppc64.cpp:388-404, 457`.
+
+### Polish (LOW)
+
+- **Tier B opportunities** (≥ 3-insn wins per helper, no correctness risk):
+  - 15 negated-int-compare sites (`compareInt{8,16,32}x* NotEqual/GE/LE/AE/BE`): `MacroAssembler-ppc64-inl.h:4329-4371`.
+  - `negInt{8,16}x*` and POWER8 `negInt{32,64}x*`: `:3977, 3984, 3999-4001, 4011-4014`.
+  - Variable-shift SIMD with constant pool load: `:3671, 3686`.
+  - `dotInt8x16Int7x16` trailing `addInt16x8`: `:4902-4917`.
+  - `mulInt64x2` upfront stash: `:5094-5111`.
+- **Spew cosmetics:** `mcrfs/mtfsfi/mtcrf` render integers where binutils uses `cr<n>`/hex.
+- **Redundant `DEF_VMX_UNARY2` macro** identical to `DEF_VMX_UNARY`. `Assembler-ppc64.cpp:1690-1747`.
+- **`PPC_andi`/`PPC_andis` enum names misleading** — they always emit the record form (`andi.`/`andis.`); the non-record forms don't exist. Fix: rename to `PPC_andi_dot`/`PPC_andis_dot`.
+- **Inline `bcl 20,31,$+4` (`0x42800005`) at `Assembler-ppc64.cpp:2202`** should reuse `xs_bcl_always` for consistency (and would automatically pick up the H2 fix above).
+- **`bailout()` emits an extra unconditional jump-then-retarget.** `CodeGenerator-ppc64.cpp:89-93`. Minor code-size.
+- **`visitWasmSelect` int path** doesn't explicitly handle wasm `anyref` (64-bit) routed through the Int32 branch. `CodeGenerator-ppc64.cpp:1943`. Fragile.
+- **`MOZ_CRASH("unknown SIMD op")` reachable** from unusual wasm programs in ten visitors (ternary, binary, binaryWithConstant, variableShift, constantShift, scalarToSimd128, unary, reduce, reduceAndBranch, reduceToInt64).
+- **`GetPPC64Flags()` returns 0/1** but should be a bitmask for forward-compat with POWER10/VSX4. `Architecture-ppc64.cpp:113`.
+- **`speculationBarrier` is `MOZ_CRASH()`.** `MacroAssembler-ppc64.cpp:1598`. Replace with `ori 31,31,0` (POWER speculation hint nop) or `eieio`.
+- **`handleFailureWithHandlerTail` over-allocates by 16 bytes** when `sizeof(ResumeFromException)` is already aligned. `MacroAssembler-ppc64.cpp:232-233`. Use `(sz + 15) & ~15`.
+- **No `isync` after load-acquire in atomics.** `MacroAssembler-ppc64-inl.h:2886-2895`. OK for current RMW callers; documented for awareness.
+- **`comment()` is empty.** `MacroAssembler-ppc64.cpp:1596`.
+- **`concatAndRightShiftSimd128` uses `FloatRegister(f1, Simd128)` to mean "VR1"** (`MacroAssembler-ppc64-inl.h:3663-3668`). Looks like an `f1` aliasing bug at first read. Fix: comment or helper.
+- **Duplicate `dotInt8x16Int7x16ThenAdd` overloads** `MacroAssembler-ppc64-inl.h:5022, 5376`. Extract a helper.
+
+### Recommended action order
+
+1. Fix HIGH 1-8 before any external POWER8 user runs this branch.
+2. Land MED ABI/runtime items (linkage area, LR save slot, sub-word atomics) before upstream submission.
+3. MED encoding hygiene, MoveEmitter dead code, and ungated record-form ops can be batched into a single "assembler cleanup" patch.
+4. Tier B perf wins are independent and can land opportunistically.
+5. Acquire actual POWER8 hardware (or a QEMU-power8 CI lane) to close the test gap that hid HIGH-1 from us.
+
+---
+
 ## Lessons Learned — Long-Branch and Stanza Bugs
 
 Every `label->bound()` path must have both short AND long forms:
@@ -376,6 +485,53 @@ PPC64-specific size constraints:
 - `PatchWrite_NearCallSize = 40 bytes` (10 instructions)
 - Conditional branches (BC-form): 16-bit displacement (±32KB)
 - Unconditional branches (B-form): 26-bit displacement (±32MB)
+
+---
+
+## Wasm Trap-Site / Constant-Pool Ordering Bug (FIXED 2026-04-18)
+
+**Symptom.** JetStream 3.0 Kotlin-compose-wasm benchmark crashes the Firefox tab. In a debug+opt JS shell, compiling `compose-benchmarks-benchmarks.wasm` (5.4 MB) hits `Assertion failure: inst0[1].encode() == 0x42800005 (UpdateLoad64Value: inst0 is not a load64 stanza)` (`Assembler-ppc64.cpp:2318`); under instantiation/run, hits `Assertion failure: valid (wasm trapsite does not reference a valid insn)` (`WasmCodegenTypes.cpp:181`). At the assertion the recorded byte was `0x48000018` = `b $+24` (unconditional branch) where a `Load32` was expected.
+
+**Root cause.** `wasmLoadImpl` / `wasmStoreImpl` / atomic helpers / `wasmTrapInstruction` recorded the trap-site offset by capturing `currentOffset()` *before* emitting the actual load/store/trap instruction. PPC64's `currentOffset()` is `nextOffset().getOffset()` and does **not** auto-flush pending constant-pool entries (unlike `Assembler::size()`, which does). When the immediately-following load instruction was emitted, the constant-pool buffer could decide a flush was due (entries crossing their reach deadline), insert a pool body + guard branch at the recorded offset, and shift the load forward by `pool_body_size + 4`. The recorded trap site then pointed at the pool guard branch, not the load — so `SummarizeTrapInstruction` correctly refused to identify it.
+
+**Fix.** Call `m_buffer.flushPool()` (member-function form) or `masm.flushBuffer()` (free-function form) immediately before each `append(access, …, FaultingCodeOffset(currentOffset()))` site. After the flush the pool is empty, so emitting the load can't trigger another flush, and the recorded offset matches the actual load. Sixteen call sites in `MacroAssembler-ppc64.cpp`: 5 load/store helpers + 11 atomic primitives + 1 trap helper.
+
+**Why the existing tests didn't catch this.** The bug is a timing hazard — pool flush coincides with load emission only when pending entries are near their 8 KB deadline at the moment of the load. Synthetic tests with many SIMD constants in a row don't reliably hit it (constants flush naturally between unrelated instructions, leaving the pool empty by the time a load is emitted). The 5.4 MB Kotlin module hits it because it has both wasm GC features and SIMD constants interleaved with frequent memory accesses, multiplied across thousands of functions — the timing is hit somewhere.
+
+**Why we don't ship a small reduced regression test.**
+- `binaryen`'s `wasm-opt` round-trip (which `wasm-reduce` requires as a pre-step) drops 1.6 MB of structure (custom sections, debug info, possibly some GC-feature encodings) and the round-tripped module no longer triggers the bug. wasm-reduce explicitly warns "writing before destructive reduction fails, very unlikely reduction can work" and bails.
+- `wabt`'s `wasm-strip` errors at offset 0x13 — it doesn't parse the typed-references / Wasm GC features the Kotlin module uses.
+- The smallest reliable trigger we have is the 5.4 MB original. Shipping it is ~50× larger than any in-tree wasm artifact (existing ones: 67–115 KB) and the binary is third-party Kotlin/Skia code we don't own. Decision: track via this section + commit message; the JetStream benchmark serves as the manual repro.
+
+### Manual repro / regression check
+
+```sh
+# From the firefox checkout root, on the PPC64 box (tle@192.168.1.247):
+
+# One-time setup of the JetStream benchmark on the Mac, rsynced to PPC64:
+#   git clone https://github.com/WebKit/JetStream  ~/Work/JetStream
+#   cd ~/Work/JetStream/Kotlin-compose && bash build.sh   # produces build/*.wasm
+#   rsync -a JetStreamDriver.js cli.js utils Kotlin-compose wasm \
+#     tle@192.168.1.247:/home/tle/Work/JetStream/
+
+# Cheapest check (compilation only, ~2s; triggers the
+# UpdateLoad64Value assertion if the bug is present):
+JS=/home/tle/Work/firefox/obj-sm-dbgopt/dist/bin/js
+$JS -e 'new WebAssembly.Module(os.file.readFile(
+  "/home/tle/Work/JetStream/Kotlin-compose/build/compose-benchmarks-benchmarks.wasm",
+  "binary"))'
+
+# Full benchmark (~30s; triggers the runtime trap-site assertion if
+# the bug is present, otherwise reports a Score):
+cd /home/tle/Work/JetStream && \
+  $JS cli.js --test=Kotlin-compose-wasm --iteration-count=3 --worst-case-count=1
+```
+
+A passing run prints `Kotlin-compose-wasm Score   N.NN pts` (N ≈ 0.45 on POWER9 today, 2026-04-18).
+
+A failing run dumps a backtrace from the assertion and SIGABRTs/SIGSEGVs.
+
+If the wasm itself is unavailable, this code path is also exercised (less reliably) by any wasm workload that mixes SIMD constants with memory accesses across enough functions to fill the constant pool — e.g., the `wasm/spec/` SIMD tests in jit-test, though none of them deterministically reproduce.
 
 ---
 
