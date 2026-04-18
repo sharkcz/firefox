@@ -107,71 +107,82 @@ void MacroAssemblerPPC64Compat::convertUInt32ToFloat32(Register src,
   as_fcfids(dest, dest);
 }
 
+// Helper for the negative-zero check after a successful round-trip.
+// Precondition: `dest` holds the integer round-trip result; if it equals
+// zero, then `src` was either +0.0 or -0.0 (those are the only doubles
+// that round-trip to int 0). Distinguish them by inspecting src's sign
+// bit: -0.0 has its MSB set, so an mfvsrd-then-signed-cmp-against-zero
+// branches to `fail` only for -0.0. Non-zero `dest` values (including
+// every negative integer) skip the check entirely.
+static void EmitNegativeZeroCheck(MacroAssemblerPPC64Compat& masm,
+                                  FloatRegister src, Register dest,
+                                  Label* fail) {
+  Label notZero;
+  masm.as_cmpdi(dest, 0);
+  masm.ma_b(Assembler::NotEqual, &notZero);
+  UseScratchRegisterScope temps(masm);
+  Register scratch = temps.Acquire();
+  masm.as_mfvsrd(scratch, src);
+  masm.as_cmpdi(scratch, 0);
+  masm.ma_b(Assembler::LessThan, fail);
+  masm.bind(&notZero);
+}
+
 void MacroAssemblerPPC64Compat::convertDoubleToInt32(FloatRegister src,
                                                      Register dest, Label* fail,
                                                      bool negativeZeroCheck) {
-  if (negativeZeroCheck) {
-    UseScratchRegisterScope temps(*this);
-    Register scratch = temps.Acquire();
-    as_mfvsrd(dest, src);
-    as_rldicl(scratch, dest, 1, 63);
-    asMasm().branchPtr(Assembler::Equal, scratch, ImmWord(1), fail);
-  }
-
-  // Truncate to int32 and check exactness by round-tripping.
+  // Truncate to int32 (round toward zero), sign-extend, and verify
+  // exactness via round-trip compare. fctiwz writes the int32 to BE
+  // bits 32..63 of the FPR; mfvsrd extracts and extsw sign-extends.
+  // The compare also catches NaN (unordered) and Inf (saturated to
+  // INT32_{MIN,MAX}, won't round-trip equal).
   as_fctiwz(ScratchDoubleReg, src);
-  // Move result from FPR low 32 bits to GPR.
   as_mfvsrd(dest, ScratchDoubleReg);
   as_extsw(dest, dest);
-  // Round-trip: convert back and compare.
   as_mtvsrd(ScratchDoubleReg, dest);
   as_fcfid(ScratchDoubleReg, ScratchDoubleReg);
   as_fcmpu(ScratchDoubleReg, src);
   ma_b(Assembler::DoubleNotEqualOrUnordered, fail);
+
+  if (negativeZeroCheck) {
+    EmitNegativeZeroCheck(*this, src, dest, fail);
+  }
 }
 
 void MacroAssemblerPPC64Compat::convertDoubleToPtr(FloatRegister src,
                                                    Register dest, Label* fail,
                                                    bool negativeZeroCheck) {
-  if (negativeZeroCheck) {
-    UseScratchRegisterScope temps(*this);
-    Register scratch = temps.Acquire();
-    as_mfvsrd(dest, src);
-    as_rldicl(scratch, dest, 1, 63);
-    asMasm().branchPtr(Assembler::Equal, scratch, ImmWord(1), fail);
-  }
-
-  // Truncate to int64 and check exactness by round-tripping.
+  // Same pattern as convertDoubleToInt32 but to int64 (no sign-extend
+  // needed since fctidz already produces a 64-bit result).
   as_fctidz(ScratchDoubleReg, src);
   as_mfvsrd(dest, ScratchDoubleReg);
-  // Round-trip: convert back and compare.
   as_mtvsrd(ScratchDoubleReg, dest);
   as_fcfid(ScratchDoubleReg, ScratchDoubleReg);
   as_fcmpu(ScratchDoubleReg, src);
   ma_b(Assembler::DoubleNotEqualOrUnordered, fail);
+
+  if (negativeZeroCheck) {
+    EmitNegativeZeroCheck(*this, src, dest, fail);
+  }
 }
 
 void MacroAssemblerPPC64Compat::convertFloat32ToInt32(FloatRegister src,
                                                       Register dest,
                                                       Label* fail,
                                                       bool negativeZeroCheck) {
-  if (negativeZeroCheck) {
-    UseScratchRegisterScope temps(*this);
-    Register scratch = temps.Acquire();
-    as_mfvsrd(dest, src);
-    as_rldicl(scratch, dest, 1, 63);
-    asMasm().branchPtr(Assembler::Equal, scratch, ImmWord(1), fail);
-  }
-
-  // Truncate float32 to int32 and check by round-trip.
+  // Same as convertDoubleToInt32 but the round-trip uses fcfids so the
+  // comparison happens at single precision (matches src's actual width).
   as_fctiwz(ScratchDoubleReg, src);
   as_mfvsrd(dest, ScratchDoubleReg);
   as_extsw(dest, dest);
-  // Round-trip check.
   as_mtvsrd(ScratchDoubleReg, dest);
   as_fcfids(ScratchDoubleReg, ScratchDoubleReg);
   as_fcmpu(ScratchDoubleReg, src);
   ma_b(Assembler::DoubleNotEqualOrUnordered, fail);
+
+  if (negativeZeroCheck) {
+    EmitNegativeZeroCheck(*this, src, dest, fail);
+  }
 }
 
 void MacroAssemblerPPC64Compat::convertUInt64ToDouble(Register src,
