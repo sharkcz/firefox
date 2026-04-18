@@ -935,6 +935,7 @@ void MacroAssembler::flush() { Assembler::flush(); }
 // Wasm support.
 
 FaultingCodeOffset MacroAssembler::wasmTrapInstruction() {
+  m_buffer.flushPool();  // see comment in wasmLoadImpl
   FaultingCodeOffset fco = FaultingCodeOffset(currentOffset());
   xs_trap();
   return fco;
@@ -2174,6 +2175,7 @@ static void CompareExchange(MacroAssembler& masm,
     masm.bind(&again);
 
     if (access) {
+      masm.flushBuffer();  // see comment in wasmLoadImpl
       masm.append(*access, wasm::TrapMachineInsn::Atomic,
                   FaultingCodeOffset(masm.currentOffset()));
     }
@@ -2207,6 +2209,7 @@ static void CompareExchange(MacroAssembler& masm,
   masm.bind(&again);
 
   if (access) {
+    masm.flushBuffer();  // see comment in wasmLoadImpl
     masm.append(*access, wasm::TrapMachineInsn::Atomic,
                 FaultingCodeOffset(masm.currentOffset()));
   }
@@ -2274,6 +2277,7 @@ static void CompareExchange64(MacroAssembler& masm,
   masm.bind(&tryAgain);
 
   if (access) {
+    masm.flushBuffer();  // see comment in wasmLoadImpl
     masm.append(*access, wasm::TrapMachineInsn::Atomic,
                 FaultingCodeOffset(masm.currentOffset()));
   }
@@ -2327,6 +2331,7 @@ static void AtomicExchange(MacroAssembler& masm,
     masm.bind(&again);
 
     if (access) {
+      masm.flushBuffer();  // see comment in wasmLoadImpl
       masm.append(*access, wasm::TrapMachineInsn::Atomic,
                   FaultingCodeOffset(masm.currentOffset()));
     }
@@ -2365,6 +2370,7 @@ static void AtomicExchange(MacroAssembler& masm,
   masm.bind(&again);
 
   if (access) {
+    masm.flushBuffer();  // see comment in wasmLoadImpl
     masm.append(*access, wasm::TrapMachineInsn::Atomic,
                 FaultingCodeOffset(masm.currentOffset()));
   }
@@ -2419,6 +2425,7 @@ static void AtomicExchange64(MacroAssembler& masm,
   masm.bind(&tryAgain);
 
   if (access) {
+    masm.flushBuffer();  // see comment in wasmLoadImpl
     masm.append(*access, wasm::TrapMachineInsn::Atomic,
                 FaultingCodeOffset(masm.currentOffset()));
   }
@@ -2468,6 +2475,7 @@ static void AtomicFetchOp(MacroAssembler& masm,
     masm.bind(&again);
 
     if (access) {
+      masm.flushBuffer();  // see comment in wasmLoadImpl
       masm.append(*access, wasm::TrapMachineInsn::Atomic,
                   FaultingCodeOffset(masm.currentOffset()));
     }
@@ -2517,6 +2525,7 @@ static void AtomicFetchOp(MacroAssembler& masm,
   masm.bind(&again);
 
   if (access) {
+    masm.flushBuffer();  // see comment in wasmLoadImpl
     masm.append(*access, wasm::TrapMachineInsn::Atomic,
                 FaultingCodeOffset(masm.currentOffset()));
   }
@@ -2600,6 +2609,7 @@ static void AtomicFetchOp64(MacroAssembler& masm,
   masm.bind(&tryAgain);
 
   if (access) {
+    masm.flushBuffer();  // see comment in wasmLoadImpl
     masm.append(*access, wasm::TrapMachineInsn::Atomic,
                 FaultingCodeOffset(masm.currentOffset()));
   }
@@ -2666,6 +2676,7 @@ static void AtomicEffectOp(MacroAssembler& masm,
     masm.bind(&again);
 
     if (access) {
+      masm.flushBuffer();  // see comment in wasmLoadImpl
       masm.append(*access, wasm::TrapMachineInsn::Atomic,
                   FaultingCodeOffset(masm.currentOffset()));
     }
@@ -2713,6 +2724,7 @@ static void AtomicEffectOp(MacroAssembler& masm,
   masm.bind(&again);
 
   if (access) {
+    masm.flushBuffer();  // see comment in wasmLoadImpl
     masm.append(*access, wasm::TrapMachineInsn::Atomic,
                 FaultingCodeOffset(masm.currentOffset()));
   }
@@ -3165,6 +3177,11 @@ void MacroAssemblerPPC64Compat::wasmLoadImpl(
   }
 
   asMasm().memoryBarrierBefore(access.sync());
+  // Flush any pending constant pool entries before recording the trap site,
+  // otherwise a pool body inserted between the recorded offset and the
+  // emitted load shifts the load and leaves the pool guard branch at the
+  // recorded offset (SummarizeTrapInstruction then rejects the trap site).
+  m_buffer.flushPool();
   append(access, wasm::TrapMachineInsnForLoad(Scalar::byteSize(access.type())),
          FaultingCodeOffset(currentOffset()));
 
@@ -3280,7 +3297,9 @@ void MacroAssemblerPPC64Compat::wasmStoreImpl(
   // Record trap site at the faulting memory instruction. For P8 Simd128
   // store, the faulting instruction (stxvd2x) is after a byte-swap
   // (xxpermdi), so we defer the trap site recording.
+  // Flush pool first; see comment in wasmLoadImpl.
   if (access.type() != Scalar::Simd128 || HasPOWER9()) {
+    m_buffer.flushPool();
     append(access,
            wasm::TrapMachineInsnForStore(Scalar::byteSize(access.type())),
            FaultingCodeOffset(currentOffset()));
@@ -3313,6 +3332,7 @@ void MacroAssemblerPPC64Compat::wasmStoreImpl(
         as_stxvx(value.fpu(), memoryBase, ptr);
       } else {
         as_xxpermdi(ScratchSimd128Reg, value.fpu(), value.fpu(), 2);
+        m_buffer.flushPool();  // see comment in wasmLoadImpl
         append(access,
                wasm::TrapMachineInsnForStore(Scalar::byteSize(access.type())),
                FaultingCodeOffset(currentOffset()));
@@ -3338,6 +3358,7 @@ void MacroAssemblerPPC64Compat::wasmLoadI64Impl(
   }
 
   asMasm().memoryBarrierBefore(access.sync());
+  m_buffer.flushPool();  // see comment in wasmLoadImpl
   append(access, wasm::TrapMachineInsnForLoad(Scalar::byteSize(access.type())),
          FaultingCodeOffset(currentOffset()));
 
@@ -3385,6 +3406,7 @@ void MacroAssemblerPPC64Compat::wasmStoreI64Impl(
   }
 
   asMasm().memoryBarrierBefore(access.sync());
+  m_buffer.flushPool();  // see comment in wasmLoadImpl
   append(access, wasm::TrapMachineInsnForStore(Scalar::byteSize(access.type())),
          FaultingCodeOffset(currentOffset()));
 
