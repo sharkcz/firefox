@@ -448,14 +448,21 @@ Five sequential critical-review passes by independent agents over the full PPC64
 
 ### Polish (LOW)
 
-**Deferred — perf opps for a future Tier B / SIMD pass:**
+**Tier B perf opps — partially shipped 2026-04-19 (commit `89f1dfcaf5`):**
 
-- Tier B opportunities (≥ 3-insn wins per helper, no correctness risk):
-  - 15 negated-int-compare sites (`compareInt{8,16,32}x* NotEqual/GE/LE/AE/BE`): `MacroAssembler-ppc64-inl.h:4329-4371`.
-  - `negInt{8,16}x*` and POWER8 `negInt{32,64}x*`: `:3977, 3984, 3999-4001, 4011-4014`.
-  - Variable-shift SIMD with constant pool load: `:3671, 3686`.
-  - `dotInt8x16Int7x16` trailing `addInt16x8`: `:4902-4917`.
-  - `mulInt64x2` upfront stash: `:5094-5111`.
+Three of the five sub-items refactored to inline VR staging — saves ~23 instructions across SIMD codegen total (4 + 15 + 4):
+
+- ~~`dotInt8x16Int7x16` trailing `addInt16x8`~~ → 10 → 6 insns inline.
+- ~~15 negated-int-compare sites (`compareInt{8,16,32}x* NotEqual/GE/LE/AE/BE`)~~ → 5 → 4 insns each via new `EmitVmxBinaryNot` + `as_xxlnor_vsr` emitter.
+- ~~`negInt{8,16}x*` and POWER8 `negInt{32,64}x*`~~ → 5 → 4 insns via new `as_xxlxor_vsr` emitter.
+
+**Still deferred** (analysis showed no clean per-call insn win):
+
+- Variable-shift SIMD with constant pool load: `loadConstantSimd128` already writes to FPR-space, so VR-staging it adds insns rather than removing them.
+- `mulInt64x2` upfront stash: structural reorganisation; the stash is always needed (could alias dest), just placed earlier than strictly necessary.
+
+**Other deferred polish:**
+
 - `bailout()` emits an extra unconditional jump-then-retarget. `CodeGenerator-ppc64.cpp:89-93`. Minor code-size.
 - Duplicate `dotInt8x16Int7x16ThenAdd` overloads `MacroAssembler-ppc64-inl.h:5022, 5376`. Extract a helper.
 
