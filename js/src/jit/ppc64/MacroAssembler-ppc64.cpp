@@ -487,6 +487,16 @@ void MacroAssembler::PushRegsInMask(LiveRegisterSet set) {
     // stfd saves scalar double (dw0) at offset 0. For Simd128 registers,
     // also save dw1 (upper 64 bits) at offset 8 using xxpermdi swap.
     // The xxpermdi temporarily modifies the register but swaps it back.
+    //
+    // CRITICAL — do NOT replace this with storeUnalignedSimd128 (stxvx)
+    // until Phase 2.0b is in place. The current layout puts the scalar
+    // double's 8 bytes at offset 0 (matching what stfd would write for a
+    // Double-kind reg of the same encoding). BailoutStack and
+    // RegisterDump::FPUArray rely on this — `fpregs_[K].d` reads bytes
+    // [K*16..K*16+8] and expects the scalar double value there. stxvx
+    // would put the v128's LE element 0 at offset 0, which is the WRONG
+    // half for that read. Once Simd128 lives in a separate physical reg
+    // (Phase 2.0b), the cross-kind read concern disappears.
     storeDouble(reg.asDouble(), Address(StackPointer, diff));
     if (reg.isSimd128()) {
       as_xxpermdi(reg, reg, reg, 2);  // swap dw0 and dw1
