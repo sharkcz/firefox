@@ -3382,8 +3382,13 @@ void MacroAssembler::splatX2(FloatRegister src, FloatRegister dest) {
 // VMX shift instructions read the shift count from EACH element independently,
 // so the count must be replicated to every byte/halfword/word as appropriate.
 static void SplatImm8(MacroAssembler& masm, Imm32 imm, FloatRegister dest) {
-  // Build splatted constant at compile time to avoid GPR scratch.
   uint8_t val = uint8_t(imm.value);
+  if (HasPOWER9()) {
+    // Single instruction; avoids the inline-pool 3-insn dance below.
+    masm.as_xxspltib(dest, val);
+    return;
+  }
+  // POWER8: build splatted constant at compile time to avoid GPR scratch.
   int8_t bytes[16];
   for (int i = 0; i < 16; i++) bytes[i] = val;
   masm.loadConstantSimd128(SimdConstant::CreateX16(bytes), dest);
@@ -4457,6 +4462,10 @@ void MacroAssembler::compareInt8x16(Assembler::Condition cond,
 void MacroAssembler::compareInt8x16(Assembler::Condition cond,
                                     FloatRegister lhs, FloatRegister rhs,
                                     FloatRegister dest) {
+  if (cond == Assembler::NotEqual && HasPOWER9()) {
+    EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vcmpneb), lhs, rhs, dest);
+    return;
+  }
   EmitVmxCompare(*this, cond, lhs, rhs, dest,
       VMX_BINARY_WRAPPER(vcmpequb),
       VMX_BINARY_WRAPPER(vcmpgtsb),
@@ -4472,6 +4481,10 @@ void MacroAssembler::compareInt16x8(Assembler::Condition cond,
 void MacroAssembler::compareInt16x8(Assembler::Condition cond,
                                     FloatRegister lhs, FloatRegister rhs,
                                     FloatRegister dest) {
+  if (cond == Assembler::NotEqual && HasPOWER9()) {
+    EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vcmpneh), lhs, rhs, dest);
+    return;
+  }
   EmitVmxCompare(*this, cond, lhs, rhs, dest,
       VMX_BINARY_WRAPPER(vcmpequh),
       VMX_BINARY_WRAPPER(vcmpgtsh),
@@ -4487,6 +4500,10 @@ void MacroAssembler::compareInt32x4(Assembler::Condition cond,
 void MacroAssembler::compareInt32x4(Assembler::Condition cond,
                                     FloatRegister lhs, FloatRegister rhs,
                                     FloatRegister dest) {
+  if (cond == Assembler::NotEqual && HasPOWER9()) {
+    EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vcmpnew), lhs, rhs, dest);
+    return;
+  }
   EmitVmxCompare(*this, cond, lhs, rhs, dest,
       VMX_BINARY_WRAPPER(vcmpequw),
       VMX_BINARY_WRAPPER(vcmpgtsw),

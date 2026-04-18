@@ -1557,6 +1557,14 @@ BufferOffset Assembler::as_xxextractuw(FloatRegister xt, FloatRegister xb,
                    (uint32_t)uim << 16 | xb.encoding() << 11);
 }
 
+// POWER9 (ISA 3.0). XX1-form: VT[4:0]<<21 | UIM8<<11 | XO | TX (bit 0).
+// xt is FPR-encoded (0..31) so TX is implicitly 0.
+BufferOffset Assembler::as_xxspltib(FloatRegister xt, uint8_t imm8) {
+  spew("xxspltib\t%3s,%u", xt.name(), imm8);
+  return writeInst(PPC_xxspltib | xt.encoding() << 21 |
+                   (uint32_t)imm8 << 11);
+}
+
 // --- VMX instructions ---
 
 // VX-form: (4<<26) | VRT<<21 | UIMM<<16 | VRB<<11 | XO
@@ -1693,6 +1701,10 @@ DEF_VMX_VVV(vcmpgtub)
 DEF_VMX_VVV(vcmpgtuh)
 DEF_VMX_VVV(vcmpgtuw)
 DEF_VMX_VVV(vcmpgtud)
+// POWER9 (ISA 3.0). NotEqual compare; saves the xxlnor that vcmpequX needs.
+DEF_VMX_VVV(vcmpneb)
+DEF_VMX_VVV(vcmpneh)
+DEF_VMX_VVV(vcmpnew)
 
 #undef DEF_VMX_VVV
 

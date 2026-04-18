@@ -644,6 +644,9 @@ enum PPCOpcodes {
   PPC_vcmpgtuh = 0x10000246,
   PPC_vcmpgtuw = 0x10000286,
   PPC_vcmpgtud = 0x100002C7,
+  PPC_vcmpneb = 0x10000007,   // POWER9 (ISA 3.0)
+  PPC_vcmpneh = 0x10000047,   // POWER9
+  PPC_vcmpnew = 0x10000087,   // POWER9
   PPC_vadduhm = 0x10000040,
   PPC_vadduwm = 0x10000080,
   PPC_vaddudm = 0x100000C0,
@@ -807,6 +810,7 @@ enum PPCOpcodes {
   PPC_xxlxor = 0xF00004D0,
   PPC_xxpermdi = 0xF0000050,
   PPC_xxsel = 0xF0000030,
+  PPC_xxspltib = 0xF00002D0,  // POWER9 (ISA 3.0): XX1-form, no Rc
   PPC_xxspltw = 0xF0000290,
 
   // Simplified mnemonics.
@@ -1905,6 +1909,10 @@ class Assembler : public AssemblerShared {
   BufferOffset as_vcmpgtuh(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vcmpgtuw(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vcmpgtud(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  // POWER9 (ISA 3.0). NotEqual compare; no doubleword variant.
+  BufferOffset as_vcmpneb(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vcmpneh(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vcmpnew(uint8_t vrt, uint8_t vra, uint8_t vrb);
 
   // VSX float compare (XX3-form, VSR0-63).
   BufferOffset as_xvcmpeqsp(FloatRegister xt, FloatRegister xa,
@@ -1993,6 +2001,9 @@ class Assembler : public AssemblerShared {
   BufferOffset as_xxpermdi(FloatRegister xt, FloatRegister xa,
                            FloatRegister xb, uint8_t dm);
   BufferOffset as_xxspltw(FloatRegister xt, FloatRegister xb, uint8_t uim);
+  // POWER9 (ISA 3.0). Splat 8-bit immediate to all 16 bytes of an FPR-encoded
+  // VSR (TX bit forced 0). XX1-form, no Rc.
+  BufferOffset as_xxspltib(FloatRegister xt, uint8_t imm8);
   BufferOffset as_xxinsertw(FloatRegister xt, FloatRegister xb, uint8_t uim);
   BufferOffset as_xxextractuw(FloatRegister xt, FloatRegister xb, uint8_t uim);
   BufferOffset as_mtvsrdd(FloatRegister xt, Register ra, Register rb);
