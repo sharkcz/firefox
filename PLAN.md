@@ -40,11 +40,18 @@ Firefox browser build: 14 seconds with `-j32`, 0 warnings.
 
 ## Remaining Work
 
-1. ~~Fix wasm Ion miscompilation — argon2-wasm produces wrong hash under `--wasm-compiler=optimizing`~~ **FIXED 2026-04-17**: `i64x2.extmul_{low,high}_i32x4_{s,u}` on PPC64 had a `dest == rhs` aliasing hazard (the lane-0 `mtvsrd` to `dest` clobbered DW1 of `rhs` before the lane-1 extract read it). On POWER8 the `ExtractLaneToGPR` fallback additionally trashed `ScratchSimd128Reg` between the two lane extracts. Replaced with native `vmul{e,o}{u,s}w` via `EmitVmxBinary` + `xxpermdi`, which handles both aliasing cases and works identically on POWER8 and POWER9. Regression test at `js/src/jit-test/tests/wasm/ppc64-extmul-alias.js`.
-2. Extend pool-based constant loading to `loadConstantDouble`/`loadConstantFloat32`/`movePtr(ImmWord)` — blocked by `PatchConstantPoolLoad`'s implicit r12 clobber and `allocEntry`'s `enterNoPool` assertion (see details below). Simd128 pool loads are live and working.
-3. Upstream submission — squash commits into reviewable patch series
-4. Clang full Firefox build — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang)
-5. POWER10 stubs — `HasPOWER10()` detection, `paddi`/`pld`/`plxv` fast paths (future, hardware-dependent)
+1. ~~Fix wasm Ion miscompilation — argon2-wasm produces wrong hash under `--wasm-compiler=optimizing`~~ **FIXED 2026-04-17** (commit `03a42ebec3`): native `vmul{e,o}{u,s}w` via `EmitVmxBinary` + `xxpermdi`. Regression test at `js/src/jit-test/tests/wasm/ppc64-extmul-alias.js`. Full postmortem in the section below.
+2. ~~Extend pool-based constant loading to `loadConstantDouble`/`loadConstantFloat32`~~ **PARTIALLY DONE 2026-04-18** via POWER9 `addpcis` (commit `3adfa647d8`). POWER8 stays inline by design (no RAS-safe PC-acquisition primitive). `movePtr(ImmWord)` is still inline (5-insn GCC stanza); pool migration there is gated by lower expected payoff. See "Phase 5 Investigation Notes" below.
+3. ~~Fix wasm trap-site / constant-pool ordering bug~~ **FIXED 2026-04-18** (commit `369119f68c`): `currentOffset()` doesn't auto-flush, so a load can shift relative to the recorded trap-site offset. Added `flushBuffer()` calls before each `append(... FaultingCodeOffset(...))`. JetStream Kotlin-compose-wasm now runs to completion (Score 36.82 on POWER9). See dedicated section below.
+4. PR review punch list (62 findings — 22 HIGH, 22 MED, 18 LOW). Tier C #1 (ungated POWER9 `xxinsertw`) and HIGH-9 (D-form _rc emitters) closed 2026-04-18. Top remaining HIGH items:
+   - HIGH-2: `convertDoubleToInt32` rejects all negatives when `negativeZeroCheck=true` (perf hit).
+   - HIGH-6: SIMD128 cycle spill slot too small (latent stack corruption).
+   - HIGH-7: `EnterJITRegs` doesn't save VR20-31 (ELFv2 callee-saved violation).
+   - HIGH-8: `r2`/`r13` wrongly in `NonVolatileMask`.
+5. Upstream submission — squash commits into reviewable patch series.
+6. Clang full Firefox build — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
+7. POWER10 stubs — `HasPOWER10()` detection, `paddi`/`pld`/`plxv` fast paths (future, hardware-dependent).
+8. Acquire actual POWER8 hardware (or QEMU-power8 CI lane) to close the test gap that `MOZ_PPC64_FORCE_POWER8=1` doesn't cover.
 
 ## Architecture Quick Reference
 
@@ -108,7 +115,7 @@ Firefox browser build: 14 seconds with `-j32`, 0 warnings.
 
 ## AssemblerBufferWithConstantPools Migration
 
-**Status (2026-04-17):** All phases complete except Phase 5 (optional). `loadConstantSimd128` migrated to inline constant pool. All 13,556 tests pass on both POWER8 and POWER9.
+**Status (2026-04-18):** Phases 1-4b complete. Phase 5 step 1+2 complete (r12→r16 base switch and `PoolLoadFPR32` hint). Phase 5 step 3 retry **shipped** via POWER9 `addpcis` for `loadConstantDouble`/`loadConstantFloat32` (commit `3adfa647d8`); the original `bcl`-based attempt was abandoned after a ~200× runtime regression (RAS thrash). `movePtr(ImmWord)` is still inline. All 13,572 jit-tests pass on both POWER8 forced and POWER9.
 
 ### Completed Phases
 
@@ -153,18 +160,18 @@ XER-based conditions (Overflow/NotOverflow) on POWER8 emit 3 extra instructions 
 
 **Historical note:** commit `54b768be` is titled "Revert constant pool load migration and xxlxor optimization" but actually only modified PLAN.md — no code changes. The agent that wrote it mis-diagnosed the argon2 miscompile as a pool-related issue when the real cause was an unrelated `dest == rhs` aliasing bug in the `i64x2.extmul_i32x4` helpers (fixed in commit `03a42ebec3d0`; see the "Wasm Ion i64x2.extmul_i32x4 Miscompilation" section below). Both Phase 4b and the xxlxor change are, and always have been, in tree and correct.
 
-**What's still deferred:** `loadFromConstantPool` (GPR64) and `loadFromPoolFloat64` are defined but not yet wired into `movePtr(ImmWord)` / `loadConstantDouble` / `loadConstantFloat32`. Three real constraints block that expansion:
+**What shipped since the original blocker analysis:**
 
-1. **Implicit r12 clobber:** `PatchConstantPoolLoad` uses `SecondScratchReg` (r12) for its `mflr`/`addi` without going through `UseScratchRegisterScope`. Any caller holding r12 for another purpose gets silent register corruption. Empirically produced 178 test failures when `loadConstantDouble`/`loadConstantFloat32` were naively routed to pool loads during Phase 4b development — which is why only `loadConstantSimd128` (fewer, controlled call sites) was migrated.
+- **r12 clobber resolved** (commit `748e0b6c`, Phase 5 step 1): `PatchConstantPoolLoad` now uses r16 (`SavedScratchRegister`, non-allocatable) instead of r12. No more conflict with `UseScratchRegisterScope`.
+- **POWER9 `addpcis` removes the LR/RAS hazards** (commit `3adfa647d8`, Phase 5 step 3 retry): the new POWER9 stanza is `addpcis r16, hi; lfd/lfs fD, lo(r16); nop` — no `bcl`, no LR clobber, no RAS push. POWER8 stays inline by design (no equivalent PC-acquisition primitive without RAS thrash).
+- **`enterNoPool` audit:** All 17 `enterNoPool` regions in the PPC64 backend are branch/call/trap stanzas — none of them call `loadConstantDouble`/`loadConstantFloat32`, so the `inhibitPools_ == 0` assert isn't reachable today. The wrappers document the precondition for future call sites.
 
-2. **`enterNoPool` prohibition:** `allocEntry` asserts `inhibitPools_ == 0`. `loadConstantDouble`/`loadConstantFloat32` are called from many contexts, some inside `enterNoPool` blocks (long-branch stanzas, multi-instruction patch sites). The naive migration would hit the assert on those paths.
+**What's still inline (not pool-migrated):**
 
-3. **LR clobber:** `bcl 20,31,$+4` clobbers LR. Callers must not rely on LR being preserved across the pool load.
+- `movePtr(ImmWord)` 64-bit values: 5-insn GCC-style `lis+ori+rldimi` stanza. Pool migration would save 2 instructions on POWER9 but adds an LR-free PC-acquisition requirement (we'd need addpcis at every site). Not yet attempted — payoff smaller than FP constants since GPR64 immediates are less hot in typical JS.
+- `loadConstantDouble`/`loadConstantFloat32` on POWER8: stays inline (5–6 insns) because no RAS-safe PC primitive exists pre-POWER10. Re-evaluate when POWER10 (`pld`/`plfd`) becomes a target.
 
-**To expand pool loads further, the mechanism needs:**
-- Save/restore r12 around pool loads, or switch `PatchConstantPoolLoad` to a dedicated non-allocatable pool-base register.
-- Audit all `allocEntry` call sites for `enterNoPool` conflicts; either move callers outside the no-pool region or fall back to the inline stanza there.
-- Keep the argon2 reference harness (`/tmp/test_argon2_ref.js`) in the verification loop — it was blamed for Phase 4b in the previous session and is a good sanity check against similar mis-diagnosis in future migrations.
+**Verification harness:** keep `/tmp/test_argon2_ref.js` on 192.168.1.247 in the loop for any future pool-migration work — the previous session blamed Phase 4b for an unrelated bug, and a differential native-vs-Ion check catches that class of mistake.
 
 ### Wasm Ion i64x2.extmul_i32x4 Miscompilation (FIXED 2026-04-17)
 
@@ -201,15 +208,13 @@ All 5817 wasm+simd jit-tests pass on both POWER8 and POWER9.
 
 ### Remaining Phase
 
-**Phase 5: Extend pool loads to `movePtr(ImmWord)` / `loadConstantDouble` / `loadConstantFloat32`**
-- `loadConstantSimd128` already uses the pool (Phase 4b, live). This phase would route the remaining 64-bit immediate loads through it too.
-- Blocked by the r12 clobber and `enterNoPool` constraints above.
-- Possible fix: save/restore r12 in `PatchConstantPoolLoad`, or carve out a dedicated non-allocatable pool-base register.
-- Decision: deferred — the Simd128 win is the largest single code-size improvement and it's already captured; the remaining savings don't justify the infrastructure work yet. See "Phase 5 investigation notes" below for a detailed plan if we revisit.
+**Phase 5 status (2026-04-18):** SHIPPED for `loadConstantDouble`/`loadConstantFloat32` on POWER9 via `addpcis` (commit `3adfa647d8`). POWER8 stays inline by design (RAS-thrash). The investigation notes below capture the design path and the `bcl` postmortem.
 
-### Phase 5 Investigation Notes (homework, 2026-04-18)
+**Still open within Phase 5 (low priority):** route `movePtr(ImmWord)` through the pool too. Would save ~2 insns per 64-bit GPR immediate load on POWER9. Not yet attempted — payoff smaller than FP constants and `movePtr` is widely called (more risk for less benefit).
 
-Planning-only pass. No code changes. Summarises what we know so far so the eventual implementation starts with full context.
+### Phase 5 Investigation Notes (historical, 2026-04-18)
+
+This section is the pre-implementation design analysis. **The outcome (which differs in some details from the planning) is documented at the bottom of the section: "Implementation outcome (2026-04-18)" and "Step 3 retry — POWER9 `addpcis`-based stanza — SHIPPED".** Read those first if you only care about the current state. The rest of this section is preserved for the design rationale and the `bcl`-stanza postmortem.
 
 **Current non-pool cost (FPR constants):**
 
@@ -227,11 +232,12 @@ Planning-only pass. No code changes. Summarises what we know so far so the event
 
 | Hint | Instructions | Clobbers | Notes |
 |------|--------------|----------|-------|
-| `PoolLoadGPR64` | `bcl` + `mflr dest` + `ld dest, disp(dest)` | LR only (dest is its own base) | Unused today. Cleanest shape — FPR doesn't have this option. |
-| `PoolLoadFPR64` | `bcl` + `mflr r12` + `lfd fD, disp(r12)` | LR + r12 | Defined, never called. Target for Phase 5. |
-| `PoolLoadSimd128` | `bcl` + `mflr r12` + `addi r12, r12, disp` + `lxvx/lxvd2x` + `nop`/`xxpermdi` | LR + r12 | Live in tree, 13,572 tests pass. |
+| `PoolLoadGPR64` | `bcl` + `mflr dest` + `ld dest, disp(dest)` | LR only (dest is its own base) | Still unused today. `movePtr(ImmWord)` could route through this on POWER9 if rewritten via `addpcis` to drop the LR clobber. |
+| `PoolLoadFPR64` | (POWER9, current) `addpcis r16, hi` + `lfd fD, lo(r16)` + `nop` | none (no LR, no RAS) | **LIVE since 2026-04-18.** Used by `loadConstantDouble` non-zero path. Replaced the original `bcl + mflr r12 + lfd r12` design after the RAS-thrash postmortem. |
+| `PoolLoadFPR32` | (POWER9, current) `addpcis r16, hi` + `lfs fD, lo(r16)` + `nop` | none | **LIVE since 2026-04-18.** Used by `loadConstantFloat32` non-zero path. `lfs` auto-expands single → double, dropping `xscvspdpn`. |
+| `PoolLoadSimd128` | `bcl` + `mflr r16` + `addi r16, r16, disp` + `lxvx/lxvd2x` + `nop`/`xxpermdi` | LR + RAS push (rare hit, amortizes) | Live since Phase 4b. Base register switched from r12 to r16 in commit `748e0b6c` (Phase 5 step 1). |
 
-**The r12 clobber is structural**, not incidental: an FPR destination cannot also be the integer base register for the subsequent `lfd`/`lxvx`, so a GPR is required. The current code hard-codes `SecondScratchReg` (r12).
+**The r12 clobber was structural** (now resolved): an FPR destination cannot also be the integer base register for the subsequent `lfd`/`lxvx`, so a GPR is required. The original code hard-coded `SecondScratchReg` (r12); commit `748e0b6c` switched to r16 (`SavedScratchRegister`, non-allocatable, no `UseScratchRegisterScope` conflict).
 
 **Proposed fix: switch `PatchConstantPoolLoad` pool base from `r12` to `r16` (`SavedScratchRegister`).**
 - r16 is already non-allocatable (`NonAllocatableMask` includes it). Its named role is "saved scratch" — exactly this "stash a value without colliding with the scratch pool" pattern.
