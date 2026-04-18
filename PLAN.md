@@ -324,18 +324,18 @@ Implementation plan: `HasPOWER10()` via `PPC_FEATURE2_ARCH_3_1`, single `pld`/`p
 
 Audit of `MacroAssembler-ppc64-inl.h` after fixing the extmul aliasing bug surfaced a set of concrete SIMD wins. Each finding has been cross-checked against the POWER ISA reference and verified by assembling the candidate opcodes with `gcc -mcpu=power{8,9}` on the dev box. Pruned claims that turned out to rely on non-existent instructions (no `vneg{b,h}`, no `vabs{b,h,w,d}`, no VSX-direct integer add/sub/min/max).
 
-### Tier A — concrete, low-risk wins
+### Tier A — concrete, low-risk wins (SHIPPED 2026-04-17, commit `d6f53caea3`)
 
-| # | Helper | File:line | Current | Proposed | Insns saved | Risk |
-|---|--------|-----------|---------|----------|-------------|------|
-| A1 | `absInt64x2` | 4055-4084 | GPR extract/arith/insert per lane (~20 insn); carries same dest==src hazard as old extmul | POWER8+: `vsubudm(0,src) + vmaxsd(src,neg)`. POWER9: `vnegd + vmaxsd`. Share VR staging. | ~13 | Low |
-| A2 | `negInt32x4` | 3959-3963 | `ZeroSimd128 + EmitVmxBinary(vsubuwm)` (~5) | POWER9: `EmitVmxUnary(vnegw)` (3). POWER8 unchanged. | ~2 on P9 | Low |
-| A3 | `negInt64x2` | 3965-3969 | `ZeroSimd128 + EmitVmxBinary(vsubudm)` (~5) | POWER9: `EmitVmxUnary(vnegd)` (3). POWER8 unchanged. | ~2 on P9 | Low |
-| A4 | `absInt8x16` | 4033-4039 | `ZeroSimd128 + 2 × EmitVmxBinary` (~9) | Inline VR staging: `xxlor VR0=src; vsububm VR1, zero, VR0; vmaxsb VR0, VR0, VR1; xxlor dest=VR0` (~5) | ~4 | Low |
-| A5 | `absInt16x8` | 4041-4046 | same pattern | inline with `vsubuhm`/`vmaxsh` | ~4 | Low |
-| A6 | `absInt32x4` | 4048-4053 | same pattern | inline with `vsubuwm`/`vmaxsw` | ~4 | Low |
+All six items landed in a single commit — "Optimize SIMD abs and neg helpers with native VMX and shared VR staging". The required emitters (`as_vnegw`/`vnegd`/`vmaxsd`/`vminsd`/`vmaxud`/`vminud`) were already present in `Assembler-ppc64.{h,cpp}`.
 
-**Prerequisite (not yet in assembler):** `as_vnegw`, `as_vnegd`, `as_vmaxsd`, `as_vminsd`, `as_vmaxud`, `as_vminud`. All POWER8+ except `vnegw`/`vnegd` which are POWER9. Verified present in `binutils`' `-mcpu=power9` on the dev box.
+| # | Helper | File:line (current) | Old | New | Insns saved |
+|---|--------|---------------------|-----|-----|-------------|
+| A1 | `absInt64x2` | `MacroAssembler-ppc64-inl.h:4175` | GPR extract/arith/insert per lane (~20 insn); carried same `dest==src` hazard as the old extmul | POWER9: `vnegd + vmaxsd` inline VR-staged (4 insn). POWER8: `vsubudm + vmaxsd` inline VR-staged (~7 insn) | ~13 on P9; ~13 on P8 |
+| A2 | `negInt32x4` | `:4045` | `ZeroSimd128 + EmitVmxBinary(vsubuwm)` (~5) | POWER9: `EmitVmxUnary(vnegw)` (3); POWER8 fallback unchanged | ~2 on P9 |
+| A3 | `negInt64x2` | `:4058` | `ZeroSimd128 + EmitVmxBinary(vsubudm)` (~5) | POWER9: `EmitVmxUnary(vnegd)` (3); POWER8 fallback unchanged | ~2 on P9 |
+| A4 | `absInt8x16` | `:4137` | `ZeroSimd128 + 2 × EmitVmxBinary` (~9) | Inline VR staging: `xxlxor zero; xxlor VR0=src,VR1=0; vsububm VR1; vmaxsb VR0; xxlor dest=VR0` (~6) | ~3-4 |
+| A5 | `absInt16x8` | `:4147` | same pattern | inline with `vsubuhm`/`vmaxsh` | ~3-4 |
+| A6 | `absInt32x4` | `:4157` | same pattern | POWER9: `vnegw + vmaxsw` inline (4); POWER8: `vsubuwm + vmaxsw` inline (~6) | ~3-4 on P8; ~5 on P9 |
 
 ### Tier B — structural pattern worth keeping in mind
 
