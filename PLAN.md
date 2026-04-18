@@ -357,6 +357,50 @@ All six items landed in a single commit — "Optimize SIMD abs and neg helpers w
 - **`compareInt{8,16,32}x*(NotEqual)` → POWER9 `vcmpne{b,h,w}`:** SHIPPED 2026-04-19 (same commit `e7f809bf00`). Short-circuit `HasPOWER9() && cond == NotEqual` in the three compare helpers; uses `EmitVmxBinary` with native vcmpne instead of `EmitVmxBinaryNot` (compare-then-xxlnor). 5 → 4 insns per NE call × 3 widths. Encodings `0x10000007/47/87` (VX-form, XO=7/71/135) verified against binutils; semantics empirically verified (vcmpne XOR vcmpequ = all-ones for every element). No `vcmpned` exists, so `compareInt64x2(NotEqual)` still uses the xxlnor fallback.
 - **Sub-word atomics native `lbarx`/`lharx`/`stbcx.`/`sthcx.`:** SHIPPED 2026-04-19 (commit `ccc8029575`). Replaced the round-down-to-word + mask + RMW dance in CompareExchange / AtomicExchange / AtomicFetchOp / AtomicEffectOp sub-word paths with native byte/half load-reserve and store-conditional (POWER7+, well below our baseline). Per-call drops from ~13-15 insns down to ~5-7. lXarx zero-extends, so unsigned canonical is free; stXcx. only stores low 8/16 bits of RS, so no pre-mask needed. Cross-arch `valueTemp`/`offsetTemp`/`maskTemp` parameters kept in the signature (still allocated by lowering) but only `valueTemp` is used now. Required `WasmSummarizeInsn.cpp` to learn the four new XO codes (lbarx 52, lharx 116, stbcx. 694|Rc, sthcx. 726|Rc) — debug builds fire `MOZ_ASSERT(valid)` on every wasm sub-word atomic without it. Encodings verified against binutils. 13573/13573 jit-tests on POWER9 default AND POWER8 forced; argon2-wasm reference hash matches bit-identical. Also closes the MED-3 "round-down dance is awkward" reviewer concern.
 
+### POWER9 round 2 assessment (2026-04-19)
+
+Empirically tested against binutils + POWER9 silicon on dev box:
+
+- **`lwat / stwat / ldat / stdat`** (atomic fetch-and-op, ISA 3.0 §4.4.2). **NO-GO.** Verified on dev box: `lwat` with FC=0 (Fetch&Add) executed without SIGILL but did **not** perform the add — POWER9 silicon implements unsupported FC values as no-ops per ISA footnote. Cannot be relied upon cross-implementation.
+- **`vextsb2w / vextsh2w / vextsb2d / vextsh2d / vextsw2d`** (in-lane sign-extend, ISA 3.0). Encodings verified via binutils. **DEFERRED — no callers.** Our widening helpers use `vupklsb/h/w` which **widen lane count** (different op family). No current code has the "low N bits meaningful, sign-extend within same lane" pattern.
+- **`xxbrh / xxbrw / xxbrq`** (VSX byte-reverse, ISA 3.0). Encodings verified (`xxbrh = 0xF007076C`, `xxbrw = 0xF00F076C`, `xxbrq = 0xF01F076C` base, matching `PPC_xxbrd = 0xF017076C` pattern). **DEFERRED — no callers.** Only byte-reverse caller is `byteSwap64` which already uses `xxbrd`; `byteSwap32` is GPR-only and POWER9 lacks GPR-direct byte-reverse (added in POWER10 as `brw`).
+- **`xststdcdp / xvtstdcdp`** (test data class, ISA 3.0). **MARGINAL.** Could collapse fused NaN/Inf/Zero/Subnormal checks. Current NaN-only checks are 2 insns (`fcmpu` + `ma_b`); xststdcdp variant would also be 2 insns. Win only emerges if multiple data classes need OR-checking — not a current pattern.
+- **`setb`** (set boolean from CR, ISA 3.0). **NO USE.** The −1/0/+1 tristate pattern doesn't appear in our codegen; CR-to-int needs are met by `isel`.
+
+### Structural Phase: move Simd128 allocation to VR-namespace
+
+Current state: `FloatRegister` of kind `Simd128` shares encoding 0-31 with FPRs (Single/Double). VMX ops cannot address VSR0-31, so every VMX-op call (`EmitVmxBinary`/`Unary`/`Ternary`/`BinaryNot`) pays a 4-insn VR-staging round-trip: `xxlor_vsr VR0 ← src1; xxlor_vsr VR1 ← src2; vmxOp VR0,VR0,VR1; xxlor_vsr dest ← VR0`. There are **94** such call-sites in `MacroAssembler-ppc64-inl.h` plus 148 raw `as_xxlor_vsr` uses inside helpers — substantial dynamic cost across SIMD codegen.
+
+Goal: move Simd128 encoding to VR-namespace (32-63 = VR0-31 = VSR32-63) so VMX ops emit directly with no staging. Per-call savings: ~3-4 insns per VMX op. ABI side-benefit: v20-v31 are callee-saved per ELFv2, so SIMD values surviving function calls no longer always need spill (currently every Simd128 is treated as volatile).
+
+| Phase | Scope | Behavior change | Risk |
+|---|---|---|---|
+| **1.0** ✅ SHIPPED 2026-04-19 (commit `15652ad540`) | Unify `XX3Form` helper to handle 6-bit VSR encoding (TX/TA/TB bits). Covers `xxlor`/`xxland`/`xxlxor`/`xxlnor`/`xxlandc` + `DEF_VSX_CMP` macro callers. | NOOP (encoding stays 0-31 today; high-bit terms evaluate to 0) | Low — verified 13573/13573 on P9 default + P8 forced |
+| **1.1** | Add `XX1Form`/`XX2Form` helpers; migrate ~12 inline VSX encoders (`xxsel`, `xxpermdi`, `xxspltw`, `xxinsertw`, `xxextractuw`, `xxspltib`, `mtvsrd`, `mfvsrd`, `mtvsrdd`, `mfvsrld`, `mtvsrws`, `mtvsrwz`, `xsmaxjdp`, `xsminjdp`, `xxbrd`, `lxvx/stxvx`, `lxvd2x/stxvd2x`) | NOOP | Medium — many sites, easy bit-math mistake |
+| **1.2** | Decide on VMX `FloatRegister`-taking encoders (`vspltb`, `vsplth`, `vsldoi` etc.): use `(encoding & 31)` for VR field. NOOP today since encoding ≤ 31 | NOOP | Low |
+| **2.0** | Architecture: Simd128 encoding → 32-63, allocation pool moves to VR-namespace, `ScratchSimd128Reg` → v0 (separate from f0), `NonVolatileMask` includes v20-31 for Simd128, `NonAllocatableMask` for Simd128 separate from FPR | **Semantic change** | High — fundamental switch, requires the audit below |
+| **2.1** | Rewrite `EmitVmx{Binary,Unary,Ternary,BinaryNot}` to emit VMX ops directly on Simd128 FloatRegisters (drop VR-staging) | **Performance win materializes here** | Medium |
+| **2.2** | Delete `as_xxlor_vsr` and other `_vsr` helpers (no longer needed); audit residual sites | Cleanup | Low |
+
+**Pre-flight requirements before Phase 2.0:**
+1. **Benchmark harness** — measure dynamic instruction count for argon2 + a SIMD-heavy wasm before/after. Without measurement we can't quantify the actual win or detect regressions.
+2. **ABI volatility audit** — confirm no current code relies on Simd128 = all-volatile assumption (e.g. spill-skipping in wasm calls).
+3. **Cross-kind helper audit** — every `splatX*(FloatRegister, FloatRegister)` etc. needs to handle src.kind ≠ dest.kind correctly under the new encoding. The XX-form encoders handle this via TX/TA/TB bits.
+4. **Encoding-coincidence trick survival** — `MacroAssembler-ppc64-inl.h` has at least one site where `FloatRegister(f1, Simd128)` is used as a stand-in for VR1 (encoding-space coincidence trick documented inline). Survives Phase 2 because `(encoding & 31)` works for both old (1) and new (33) encodings, but the inline comments will need updating.
+
+**Counter-arguments / risks to be aware of:**
+- Modern POWER9 is heavily OoO — the 3 staging xxlor_vsr ops are independent and pipeline together. Actual cycle savings may be smaller than the 4-insn instruction-count savings suggest. Need micro-benchmark to confirm.
+- ABI volatility shift could increase spill cost for SIMD code that doesn't span calls. Likely net win but workload-dependent.
+- The current "Simd128 = view of FPR" model lets some helpers (e.g. `splatX2(double, simd_dest)` with same encoding) operate in-place. After Phase 2 these become cross-namespace ops requiring correct TX/TA/TB encoding. Surviving but needs audit.
+
+**Recommended action order for Phase 2:**
+1. Land Phase 1.1 (NOOP migration of inline VSX encoders).
+2. Land Phase 1.2 (NOOP migration of inline VMX encoders).
+3. Build benchmark harness + capture baseline numbers.
+4. Land Phase 2.0 + 2.1 atomically (the big switch + the staging removal).
+5. Re-run benchmarks; confirm win.
+6. Land Phase 2.2 cleanup.
+
 ### Pruned — *not* opportunities despite scan suggestions
 
 - `vneg{b,h}` — **do not exist** in any POWER ISA. Current `negInt8x16`/`negInt16x8` using `ZeroSimd128 + vsubuXm` is optimal.
