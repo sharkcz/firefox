@@ -608,6 +608,11 @@ enum PPCOpcodes {
   PPC_subfze = 0x7C000190,
   PPC_subfo = 0x7C000450,
   PPC_sync = 0x7C0004AC,
+  // isync — execution synchronization. Discards prefetched instructions and
+  // forces a refetch+reexecute of everything past the barrier; prevents
+  // speculative bypass. Used for Spectre v1 mitigation in speculationBarrier.
+  // Encoding verified against binutils: bytes `2c 01 00 4c` (LE) = 0x4C00012C.
+  PPC_isync = 0x4C00012C,
   PPC_trap = 0x7FE00008,
   PPC_tw = 0x7C000008,
   PPC_twi = 0x0C000000,
@@ -1985,6 +1990,7 @@ class Assembler : public AssemblerShared {
   BufferOffset as_eieio();
   BufferOffset as_lwsync();
   BufferOffset as_sync();
+  BufferOffset as_isync();
 
   // Traps.
   BufferOffset as_tw(uint8_t to, Register ra, Register rb);

@@ -343,6 +343,11 @@ BufferOffset Assembler::as_sync() {
   return writeInst(PPC_sync);
 }
 
+BufferOffset Assembler::as_isync() {
+  spew("isync");
+  return writeInst(PPC_isync);
+}
+
 // Branch and jump instructions.
 BufferOffset Assembler::as_b(JOffImm26 off, BranchAddressType bat, LinkBit lb) {
   return as_b(off.encode(), bat, lb);

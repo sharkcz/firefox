@@ -1612,7 +1612,16 @@ template void MacroAssembler::storeUnboxedValue(
 
 void MacroAssembler::comment(const char* msg) {}
 
-void MacroAssembler::speculationBarrier() { MOZ_CRASH(); }
+void MacroAssembler::speculationBarrier() {
+  // isync provides execution synchronization: discards prefetched
+  // instructions and forces a refetch+reexecute past the barrier.
+  // No instruction following isync may begin (architecturally) until
+  // isync completes, blocking speculative bypass — exactly the
+  // Spectre v1 guarantee needed after a C call returns a value that
+  // may influence subsequent loads. Reachable from shared
+  // CodeGenerator under JitOptions.spectreJitToCxxCalls.
+  as_isync();
+}
 
 void MacroAssembler::atomicPause() { nop(); }
 
