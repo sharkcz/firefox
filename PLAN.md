@@ -398,7 +398,7 @@ Five sequential critical-review passes by independent agents over the full PPC64
 
 **Latent bugs (unreachable today but will fire if exercised):**
 
-9. **`as_addic_rc`, `as_subfic_rc`, `as_mulli_rc` corrupt the immediate field.** `Assembler-ppc64.cpp:932-940` (`DEF_ALUI` macro) ORs `0x1` into D-form ops to "set Rc". D-form has no Rc bit at LSB — that bit is part of the immediate. `addic.` is a separate opcode (`0x34000000`); `subfic` and `mulli` have **no** Rc form. Fix: delete `as_subfic_rc`/`as_mulli_rc`; reimplement `as_addic_rc` against a new `PPC_addic_dot = 0x34000000`.
+9. ~~**`as_addic_rc`, `as_subfic_rc`, `as_mulli_rc` corrupt the immediate field.**~~ **FIXED 2026-04-18.** `as_subfic_rc` / `as_mulli_rc` declarations deleted (no ISA encoding for them). `as_addic_rc` reimplemented against new `PPC_addic_dot = 0x34000000` (separate primary opcode 13). Encoding verified against binutils. The same patch renamed `PPC_andi`/`PPC_andis` → `PPC_andi_dot`/`PPC_andis_dot` since opcodes 28/29 are always record-form (the LOW item below is therefore also closed).
 
 10. **`xs_bcl_always` doesn't mask sign-extended `off`.** `Assembler-ppc64.cpp:1810-1814` ORs an `int16_t` into the instruction word; negative values clobber BO/BI/hint bits. Currently no callers. Fix: `((uint16_t)off & 0xFFFC) | 0x01`, plus drop the unused `lkb` param.
 
@@ -450,7 +450,7 @@ Five sequential critical-review passes by independent agents over the full PPC64
   - `mulInt64x2` upfront stash: `:5094-5111`.
 - **Spew cosmetics:** `mcrfs/mtfsfi/mtcrf` render integers where binutils uses `cr<n>`/hex.
 - **Redundant `DEF_VMX_UNARY2` macro** identical to `DEF_VMX_UNARY`. `Assembler-ppc64.cpp:1690-1747`.
-- **`PPC_andi`/`PPC_andis` enum names misleading** — they always emit the record form (`andi.`/`andis.`); the non-record forms don't exist. Fix: rename to `PPC_andi_dot`/`PPC_andis_dot`.
+- ~~**`PPC_andi`/`PPC_andis` enum names misleading**~~ **FIXED 2026-04-18** as part of HIGH-9. Renamed to `PPC_andi_dot`/`PPC_andis_dot`.
 - **Inline `bcl 20,31,$+4` (`0x42800005`) at `Assembler-ppc64.cpp:2202`** should reuse `xs_bcl_always` for consistency (and would automatically pick up the H2 fix above).
 - **`bailout()` emits an extra unconditional jump-then-retarget.** `CodeGenerator-ppc64.cpp:89-93`. Minor code-size.
 - **`visitWasmSelect` int path** doesn't explicitly handle wasm `anyref` (64-bit) routed through the Int32 branch. `CodeGenerator-ppc64.cpp:1943`. Fragile.
