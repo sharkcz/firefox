@@ -127,7 +127,10 @@ void MoveEmitterPPC64::completeCycle(const MoveOperand& from,
 
 void MoveEmitterPPC64::emit(const MoveResolver& moves) {
   if (moves.numCycles()) {
-    static_assert(SpillSlotSize == 16 || SpillSlotSize == 8);
+    // SpillSlotSize must be wide enough for the widest cycled value
+    // (SIMD128 = 16 bytes). The stride below assumes the same. See
+    // Architecture-ppc64.h for the rationale.
+    static_assert(SpillSlotSize == 16);
     masm.reserveStack(moves.numCycles() * SpillSlotSize);
     pushedAtCycle_ = masm.framePushed();
   }
@@ -139,7 +142,9 @@ void MoveEmitterPPC64::emit(const MoveResolver& moves) {
 
 Address MoveEmitterPPC64::cycleSlot(uint32_t slot, uint32_t subslot) const {
   int32_t offset = masm.framePushed() - pushedAtCycle_;
-  return Address(StackPointer, offset + slot * sizeof(double) + subslot);
+  // Stride must match the per-cycle reservation in emit(); using a
+  // narrower stride causes adjacent SIMD128 slots to overlap.
+  return Address(StackPointer, offset + slot * SpillSlotSize + subslot);
 }
 
 int32_t MoveEmitterPPC64::getAdjustedOffset(const MoveOperand& operand) {

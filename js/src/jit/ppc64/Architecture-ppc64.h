@@ -291,11 +291,17 @@ class FloatRegisters {
   }
 };
 
-// SpillSlotSize must stay at 8 for PPC64. Changing to 16 breaks the entire
-// stack frame layout and bailout recovery (all slot offsets change).
-// SIMD128 cycle breaking in MoveEmitter uses storeUnalignedSimd128 which
-// handles the 16-byte size internally via the stack reservation logic.
-static const uint32_t SpillSlotSize = sizeof(double);
+// Sized to fit the widest register class (Simd128 = 16 bytes). Anything
+// smaller would (a) under-reserve in MoveEmitter::emit() so a SIMD128
+// cycle break overruns its slot by 8 bytes, and (b) have adjacent slots
+// overlap in cycleSlot() with the same 8-byte stride. Cross-checked
+// against ARM64 / x86-shared / ARM, all of which use the same idiom.
+// SpillSlotSize is consumed only by MoveEmitter and is not part of the
+// JIT frame layout (verified: no Bailouts/Snapshots/JSJitFrame/Recover
+// references), so widening it here is a localised change.
+static const uint32_t SpillSlotSize =
+    std::max(sizeof(Registers::RegisterContent),
+             sizeof(FloatRegisters::RegisterContent));
 
 // PPC64 ELFv2 ABI: the callee saves LR at [caller_SP+16], CR at
 // [caller_SP+8], and may save TOC at [caller_SP+24]. Reserve 32 bytes
