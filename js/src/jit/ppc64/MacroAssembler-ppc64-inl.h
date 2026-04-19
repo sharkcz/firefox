@@ -5539,24 +5539,40 @@ void MacroAssembler::subInt32x4(FloatRegister lhs, FloatRegister rhs, FloatRegis
 void MacroAssembler::swizzleInt8x16(FloatRegister lhs, FloatRegister rhs,
                                     FloatRegister dest) {
   // Wasm i8x16.swizzle: result[i] = (rhs[i] < 16) ? lhs[rhs[i]] : 0.
-  // PPC64 LE: ctrl = vsububs(splat(31), rhs) → max(0, 31-rhs).
-  //   valid (rhs 0-15): ctrl=31-rhs (16-31) → vperm selects VRB[15-rhs] = Wasm lane rhs
-  //   OOB (rhs 16-31): ctrl=31-rhs (0-15) → vperm selects VRA[x] = zero
-  //   OOB (rhs ≥ 32): ctrl=0 → vperm selects VRA[0] = zero
-  // Verified empirically with C test on PPC64 LE hardware.
+  // Strategy without a separate "zero source" register:
+  //   1. mask = vcmpgtub(splat(16), rhs) — 0xFF where rhs < 16, else 0.
+  //      Stash to red zone (-16(r1)) since the only Simd128 scratch we
+  //      have is needed below for ctrl.
+  //   2. ctrl = vsububs(splat(15), rhs) — max(0, 15-rhs).
+  //   3. dest = vperm(lhs, lhs, ctrl) — bytes from lhs (bogus where
+  //      ctrl was clamped to 0; will be masked off).
+  //   4. dest = dest & mask — zero the bogus positions.
   ScratchSimd128Scope scratch(*this);
-  UseScratchRegisterScope temps(asMasm());
-  Register tmp = temps.Acquire();
-  movePtr(ImmWord(0x1F1F1F1F), tmp);
-  splatX4(tmp, scratch);
-  as_xxlor_vsr(32, rhs.encoding(), rhs.encoding());   // VR0=rhs
-  as_xxlor_vsr(33, scratch.encoding(), scratch.encoding()); // VR1=splat(31)
-  as_vsububs(2, 1, 0);                                // VR2=ctrl=max(0,31-rhs)
-  ZeroSimd128(*this, scratch);
-  as_xxlor_vsr(32, scratch.encoding(), scratch.encoding()); // VR0=zero
-  as_xxlor_vsr(33, lhs.encoding(), lhs.encoding());   // VR1=data
-  as_vperm(0, 0, 1, 2);                               // VR0=vperm(zero, data, ctrl)
-  as_xxlor_vsr(dest.encoding(), 32, 32);               // dest=result
+  {
+    UseScratchRegisterScope temps(asMasm());
+    Register tmp = temps.Acquire();
+    movePtr(ImmWord(0x10101010), tmp);
+    splatX4(tmp, scratch);
+  }
+  as_vcmpgtub(scratch.encoding() & 31,
+              scratch.encoding() & 31,
+              rhs.encoding() & 31);
+  storeUnalignedSimd128(scratch, Address(StackPointer, -16));
+  {
+    UseScratchRegisterScope temps(asMasm());
+    Register tmp = temps.Acquire();
+    movePtr(ImmWord(0x0F0F0F0F), tmp);
+    splatX4(tmp, scratch);
+  }
+  as_vsububs(scratch.encoding() & 31,
+             scratch.encoding() & 31,
+             rhs.encoding() & 31);
+  as_vperm(dest.encoding() & 31,
+           lhs.encoding() & 31,
+           lhs.encoding() & 31,
+           scratch.encoding() & 31);
+  loadUnalignedSimd128(Address(StackPointer, -16), scratch);
+  as_xxland(dest, dest, scratch);
 }
 // More x86_shared 3-arg SIMD stubs
 
