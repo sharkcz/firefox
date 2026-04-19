@@ -2500,13 +2500,22 @@ void Assembler::ToggleCall(CodeLocationLabel inst_, bool enabled) {
 
   MOZ_ASSERT(i0->encode() == (PPC_mfspr | (r0.code() << 21) | PPC_SPR(spr_lr)));
 
+  // ToggleCall is idempotent across the same `enabled` value: re-enabling
+  // an already-enabled site (or re-disabling a disabled one) is a no-op.
+  // Mozilla's debugger machinery may legitimately toggle the same call site
+  // multiple times in the same direction (e.g. setting both a breakpoint
+  // and a frame.onStep on the same script).
+  Register scratch = Register::FromCode((i2->encode() >> 21) & 0x1f);
+  uint32_t mtctr = PPC_mtspr | (scratch.code() << 21) | PPC_SPR(spr_ctr);
+  uint32_t bctrl = (uint32_t)PPC_bctr | (uint32_t)LinkB;
   if (enabled) {
-    MOZ_ASSERT(i8->encode() == NopInst);
-    MOZ_ASSERT(i9->encode() == NopInst);
-    Register scratch = Register::FromCode((i2->encode() >> 21) & 0x1f);
-    i8->setData(PPC_mtspr | (scratch.code() << 21) | PPC_SPR(spr_ctr));
-    i9->setData((uint32_t)PPC_bctr | (uint32_t)LinkB);
+    MOZ_ASSERT(i8->encode() == NopInst || i8->encode() == mtctr);
+    MOZ_ASSERT(i9->encode() == NopInst || i9->encode() == bctrl);
+    i8->setData(mtctr);
+    i9->setData(bctrl);
   } else {
+    MOZ_ASSERT(i8->encode() == NopInst || i8->encode() == mtctr);
+    MOZ_ASSERT(i9->encode() == NopInst || i9->encode() == bctrl);
     i8->setData(NopInst);
     i9->setData(NopInst);
   }
