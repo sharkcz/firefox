@@ -10387,7 +10387,7 @@ void BaseCompiler::emitDotI8x16I7x16AddS() {
   RegV128 rsd = popV128();
   RegV128 rs0, rs1;
   pop2xV128(&rs0, &rs1);
-#    if defined(JS_CODEGEN_ARM64)
+#    if defined(JS_CODEGEN_ARM64) || defined(JS_CODEGEN_PPC64)
   RegV128 temp = needV128();
   masm.dotInt8x16Int7x16ThenAdd(rs0, rs1, rsd, temp);
   freeV128(temp);

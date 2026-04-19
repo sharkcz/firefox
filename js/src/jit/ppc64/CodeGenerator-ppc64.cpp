@@ -2414,7 +2414,7 @@ void CodeGenerator::visitWasmTernarySimd128(LWasmTernarySimd128* ins) {
     case wasm::SimdOp::I32x4RelaxedDotI8x16I7x16AddS:
       MOZ_ASSERT(dest == v2);
       masm.dotInt8x16Int7x16ThenAdd(v0, v1, v2,
-                                    ScratchSimd128Reg);
+                                    ToFloatRegister(ins->temp0()));
       break;
     case wasm::SimdOp::F32x4RelaxedMadd:
       MOZ_ASSERT(dest == v2);

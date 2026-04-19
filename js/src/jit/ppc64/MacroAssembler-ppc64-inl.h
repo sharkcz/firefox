@@ -4980,21 +4980,17 @@ void MacroAssembler::pseudoMaxFloat64x2(FloatRegister lhs, FloatRegister rhs,
 
 void MacroAssembler::dotInt8x16Int7x16(FloatRegister lhs, FloatRegister rhs,
                                        FloatRegister dest) {
-  // result[k] = lhs[2k]*rhs[2k] + lhs[2k+1]*rhs[2k+1] for k=0..7
-  // vmulesb/vmulosb give even/odd byte products as i16; sum = adjacent
-  // pairs. Keep both products in VR space and add inline rather than
-  // round-tripping each through dest + a scratch128 + addInt16x8
-  // (which would re-stage everything via VR0/VR1). Saves 4 insns vs the
-  // previous 10-insn version.
-  //
-  // Stage operands into VR2/VR3 once; the writes are read-only after,
-  // so dest-aliasing of lhs or rhs is naturally handled.
-  as_xxlor_vsr(34, lhs.encoding(), lhs.encoding());  // VR2 = lhs
-  as_xxlor_vsr(35, rhs.encoding(), rhs.encoding());  // VR3 = rhs
-  as_vmulesb(0, 2, 3);                                // VR0 = even products (i16)
-  as_vmulosb(1, 2, 3);                                // VR1 = odd products (i16)
-  as_vadduhm(0, 0, 1);                                // VR0 = pairwise sums (i16x8)
-  as_xxlor_vsr(dest.encoding(), 32, 32);              // dest = VR0
+  // result[k] = lhs[2k]*rhs[2k] + lhs[2k+1]*rhs[2k+1] for k=0..7.
+  // vmulesb/vmulosb produce even/odd byte products as i16 in matching
+  // halfword lanes; vadduhm sums them pairwise.
+  ScratchSimd128Scope scratch(*this);
+  uint8_t l = lhs.encoding() & 31;
+  uint8_t r = rhs.encoding() & 31;
+  uint8_t d = dest.encoding() & 31;
+  uint8_t s = scratch.encoding() & 31;
+  as_vmulesb(s, l, r);
+  as_vmulosb(d, l, r);
+  as_vadduhm(d, s, d);
 }
 
 void MacroAssembler::ceilFloat32x4(FloatRegister src, FloatRegister dest) {
@@ -5104,25 +5100,41 @@ void MacroAssembler::dotInt8x16Int7x16ThenAdd(FloatRegister lhs,
                                                FloatRegister rhs,
                                                FloatRegister dest,
                                                FloatRegister temp) {
-  // dot_then_add(lhs, rhs, dest) using temp as scratch.
-  // Use VR space to avoid f0 clobbering chains.
-  as_xxlor_vsr(34, lhs.encoding(), lhs.encoding());
-  as_xxlor_vsr(35, rhs.encoding(), rhs.encoding());
-  as_vmulesb(4, 2, 3);  // VR4 = even byte products
-  as_vmulosb(5, 2, 3);  // VR5 = odd byte products
-  as_vadduhm(2, 4, 5);  // VR2 = i16 dot
-  // Pairwise i16→i32: multiply by splat(1) hw
-  UseScratchRegisterScope temps(asMasm());
-  Register tmp = temps.Acquire();
-  movePtr(ImmWord(1), tmp);
-  splatX8(tmp, ScratchSimd128Reg);
-  as_xxlor_vsr(35, ScratchSimd128Reg.encoding(), ScratchSimd128Reg.encoding());
-  as_vmulesh(4, 2, 3);
-  as_vmulosh(5, 2, 3);
-  as_vadduwm(2, 4, 5);  // VR2 = i32 pairwise sums
-  // Add to dest
-  as_xxlor_vsr(ScratchSimd128Reg.encoding(), 34, 34);
-  addInt32x4(dest, ScratchSimd128Reg, dest);
+  // dest += pairwise_widen_i16_to_i32(dot_i8x16(lhs, rhs)).
+  // Avoid VR-staging entirely: keep the i16x8 dot in `temp`, recompute
+  // splat_hw(1) in scratch, and stack-spill dest's original accumulator
+  // so we can use dest as a working register for the i32 partials.
+  ScratchSimd128Scope scratch(*this);
+  uint8_t l = lhs.encoding() & 31;
+  uint8_t r = rhs.encoding() & 31;
+  uint8_t d = dest.encoding() & 31;
+  uint8_t s = scratch.encoding() & 31;
+  uint8_t t = temp.encoding() & 31;
+
+  // Step 1: i16x8 dot = vadduhm(vmulesb(lhs,rhs), vmulosb(lhs,rhs)) → temp.
+  as_vmulesb(s, l, r);
+  as_vmulosb(t, l, r);
+  as_vadduhm(t, s, t);
+
+  // Spill original accumulator before clobbering dest as a product temp.
+  storeUnalignedSimd128(dest, Address(StackPointer, -16));
+
+  // Step 2: splat_hw(1) → scratch.
+  {
+    UseScratchRegisterScope temps(asMasm());
+    Register tmp = temps.Acquire();
+    movePtr(ImmWord(1), tmp);
+    splatX8(tmp, scratch);
+  }
+
+  // Step 3: pairwise widen i16→i32 = vadduwm(vmulesh(dot,1), vmulosh(dot,1)).
+  as_vmulesh(d, t, s);
+  as_vmulosh(s, t, s);
+  as_vadduwm(d, d, s);
+
+  // Step 4: dest += original accumulator.
+  loadUnalignedSimd128(Address(StackPointer, -16), scratch);
+  as_vadduwm(d, d, s);
 }
 
 // Additional SIMD stubs (arm64-only and x86/x64 patterns)

@@ -858,9 +858,13 @@ void LIRGenerator::visitWasmTernarySimd128(MWasmTernarySimd128* ins) {
   // useRegisterAtStart trips the allocator's "*def->output() != alloc"
   // assertion in RegisterAllocator.cpp because v0/v1 may then share
   // the slot with the output.
+  LDefinition temp0 = LDefinition::BogusTemp();
+  if (ins->simdOp() == wasm::SimdOp::I32x4RelaxedDotI8x16I7x16AddS) {
+    temp0 = tempSimd128();
+  }
   auto* lir = new (alloc()) LWasmTernarySimd128(
       useRegister(ins->v0()), useRegister(ins->v1()),
-      useRegisterAtStart(ins->v2()), LDefinition::BogusTemp(),
+      useRegisterAtStart(ins->v2()), temp0,
       ins->simdOp());
   // The PPC64 visitor (CodeGenerator-ppc64.cpp:visitWasmTernarySimd128)
   // emits the FMA / DOT_THEN_ADD chain with v2 as the implicit
