@@ -5645,19 +5645,17 @@ void MacroAssembler::subSatInt8x16(FloatRegister lhs, FloatRegister rhs, FloatRe
 
 void MacroAssembler::widenDotInt16x8(FloatRegister lhs, FloatRegister rhs,
                                      FloatRegister dest) {
-  // i32x4.dot_i16x8_s: result[k] = lhs[2k]*rhs[2k] + lhs[2k+1]*rhs[2k+1]
-  // vmulesh gives even-indexed (BE) i16 products as i32.
-  // vmulosh gives odd-indexed (BE) i16 products as i32.
-  // Adding gives the dot product of adjacent pairs.
-  // Save operands to VR2/VR3 to handle dest==lhs or dest==rhs aliasing.
-  const uint8_t VR0 = 32, VR1 = 33, VR2 = 34, VR3 = 35;
-  as_xxlor_vsr(VR2, lhs.encoding(), lhs.encoding());
-  as_xxlor_vsr(VR3, rhs.encoding(), rhs.encoding());
-  as_vmulesh(0, 2, 3);
-  as_xxlor_vsr(VR1, VR0, VR0);  // VR1 = vmulesh result
-  as_vmulosh(0, 2, 3);           // VR0 = vmulosh result
-  as_vadduwm(0, 1, 0);           // VR0 = VR1 + VR0
-  as_xxlor_vsr(dest.encoding(), VR0, VR0);
+  // i32x4.dot_i16x8_s: result[k] = lhs[2k]*rhs[2k] + lhs[2k+1]*rhs[2k+1].
+  // vmulesh + vmulosh produce even/odd 32-bit products in matching word
+  // lanes; vadduwm sums them per lane.
+  ScratchSimd128Scope scratch(*this);
+  uint8_t l = lhs.encoding() & 31;
+  uint8_t r = rhs.encoding() & 31;
+  uint8_t d = dest.encoding() & 31;
+  uint8_t s = scratch.encoding() & 31;
+  as_vmulesh(s, l, r);
+  as_vmulosh(d, l, r);
+  as_vadduwm(d, s, d);
 }
 
 
