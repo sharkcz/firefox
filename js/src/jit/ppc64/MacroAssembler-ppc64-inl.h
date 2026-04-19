@@ -3192,11 +3192,9 @@ FaultingCodeOffset MacroAssembler::storeUnalignedSimd128(
 // ===============================================================
 // SIMD operations
 
-// Phase 2: Simd128 lives in VR-namespace (VSR32-63), so VMX ops can
-// address Simd128 FloatRegisters directly with no staging. Encoding is
-// 32-63; the VMX VR field is 5-bit (0-31), so we mask with `& 31`.
-// Saves the 4-insn VR-staging round-trip the OLD code paid because
-// Simd128 was in FPR-namespace which VMX couldn't address.
+// Simd128 lives in VR-namespace (VSR32-63), so VMX ops address Simd128
+// FloatRegisters directly with no staging. Encoding is 32-63; the VMX
+// VR field is 5-bit (0-31), so we mask with `& 31`.
 typedef void (*VmxBinaryFn)(Assembler&, uint8_t, uint8_t, uint8_t);
 
 static void EmitVmxBinary(MacroAssembler& masm, VmxBinaryFn vmxOp,
@@ -3214,8 +3212,7 @@ static void EmitVmxBinary(MacroAssembler& masm, VmxBinaryFn vmxOp,
     a.as_##vmxInst(vrt, vra, vrb);                             \
   }
 
-// Phase 2: emit op directly on Simd128 dest, then xxlnor in place.
-// Saves the 4-insn VR-staging round-trip; only the xxlnor remains.
+// Emit op directly on Simd128 dest, then xxlnor in place.
 template <typename VmxBinaryFnT>
 static void EmitVmxBinaryNot(MacroAssembler& masm, VmxBinaryFnT vmxOp,
                              FloatRegister lhs, FloatRegister rhs,
@@ -3276,7 +3273,7 @@ static void EmitVmxCompare(MacroAssembler& masm, Assembler::Condition cond,
 }
 
 
-// Phase 2: emit ternary VMX op directly on Simd128 regs, no staging.
+// Emit ternary VMX op directly on Simd128 regs, no staging.
 typedef void (*VmxTernaryFn)(Assembler&, uint8_t, uint8_t, uint8_t, uint8_t);
 
 static void EmitVmxTernary(MacroAssembler& masm, VmxTernaryFn vmxOp,
@@ -3289,7 +3286,7 @@ static void EmitVmxTernary(MacroAssembler& masm, VmxTernaryFn vmxOp,
         c.encoding() & 31);
 }
 
-// Phase 2: emit unary VMX op directly on Simd128 regs, no staging.
+// Emit unary VMX op directly on Simd128 regs, no staging.
 typedef void (*VmxUnaryFn)(Assembler&, uint8_t, uint8_t);
 
 static void EmitVmxUnary(MacroAssembler& masm, VmxUnaryFn vmxOp,
@@ -3674,7 +3671,7 @@ void MacroAssembler::shuffleInt8x16(const uint8_t lanes[16], FloatRegister lhs,
     }
   }
   loadConstantSimd128(SimdConstant::CreateX16(ctrl), scratch);
-  // Phase 2: vperm directly on Simd128 regs.
+  // vperm directly on Simd128 regs.
   as_vperm(dest.encoding() & 31,
            lhs.encoding() & 31,
            rhs.encoding() & 31,
@@ -3764,9 +3761,9 @@ void MacroAssembler::concatAndRightShiftSimd128(FloatRegister lhs,
     return;
   }
   // vsldoi VRT,VRA,VRB,SH: result[i] = (VRA||VRB)[SH+i]
-  // Phase 2: emit vsldoi directly on Simd128 regs (VRA = lhs = high
-  // part, VRB = rhs = low part). The VMX emitter masks `& 31`
-  // internally to extract the 5-bit VR field from the Simd128 encoding.
+  // Emit vsldoi directly on Simd128 regs (VRA = lhs = high part, VRB =
+  // rhs = low part). The VMX emitter masks `& 31` internally to extract
+  // the 5-bit VR field from the Simd128 encoding.
   as_vsldoi(dest, lhs, rhs, shift);
 }
 
@@ -3800,9 +3797,9 @@ void MacroAssembler::rightShiftSimd128(Imm32 count, FloatRegister src,
 void MacroAssembler::zeroExtend8x16To16x8(FloatRegister src, FloatRegister dest) {
   // Unsigned widen low: interleave low bytes with zero bytes.
   // On LE, vmrglb(zero, src) interleaves the low 8 bytes of src with zeros.
-  // Phase 2: emit directly. Use ScratchSimd128Reg as the zero. Order
-  // matters: read src into the merge BEFORE writing dest (which might
-  // alias src). vmrglb reads vra+vrb, writes vrt — single-cycle issue.
+  // Use ScratchSimd128Reg as the zero. Order matters: read src into the
+  // merge BEFORE writing dest (which might alias src). vmrglb reads
+  // vra+vrb, writes vrt — single-cycle issue.
   ScratchSimd128Scope zero(*this);
   as_xxlxor(zero, zero, zero);
   as_vmrglb(dest.encoding() & 31,
@@ -4152,11 +4149,10 @@ void MacroAssembler::unsignedAverageInt16x8(FloatRegister lhs,
 
 // abs(x) = max(x, -x) per signed lane. No vabs{b,h,w,d} exists in any ISA.
 // vneg{w,d} exists only on POWER9.
-// Phase 2: Simd128 lives in VR-namespace, so VMX ops emit directly on
-// dest/src without staging. We use ScratchSimd128Reg as a temp for -src.
-// Order matters: compute -src into temp first (reads src), then
-// max(src, temp) into dest (reads src + temp, writes dest). Safe even
-// when dest == src because src is read before dest is written by vmaxsX.
+// We use ScratchSimd128Reg as a temp for -src. Order matters: compute
+// -src into temp first (reads src), then max(src, temp) into dest (reads
+// src + temp, writes dest). Safe even when dest == src because src is
+// read before dest is written by vmaxsX.
 
 void MacroAssembler::absInt8x16(FloatRegister src, FloatRegister dest) {
   ScratchSimd128Scope tmp(*this);
@@ -4541,10 +4537,10 @@ void MacroAssembler::absFloat64x2(FloatRegister src, FloatRegister dest) {
 // When dest == src we stash src and the even product to the 288-byte ELFv2
 // red zone and rebuild splat(1).
 //
-// (The previous implementation routed through hardcoded VR1/VR2/VR3 via
-// xxlor_vsr — fast but stomped allocator-managed VRs and silently corrupted
-// any live wasm v128 the allocator placed there. See PLAN.md "Phase 2.1
-// stragglers found by full-port audit".)
+// (Earlier implementations of these helpers routed through hardcoded
+// VR1/VR2/VR3 via xxlor_vsr — faster but stomped allocator-managed VRs
+// and silently corrupted any live wasm v128 the allocator had placed
+// there. ScratchSimd128Reg + red-zone stash is the safe contract.)
 // Always-safe pattern: stash src to red zone so dest can be freely overwritten,
 // stash even to red zone after first vmul so we can rebuild splat(1) for the
 // second vmul. NB: splatX{8,16} clobbers its source GPR, so we must reload
@@ -4616,10 +4612,11 @@ static void ExtractLow32x4Lanes(MacroAssembler& masm, FloatRegister src,
 }
 
 // fcfid / fcfidu are X-form scalar FP instructions that only encode 5-bit
-// FRT/FRB fields. After Phase 2.1, Simd128 regs have encoding 32-63 — using
-// them directly would corrupt the opcode bits. Bridge each lane's i64→f64
-// conversion through ScratchDoubleReg (FPR f0, encoding 0), then move to
-// the Simd128 destination via xxlor (XX3-form, full 6-bit addressable).
+// FRT/FRB fields. Simd128 regs have encoding 32-63 in our register layout,
+// so passing them directly would corrupt the opcode bits. Bridge each
+// lane's i64→f64 conversion through ScratchDoubleReg (FPR f0, encoding 0),
+// then move to the Simd128 destination via xxlor (XX3-form, full 6-bit
+// addressable).
 void MacroAssembler::convertInt32x4ToFloat64x2(FloatRegister src,
                                                 FloatRegister dest) {
   ScratchSimd128Scope scratch(*this);
@@ -4666,12 +4663,13 @@ void MacroAssembler::truncSatFloat32x4ToInt32x4(FloatRegister src, FloatRegister
   as_xxland(dest, dest, scratch);   // zero NaN lanes
 }
 
-// fctiwz / fcmpu / fctiduz are X-form scalar FP instructions; under Phase
-// 2.1 they corrupt the opcode if emitted on a Simd128 reg (encoding 32+).
-// Bridge through ScratchDoubleReg (FPR f0) for the conversion. Extract
-// both lanes' GPR results before writing dest so that dest == src is
-// safe — replaceLaneInt32x4 internally uses ScratchSimd128, so we cannot
-// stash src in v0 across the per-lane work.
+// fctiwz / fcmpu / fctiduz are X-form scalar FP instructions that only
+// encode 5-bit FRT/FRB fields, so emitting them on a Simd128 reg
+// (encoding 32+) would corrupt the opcode. Bridge through
+// ScratchDoubleReg (FPR f0) for the conversion. Extract both lanes' GPR
+// results before writing dest so that dest == src is safe —
+// replaceLaneInt32x4 internally uses ScratchSimd128, so we cannot stash
+// src in v0 across the per-lane work.
 void MacroAssembler::truncSatFloat64x2ToInt32x4(FloatRegister src,
                                          FloatRegister dest,
                                          FloatRegister temp) {

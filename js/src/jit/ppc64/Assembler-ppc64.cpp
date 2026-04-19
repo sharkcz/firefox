@@ -649,10 +649,9 @@ static uint32_t DForm(uint32_t op, FloatRegister frt, Register ra,
 // XX-form encoders. Each form has its own X-bit positions (per ISA v3.0B
 // section 1.6.1). All take uint32_t encodings (0-63) so they correctly
 // emit the high bit for VSR32-63. FloatRegister.encoding() returns 0-31
-// today (Single, Double, and Simd128 kinds all share FPR encoding 0-31),
-// so the high-bit terms evaluate to 0 and these are NOOPs vs the prior
-// 5-bit-only encoders. Phase 2 (move Simd128 to VR-namespace, encoding
-// 32-63) needs this groundwork.
+// for Single/Double (= VSR0-31 = FPR namespace) and 32-63 for Simd128
+// (= VSR32-63 = VR namespace) — so a single XX-form encoder addresses
+// the full VSR space.
 
 // XX1-form: T + GPR (RA) + GPR (RB). TX bit at instruction bit 0.
 // Used by lxvx, stxvx, lxvd2x, stxvd2x, mtvsrdd, mtvsrd, mtvsrws, mtvsrwz.
@@ -1602,8 +1601,8 @@ BufferOffset Assembler::as_xxextractuw(FloatRegister xt, FloatRegister xb,
 
 // POWER9 (ISA 3.0). XX1-form-ish: T(5) + UIM8(8) + XO + TX. UIM8 occupies
 // bits 18..11 (a non-standard slot that XX1Form doesn't fit), so encode
-// inline. TX bit at instruction bit 0; xt.encoding() is 0-31 today so
-// TX = 0, but the bit is included for Phase 2.
+// inline. TX bit at instruction bit 0 selects the upper half of VSR
+// space when xt.encoding() is in 32-63 (Simd128).
 BufferOffset Assembler::as_xxspltib(FloatRegister xt, uint8_t imm8) {
   spew("xxspltib\t%3s,%u", xt.name(), imm8);
   uint32_t enc = uint32_t(xt.encoding());
@@ -1614,10 +1613,8 @@ BufferOffset Assembler::as_xxspltib(FloatRegister xt, uint8_t imm8) {
 // --- VMX instructions ---
 
 // VX-form: (4<<26) | VRT<<21 | UIMM<<16 | VRB<<11 | XO
-// VRT/VRB are 5-bit raw VR numbers (0-31). When passed a Simd128
-// FloatRegister whose encoding is in 32-63 (Phase 2 of the SIMD-in-VR
-// move), masking with & 31 maps it back to the VR offset 0-31. NOOP
-// today because all FloatRegister.encoding() returns are 0-31.
+// VRT/VRB are 5-bit raw VR numbers (0-31). Simd128 FloatRegister.encoding()
+// returns 32-63; masking with & 31 maps it back to the VR offset 0-31.
 BufferOffset Assembler::as_vspltb(FloatRegister vrt, FloatRegister vrb,
                                   uint8_t uim) {
   MOZ_ASSERT(uim < 16);
@@ -2330,9 +2327,9 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
     inst[1] = PPC_mfspr | (baseReg << 21) | PPC_SPR(spr_lr);
     inst[2] = PPC_addi | (baseReg << 21) | (baseReg << 16) |
               (displacement & 0xFFFF);
-    // Phase 2: Simd128 dest is in VR-namespace (encoding 32-63). Hint
-    // stores only the low 5 bits (loadFromPoolSimd128 masks); we set TX
-    // unconditionally since PoolLoadSimd128 always targets a Simd128.
+    // Simd128 dest is in VR-namespace (encoding 32-63). Hint stores only
+    // the low 5 bits (loadFromPoolSimd128 masks); we set TX unconditionally
+    // since PoolLoadSimd128 always targets a Simd128.
     constexpr uint32_t kTX = 1u;
     constexpr uint32_t kAxBxTx_xxpermdi = (1u << 2) | (1u << 1) | 1u;
     if (HasPOWER9()) {

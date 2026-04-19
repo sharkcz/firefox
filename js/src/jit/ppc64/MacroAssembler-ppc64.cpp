@@ -480,12 +480,12 @@ void MacroAssembler::PushRegsInMask(LiveRegisterSet set) {
     storePtr(*iter, Address(StackPointer, diff));
   }
 
-  // Phase 2: natural per-kind slot — 8 bytes for Single/Double via stfd,
-  // 16 bytes for Simd128 via stxvx. RegisterDump::FPUArray is sized
-  // 32 × 8 = 256 bytes (sizeof(RegisterContent) is now 8 — v128 dropped),
-  // so f_K's stfd slot lands at the right offset. Bailout AllRegs
-  // excludes Simd128 (Ion has no SIMD live), so the FP region in bailout
-  // frames is strictly Float-only.
+  // Natural per-kind slot — 8 bytes for Single/Double via stfd, 16 bytes
+  // for Simd128 via stxvx. RegisterDump::FPUArray is sized 32 × 8 = 256
+  // bytes (sizeof(RegisterContent) is 8 — no v128 in the union), so
+  // f_K's stfd slot lands at the right offset. Bailout AllRegs excludes
+  // Simd128 (Ion has no SIMD live), so the FP region in bailout frames
+  // is strictly Float-only.
   for (FloatRegisterBackwardIterator iter(set.fpus().reduceSetForPush());
        iter.more(); ++iter) {
     FloatRegister reg = *iter;
@@ -511,7 +511,7 @@ void MacroAssembler::PopRegsInMaskIgnore(LiveRegisterSet set,
     }
   }
 
-  // Phase 2: natural per-kind slot. See PushRegsInMask comment.
+  // Natural per-kind slot. See PushRegsInMask comment.
   for (FloatRegisterBackwardIterator iter(set.fpus().reduceSetForPush());
        iter.more(); ++iter) {
     FloatRegister reg = *iter;
@@ -1017,7 +1017,7 @@ void MacroAssembler::storeRegsInMask(LiveRegisterSet set, Address dest,
   }
   MOZ_ASSERT(diffG == 0);
 
-  // Phase 2: natural per-kind slot. See PushRegsInMask comment.
+  // Natural per-kind slot. See PushRegsInMask comment.
   for (FloatRegisterBackwardIterator iter(fpuSet); iter.more(); ++iter) {
     FloatRegister reg = *iter;
     diffF -= reg.size();
@@ -3186,9 +3186,9 @@ void MacroAssemblerPPC64Compat::wasmLoadImpl(
     case Scalar::Float64:
       if (access.isZeroExtendSimd128Load() || access.isSplatSimd128Load() ||
           access.isWidenSimd128Load()) {
-        // lfdx is X-form scalar FP — encodes only 5-bit FRT, so under
-        // Phase 2.1 a Simd128 dest (encoding 32+) corrupts the opcode.
-        // Bridge through ScratchDoubleReg (FPR f0, encoding 0).
+        // lfdx is X-form scalar FP — encodes only 5-bit FRT, so a
+        // Simd128 dest (encoding 32+) corrupts the opcode. Bridge
+        // through ScratchDoubleReg (FPR f0, encoding 0).
         ScratchDoubleScope dscratch(asMasm());
         as_lfdx(dscratch, memoryBase, ptr);
         if (access.isZeroExtendSimd128Load()) {

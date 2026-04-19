@@ -379,7 +379,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   // Clobbers SavedScratchRegister (r16) as the PC base register and LR.
   BufferOffset loadFromPoolSimd128(FloatRegister dest,
                                    const SimdConstant& v) {
-    // Phase 2: Simd128 encoding is 32-63; mask to 5 bits for hint.
+    // Simd128 encoding is 32-63; mask to 5 bits for hint.
     // PatchConstantPoolLoad sets TX bit unconditionally for Simd128.
     uint32_t hint = ((uint32_t(dest.encoding()) & 0x1F) << 16) |
                     (uint32_t(PoolLoadSimd128) << 21) | 0xF0000000;
@@ -1412,13 +1412,12 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   // POWER8 non-zero: inline `movePtr + mtvsrd(+xscvspdpn)` path. We do NOT
   // use the bcl-based pool path on POWER8: bcl clobbers LR and corrupts
   // the Return Address Stack, which causes catastrophic mispredicts in
-  // hot FP-constant loops (~200x slowdown observed on cmp-bitselect.js,
-  // see PLAN.md "Phase 5 Investigation Notes" for the postmortem).
+  // hot FP-constant loops (~200x slowdown observed on cmp-bitselect.js).
   //
   // Precondition: must not be called inside an `enterNoPool` region when
   // HasPOWER9() is true (the pool path calls `allocEntry` which asserts
-  // `inhibitPools_ == 0`). Audit-verified (2026-04-18) that no such call
-  // site exists today; the POWER8 inline path is unaffected.
+  // `inhibitPools_ == 0`). Audit-verified that no such call site exists
+  // today; the POWER8 inline path is unaffected.
   void loadConstantDouble(double dp, FloatRegister dest) {
     if (mozilla::IsPositiveZero(dp)) {
       as_xxlxor(dest, dest, dest);

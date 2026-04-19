@@ -268,9 +268,9 @@ class FloatRegisters {
               (1U << FloatRegisters::f26) | (1U << FloatRegisters::f27) |
               (1U << FloatRegisters::f28) | (1U << FloatRegisters::f29) |
               (1U << FloatRegisters::f30) | (1U << FloatRegisters::f31));
-  // Phase 2: Simd128 lives in VR-namespace (VSR32-63 = VR0-VR31). Per
-  // ELFv2 ABI, VR20-VR31 are non-volatile (callee-saved). Their encoding
-  // storage is 20-31 with kind=Simd128.
+  // Simd128 lives in VR-namespace (VSR32-63 = VR0-VR31). Per ELFv2 ABI,
+  // VR20-VR31 are non-volatile (callee-saved). Encoding storage is 20-31
+  // with kind=Simd128.
   static const SetType SimdNonVolatilePhysMask =
       SetType((1U << 20) | (1U << 21) | (1U << 22) | (1U << 23) |
               (1U << 24) | (1U << 25) | (1U << 26) | (1U << 27) |
@@ -292,12 +292,11 @@ class FloatRegisters {
   union RegisterContent {
     float s;
     double d;
-    // Phase 2: no v128 here. Simd128 lives in physically-distinct VRs
-    // (VSR32-63) and never reaches RegisterDump (asserted by
-    // SafepointState; bailout AllRegs excludes Simd128). With v128 in
-    // the union, sizeof(RegisterContent) was 16, forcing PushRegsInMask
-    // to a 16-byte stride that mismatched addressOfRegister's 8-byte
-    // walk via (*iter).size().
+    // No v128 here. Simd128 lives in physically-distinct VRs (VSR32-63)
+    // and never reaches RegisterDump (asserted by SafepointState; bailout
+    // AllRegs excludes Simd128). With v128 in the union, sizeof was 16,
+    // forcing PushRegsInMask to a 16-byte stride that mismatched
+    // addressOfRegister's 8-byte walk via (*iter).size().
   };
 
   static constexpr Encoding encoding(Code c) { return Encoding(c & 31); }
@@ -310,12 +309,12 @@ class FloatRegisters {
   }
 };
 
-// Phase 2: SpillSlotSize must fit the widest register class (Simd128 =
-// 16 bytes). We can't derive from sizeof(FloatRegisters::RegisterContent)
-// anymore — that union is sized for FPRs only (8 bytes after dropping
-// v128), so deriving would under-reserve for Simd128 cycle breaks.
-// SpillSlotSize is consumed only by MoveEmitter and is not part of the
-// JIT frame layout.
+// SpillSlotSize must fit the widest register class (Simd128 = 16 bytes).
+// We can't derive from sizeof(FloatRegisters::RegisterContent) — that
+// union is sized for FPRs only (8 bytes since v128 lives in distinct
+// VRs, not in the FPR union), so deriving would under-reserve for
+// Simd128 cycle breaks. SpillSlotSize is consumed only by MoveEmitter
+// and is not part of the JIT frame layout.
 static const uint32_t SpillSlotSize = 16;
 
 // PPC64 ELFv2 ABI: the callee saves LR at [caller_SP+16], CR at
@@ -439,11 +438,11 @@ struct FloatRegister {
 
   constexpr Encoding encoding() const {
     MOZ_ASSERT(!invalid_);
-    // Phase 2: Simd128 lives in VR-namespace at VSR32-63 (= VR0-31).
-    // Single/Double share FPR namespace at VSR0-31. The unified XX-form
-    // encoders split the result into low-5-bit VRT/VRA/VRB + TX/AX/BX
-    // bits; VMX FloatRegister-taking encoders mask with `& 31` for the
-    // raw VR field. So 32+E flows correctly through both paths.
+    // Simd128 lives in VR-namespace at VSR32-63 (= VR0-31). Single/Double
+    // share FPR namespace at VSR0-31. The unified XX-form encoders split
+    // the result into low-5-bit VRT/VRA/VRB + TX/AX/BX bits; VMX
+    // FloatRegister-taking encoders mask with `& 31` for the raw VR
+    // field. So 32+E flows correctly through both paths.
     return Encoding(encoding_ +
                     (kind_ == FloatRegisters::Simd128 ? 32 : 0));
   }
@@ -461,9 +460,10 @@ struct FloatRegister {
   }
 
   bool aliases(FloatRegister other) const {
-    // Phase 2 partition: {Single, Double} share FPRs (VSR0-31); Simd128
-    // lives in VR-namespace (VSR32-63). FPR f5 (Single/Double encoding 5)
-    // and VR v5 (Simd128 encoding 5) are distinct physical registers.
+    // Register-class partition: {Single, Double} share FPRs (VSR0-31);
+    // Simd128 lives in VR-namespace (VSR32-63). FPR f5 (Single/Double
+    // encoding 5) and VR v5 (Simd128 encoding 5) are distinct physical
+    // registers.
     if (encoding_ != other.encoding_) return false;
     bool selfSimd = (kind_ == FloatRegisters::Simd128);
     bool otherSimd = (other.kind_ == FloatRegisters::Simd128);
