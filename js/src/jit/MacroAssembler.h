@@ -3621,7 +3621,7 @@ class MacroAssembler : public MacroAssemblerSpecific {
 
   inline void dotInt8x16Int7x16ThenAdd(FloatRegister lhs, FloatRegister rhs,
                                        FloatRegister dest)
-      DEFINED_ON(x86_shared, ppc64);
+      DEFINED_ON(x86_shared);
 
   inline void dotInt8x16Int7x16ThenAdd(FloatRegister lhs, FloatRegister rhs,
                                        FloatRegister dest, FloatRegister temp)

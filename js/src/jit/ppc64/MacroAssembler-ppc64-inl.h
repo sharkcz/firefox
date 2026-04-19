@@ -5452,34 +5452,6 @@ void MacroAssembler::divFloat32x4(FloatRegister lhs, FloatRegister rhs,
   as_xvdivsp(dest, lhs, rhs);
 }
 
-void MacroAssembler::dotInt8x16Int7x16ThenAdd(FloatRegister lhs, FloatRegister rhs, FloatRegister dest) {
-  // dot_then_add(lhs, rhs, dest) = pairwise_widen_sum(i16x8.dot(lhs, rhs)) + dest.
-  // Compute dot → VR2, then pairwise add → VR3, then add to dest.
-  // Using VR space to avoid f0 clobbering chains.
-  // Step 1: i16x8 dot product via vmulesb+vmulosb
-  as_xxlor_vsr(34, lhs.encoding(), lhs.encoding());  // VR2 = lhs
-  as_xxlor_vsr(35, rhs.encoding(), rhs.encoding());  // VR3 = rhs
-  as_vmulesb(4, 2, 3);  // VR4 = even products (i16)
-  as_vmulosb(5, 2, 3);  // VR5 = odd products (i16)
-  // VR2 = dot = even + odd
-  as_vadduhm(2, 4, 5);
-  // Step 2: pairwise add i16→i32 via vmulesh+vmulosh with splat(1)
-  // Build splat_hw(1) in VR3
-  UseScratchRegisterScope temps(asMasm());
-  Register tmp = temps.Acquire();
-  movePtr(ImmWord(1), tmp);
-  splatX8(tmp, ScratchSimd128Reg);
-  as_xxlor_vsr(35, ScratchSimd128Reg.encoding(), ScratchSimd128Reg.encoding());
-  // VR4 = even hw products, VR5 = odd hw products
-  as_vmulesh(4, 2, 3);
-  as_vmulosh(5, 2, 3);
-  // VR2 = pairwise sum
-  as_vadduwm(2, 4, 5);
-  // Step 3: add to dest
-  as_xxlor_vsr(ScratchSimd128Reg.encoding(), 34, 34);
-  addInt32x4(dest, ScratchSimd128Reg, dest);
-}
-
 void MacroAssembler::extractLaneInt16x8(uint32_t lane, FloatRegister src,
                                         Register dest) {
   MOZ_ASSERT(lane < 8);
