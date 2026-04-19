@@ -379,7 +379,9 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   // Clobbers SavedScratchRegister (r16) as the PC base register and LR.
   BufferOffset loadFromPoolSimd128(FloatRegister dest,
                                    const SimdConstant& v) {
-    uint32_t hint = (uint32_t(dest.encoding()) << 16) |
+    // Phase 2: Simd128 encoding is 32-63; mask to 5 bits for hint.
+    // PatchConstantPoolLoad sets TX bit unconditionally for Simd128.
+    uint32_t hint = ((uint32_t(dest.encoding()) & 0x1F) << 16) |
                     (uint32_t(PoolLoadSimd128) << 21) | 0xF0000000;
     uint32_t inst[5] = {hint, NopInst, NopInst, NopInst, NopInst};
     return m_buffer.allocEntry(5, 4, (uint8_t*)inst, (uint8_t*)v.bytes());

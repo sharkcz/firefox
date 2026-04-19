@@ -48,9 +48,13 @@ FloatRegisterSet FloatRegister::ReduceSetForPush(const FloatRegisterSet& s) {
       (all >> (uint32_t(FloatRegisters::Single) * FloatRegisters::TotalPhys)) &
       FloatRegisters::AllPhysMask;
 
-  // If a physical register appears in Simd128, push it as 16 bytes (not also
-  // as a separate 8-byte double). Otherwise promote singles to doubles.
-  SetType set64 = (singleSet | doubleSet) & ~simd128Set;
+  // Phase 2: Single+Double share physical FPRs (push as Double, 8-byte
+  // slot); Simd128 lives in its own physical VRs (push as Simd128,
+  // 16-byte slot). Different physical pools — no dedup. Note that
+  // sizeof(FloatRegisters::RegisterContent) is now 8 bytes (we dropped
+  // v128 from the union), so RegisterDump::FPUArray is 32 × 8 = 256 bytes,
+  // matching the Float-only layout PushRegsInMask produces.
+  SetType set64 = singleSet | doubleSet;
 
   SetType reduced =
       (simd128Set << (uint32_t(FloatRegisters::Simd128) *
@@ -71,7 +75,8 @@ uint32_t FloatRegister::GetPushSizeInBytes(const FloatRegisterSet& s) {
       (all >> (uint32_t(FloatRegisters::Single) * FloatRegisters::TotalPhys)) &
       FloatRegisters::AllPhysMask;
 
-  SetType set64 = (singleSet | doubleSet) & ~simd128Set;
+  // Phase 2: natural per-kind slot sizes. See ReduceSetForPush comment.
+  SetType set64 = singleSet | doubleSet;
 
   uint32_t count64 = std::popcount(static_cast<uint64_t>(set64));
   uint32_t count128 = std::popcount(static_cast<uint64_t>(simd128Set));
@@ -80,7 +85,10 @@ uint32_t FloatRegister::GetPushSizeInBytes(const FloatRegisterSet& s) {
 }
 
 uint32_t FloatRegister::getRegisterDumpOffsetInBytes() {
-  return encoding() * sizeof(FloatRegisters::RegisterContent);
+  // Phase 2: Simd128 encoding is 32-63 — mask back to 0-31 for the
+  // FPUArray-relative offset. (FPUArray has 32 slots; Simd128 should
+  // never be in a SafepointState/BailoutState anyway.)
+  return (encoding() & 31) * sizeof(FloatRegisters::RegisterContent);
 }
 
 static bool sPOWER9Detected = false;

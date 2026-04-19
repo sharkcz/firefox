@@ -20,9 +20,14 @@
 using namespace js;
 using namespace js::jit;
 
-static const LiveRegisterSet AllRegs =
-    LiveRegisterSet(GeneralRegisterSet(Registers::AllMask),
-                    FloatRegisterSet(FloatRegisters::AllMask));
+// Phase 2: Float (Single+Double) and all GPRs. Simd128 excluded — Ion
+// compiles JS (no v128 type), so SIMD regs are never live at bailout/
+// invalidator/preBarrier entry. Including them would force the bailout
+// frame's FPUArray to hold v128 slots that Ion never writes.
+static const LiveRegisterSet AllRegs = LiveRegisterSet(
+    GeneralRegisterSet(Registers::AllMask),
+    FloatRegisterSet(FloatRegisters::AllSingleMask |
+                     FloatRegisters::AllDoubleMask));
 
 static_assert(sizeof(uintptr_t) == sizeof(uint64_t), "Not 64-bit clean.");
 

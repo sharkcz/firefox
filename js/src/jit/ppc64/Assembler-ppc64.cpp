@@ -2330,16 +2330,21 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
     inst[1] = PPC_mfspr | (baseReg << 21) | PPC_SPR(spr_lr);
     inst[2] = PPC_addi | (baseReg << 21) | (baseReg << 16) |
               (displacement & 0xFFFF);
+    // Phase 2: Simd128 dest is in VR-namespace (encoding 32-63). Hint
+    // stores only the low 5 bits (loadFromPoolSimd128 masks); we set TX
+    // unconditionally since PoolLoadSimd128 always targets a Simd128.
+    constexpr uint32_t kTX = 1u;
+    constexpr uint32_t kAxBxTx_xxpermdi = (1u << 2) | (1u << 1) | 1u;
     if (HasPOWER9()) {
-      // lxvx XT, RA=0, RB=r16 — XT[0:4] in bits 6-10, TX in bit 31.
-      inst[3] = PPC_lxvx | (destReg << 21) | (baseReg << 11);
+      // lxvx XT, RA=0, RB=r16 — XT[0:4] in bits 21-25, TX at bit 0.
+      inst[3] = PPC_lxvx | (destReg << 21) | (baseReg << 11) | kTX;
       inst[4] = NopInst;
     } else {
       // lxvd2x XT, RA=0, RB=r16 — loads in BE order on LE.
-      inst[3] = PPC_lxvd2x | (destReg << 21) | (baseReg << 11);
+      inst[3] = PPC_lxvd2x | (destReg << 21) | (baseReg << 11) | kTX;
       // xxpermdi XT, XT, XT, 2 — swap doublewords for LE byte order.
       inst[4] = PPC_xxpermdi | (destReg << 21) | (destReg << 16) |
-                (destReg << 11) | (2u << 8);
+                (destReg << 11) | (2u << 8) | kAxBxTx_xxpermdi;
     }
   } else {
     MOZ_CRASH("PatchConstantPoolLoad: unsupported load type");

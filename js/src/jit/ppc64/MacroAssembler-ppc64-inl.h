@@ -3178,25 +3178,20 @@ FaultingCodeOffset MacroAssembler::storeUnalignedSimd128(
 // ===============================================================
 // SIMD operations
 
-// VMX instructions can only operate on VR0-31 (VSR32-63), but our
-// FloatRegisters are FPR0-31 (VSR0-31). This helper copies operands
-// from FPR space to temporary VR registers, executes a VMX binary op,
-// and copies the result back.
-// We use VR0 (VSR32) and VR1 (VSR33) as temps — both are volatile.
+// Phase 2: Simd128 lives in VR-namespace (VSR32-63), so VMX ops can
+// address Simd128 FloatRegisters directly with no staging. Encoding is
+// 32-63; the VMX VR field is 5-bit (0-31), so we mask with `& 31`.
+// Saves the 4-insn VR-staging round-trip the OLD code paid because
+// Simd128 was in FPR-namespace which VMX couldn't address.
 typedef void (*VmxBinaryFn)(Assembler&, uint8_t, uint8_t, uint8_t);
 
 static void EmitVmxBinary(MacroAssembler& masm, VmxBinaryFn vmxOp,
                           FloatRegister lhs, FloatRegister rhs,
                           FloatRegister dest) {
-  // Copy FPR operands to VR space (VSR32, VSR33).
-  const uint8_t VR0 = 32;
-  const uint8_t VR1 = 33;
-  masm.as_xxlor_vsr(VR0, lhs.encoding(), lhs.encoding());
-  masm.as_xxlor_vsr(VR1, rhs.encoding(), rhs.encoding());
-  // Execute VMX operation on VR0, VR1 → VR0.
-  vmxOp(static_cast<Assembler&>(masm), 0, 0, 1);
-  // Copy result back from VR0 to dest FPR.
-  masm.as_xxlor_vsr(dest.encoding(), VR0, VR0);
+  vmxOp(static_cast<Assembler&>(masm),
+        dest.encoding() & 31,
+        lhs.encoding() & 31,
+        rhs.encoding() & 31);
 }
 
 // Macro for defining VMX binary wrappers.
@@ -3205,23 +3200,17 @@ static void EmitVmxBinary(MacroAssembler& masm, VmxBinaryFn vmxOp,
     a.as_##vmxInst(vrt, vra, vrb);                             \
   }
 
-// Inline emit of `vmxOp(VR0, lhsVR, rhsVR)` followed by an xxlnor on
-// VR0 in place, then stage out to dest. Used by the negated branches
-// of EmitVmxCompare to fold the bitwiseNot into VR space before the
-// final stage-out, saving one instruction per call vs the
-// EmitVmxBinary + bitwiseNotSimd128(dest, dest) pattern (which would
-// stage VR0 → dest, then run xxlnor on dest).
+// Phase 2: emit op directly on Simd128 dest, then xxlnor in place.
+// Saves the 4-insn VR-staging round-trip; only the xxlnor remains.
 template <typename VmxBinaryFnT>
 static void EmitVmxBinaryNot(MacroAssembler& masm, VmxBinaryFnT vmxOp,
                              FloatRegister lhs, FloatRegister rhs,
                              FloatRegister dest) {
-  const uint8_t VR0 = 32;
-  const uint8_t VR1 = 33;
-  masm.as_xxlor_vsr(VR0, lhs.encoding(), lhs.encoding());
-  masm.as_xxlor_vsr(VR1, rhs.encoding(), rhs.encoding());
-  vmxOp(static_cast<Assembler&>(masm), 0, 0, 1);
-  masm.as_xxlnor_vsr(VR0, VR0, VR0);
-  masm.as_xxlor_vsr(dest.encoding(), VR0, VR0);
+  vmxOp(static_cast<Assembler&>(masm),
+        dest.encoding() & 31,
+        lhs.encoding() & 31,
+        rhs.encoding() & 31);
+  masm.as_xxlnor_vsr(dest.encoding(), dest.encoding(), dest.encoding());
 }
 
 // Integer SIMD compare helper. VMX compare instructions produce all-ones
@@ -3273,30 +3262,26 @@ static void EmitVmxCompare(MacroAssembler& masm, Assembler::Condition cond,
 }
 
 
-// Ternary VMX wrapper (for VA-form instructions like vmladduhm).
-// Uses VR0-VR2 (VSR32-34) as temps.
+// Phase 2: emit ternary VMX op directly on Simd128 regs, no staging.
 typedef void (*VmxTernaryFn)(Assembler&, uint8_t, uint8_t, uint8_t, uint8_t);
 
 static void EmitVmxTernary(MacroAssembler& masm, VmxTernaryFn vmxOp,
                            FloatRegister a, FloatRegister b,
                            FloatRegister c, FloatRegister dest) {
-  const uint8_t VR0 = 32, VR1 = 33, VR2 = 34;
-  masm.as_xxlor_vsr(VR0, a.encoding(), a.encoding());
-  masm.as_xxlor_vsr(VR1, b.encoding(), b.encoding());
-  masm.as_xxlor_vsr(VR2, c.encoding(), c.encoding());
-  vmxOp(static_cast<Assembler&>(masm), 0, 0, 1, 2);
-  masm.as_xxlor_vsr(dest.encoding(), VR0, VR0);
+  vmxOp(static_cast<Assembler&>(masm),
+        dest.encoding() & 31,
+        a.encoding() & 31,
+        b.encoding() & 31,
+        c.encoding() & 31);
 }
 
-// Unary VMX wrapper: copies input to VR0, runs op(VR0, VR0), copies back.
+// Phase 2: emit unary VMX op directly on Simd128 regs, no staging.
 typedef void (*VmxUnaryFn)(Assembler&, uint8_t, uint8_t);
 
 static void EmitVmxUnary(MacroAssembler& masm, VmxUnaryFn vmxOp,
                          FloatRegister src, FloatRegister dest) {
-  const uint8_t VR0 = 32;
-  masm.as_xxlor_vsr(VR0, src.encoding(), src.encoding());
-  vmxOp(static_cast<Assembler&>(masm), 0, 0);
-  masm.as_xxlor_vsr(dest.encoding(), VR0, VR0);
+  vmxOp(static_cast<Assembler&>(masm),
+        dest.encoding() & 31, src.encoding() & 31);
 }
 
 // Helper: create a zero SIMD register using xxlxor.

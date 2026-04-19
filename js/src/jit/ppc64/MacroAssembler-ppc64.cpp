@@ -480,28 +480,20 @@ void MacroAssembler::PushRegsInMask(LiveRegisterSet set) {
     storePtr(*iter, Address(StackPointer, diff));
   }
 
+  // Phase 2: natural per-kind slot — 8 bytes for Single/Double via stfd,
+  // 16 bytes for Simd128 via stxvx. RegisterDump::FPUArray is sized
+  // 32 × 8 = 256 bytes (sizeof(RegisterContent) is now 8 — v128 dropped),
+  // so f_K's stfd slot lands at the right offset. Bailout AllRegs
+  // excludes Simd128 (Ion has no SIMD live), so the FP region in bailout
+  // frames is strictly Float-only.
   for (FloatRegisterBackwardIterator iter(set.fpus().reduceSetForPush());
        iter.more(); ++iter) {
     FloatRegister reg = *iter;
     diff -= reg.size();
-    // stfd saves scalar double (dw0) at offset 0. For Simd128 registers,
-    // also save dw1 (upper 64 bits) at offset 8 using xxpermdi swap.
-    // The xxpermdi temporarily modifies the register but swaps it back.
-    //
-    // CRITICAL — do NOT replace this with storeUnalignedSimd128 (stxvx)
-    // until Phase 2.0b is in place. The current layout puts the scalar
-    // double's 8 bytes at offset 0 (matching what stfd would write for a
-    // Double-kind reg of the same encoding). BailoutStack and
-    // RegisterDump::FPUArray rely on this — `fpregs_[K].d` reads bytes
-    // [K*16..K*16+8] and expects the scalar double value there. stxvx
-    // would put the v128's LE element 0 at offset 0, which is the WRONG
-    // half for that read. Once Simd128 lives in a separate physical reg
-    // (Phase 2.0b), the cross-kind read concern disappears.
-    storeDouble(reg.asDouble(), Address(StackPointer, diff));
     if (reg.isSimd128()) {
-      as_xxpermdi(reg, reg, reg, 2);  // swap dw0 and dw1
-      storeDouble(reg.asDouble(), Address(StackPointer, diff + 8));
-      as_xxpermdi(reg, reg, reg, 2);  // swap back to restore
+      storeUnalignedSimd128(reg, Address(StackPointer, diff));
+    } else {
+      storeDouble(reg.asDouble(), Address(StackPointer, diff));
     }
   }
   MOZ_ASSERT(diff == 0);
@@ -519,23 +511,16 @@ void MacroAssembler::PopRegsInMaskIgnore(LiveRegisterSet set,
     }
   }
 
+  // Phase 2: natural per-kind slot. See PushRegsInMask comment.
   for (FloatRegisterBackwardIterator iter(set.fpus().reduceSetForPush());
        iter.more(); ++iter) {
     FloatRegister reg = *iter;
     diff -= reg.size();
     if (!ignore.has(reg)) {
-      loadDouble(Address(StackPointer, diff), reg.asDouble());
       if (reg.isSimd128()) {
-        // Restore dw1 from offset+8. Load into VR0 (VSR32) as temp,
-        // then merge: reg[dw0]=scalar(just loaded), VR0[dw0]=dw1_saved.
-        // Use xxpermdi to combine.
-        loadDouble(Address(StackPointer, diff + 8), ScratchDoubleReg);
-        // reg has [dw0_correct, dw1_garbage]
-        // ScratchDoubleReg (f0) has [dw1_correct, garbage]
-        // xxpermdi(reg, reg, f0, 1): [reg.dw0, f0.dw1]... no, we want
-        // [reg.dw0, f0.dw0]. dm=0: [reg.dw0, f0.dw0]. But f0 has
-        // dw1_correct in dw0 position (loaded via lfd). So:
-        as_xxpermdi(reg, reg, ScratchDoubleReg, 0);
+        loadUnalignedSimd128(Address(StackPointer, diff), reg);
+      } else {
+        loadDouble(Address(StackPointer, diff), reg.asDouble());
       }
     }
   }
@@ -1029,13 +1014,17 @@ void MacroAssembler::storeRegsInMask(LiveRegisterSet set, Address dest,
   }
   MOZ_ASSERT(diffG == 0);
 
+  // Phase 2: natural per-kind slot. See PushRegsInMask comment.
   for (FloatRegisterBackwardIterator iter(fpuSet); iter.more(); ++iter) {
     FloatRegister reg = *iter;
     diffF -= reg.size();
     numFpu -= 1;
     dest.offset -= reg.size();
-    // Always use stfd for the scalar part. See PushRegsInMask comment.
-    storeDouble(reg.asDouble(), dest);
+    if (reg.isSimd128()) {
+      storeUnalignedSimd128(reg, dest);
+    } else {
+      storeDouble(reg.asDouble(), dest);
+    }
   }
   MOZ_ASSERT(diffF == 0);
 }
