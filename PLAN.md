@@ -11,23 +11,26 @@
 
 ## Status (2026-04-19)
 
-**SpiderMonkey JIT + Full Firefox: FULLY WORKING (Phase 2.1 SIMD-namespace switch landed)**
+**SpiderMonkey JIT + Full Firefox: FULLY WORKING. Phase 2.1 + full-port correctness audit + 9 SIMD VR-clobber fixes all landed.**
 
 **Browser benchmarks (POWER9):**
 - Speedometer 3.1: Runs to completion
-- JetStream 3.0: **Runs to completion end-to-end** on both POWER9 and POWER8-forced paths (2026-04-18, after the wasm trap-site / constant-pool fix and the `xxinsertw` POWER8 fallbacks). Overall scores: **POWER9 default = 36.82 pts**, **POWER8 forced = 35.50 pts** (~3.6% slower under the POWER8 fallback paths, as expected — VR-staged abs/neg, inline FP constant loads, and rldimi-based replaceLane all trade insns for runtime). **Re-baseline pending after Phase 2.1.**
+- JetStream 3.0:
+  - **Firefox browser, POWER9 default: 37.05 pts** (2026-04-19, post-audit fixes)
+  - SM shell, POWER9 default = 36.82 pts; POWER8 forced = 35.50 pts (2026-04-18, pre-audit baseline)
+  - The ~3.6% POWER9→POWER8 gap is from the VR-staged abs/neg fallbacks, inline FP constant loads, and rldimi-based replaceLane.
 - Google Maps: Functional with full Wasm tiering
 - Google Earth: Functional (requires WASM_SUPPORTS_HUGE_MEMORY)
 
-**jit-test results (2026-04-19, post-Phase 2.1):**
+**jit-test results (2026-04-19, post Phase 2.1 stragglers fix):**
 
-| Build / suite | POWER9 |
-|-------|--------|
-| Release (GCC) | **PASSED ALL** |
-| `wasm/simd` (--jitflags=all) | **PASSED ALL** (every config: baseline/ion/baseline-eager/ion-eager/no-avx/serialization/...) |
-| `wasm/spec/spec/simd` (--jitflags=ion) | **PASSED ALL** |
-| Full `wasm/` (--jitflags=ion) | **PASSED ALL** |
-| Full jit-test (--jitflags=ion) | _running 2026-04-19_ |
+| Build / suite | POWER9 default | POWER8 forced |
+|-------|--------|--------|
+| Release (GCC) | **PASSED ALL** | **PASSED ALL** |
+| `wasm/simd` (--jitflags=all) | **PASSED ALL** | **PASSED ALL** |
+| `wasm/spec/spec/simd` (--jitflags=ion) | **PASSED ALL** | — |
+| Full `wasm/` (--jitflags=ion) | **PASSED ALL** | — |
+| `wasm/ppc64-simd-vr-clobber` regression | **PASSED ALL** | **PASSED ALL** |
 
 <sup>* POWER8-forced occasionally shows 1 sporadic failure in `sharedbuf/growable-sab-memory-barrier-bytelength.js` unrelated to PPC64 (passes 30/30 in isolation; only fails under heavy concurrent load). See `feedback_verify_flakes.md`.</sup>
 
@@ -35,24 +38,39 @@ Release + Debug+opt: zero PPC64-specific failures on both POWER8 and POWER9 (13,
 jstests: 21 JSPI failures only (non-PPC64, same on ARM64).
 Firefox browser build: 14 seconds with `-j32`, 0 warnings.
 
-**Important caveat about "POWER8 forced" testing:** `MOZ_PPC64_FORCE_POWER8=1` only flips runtime gating (`HasPOWER9()` returns false); the underlying CPU still executes whatever instructions are in the code stream. Our dev box is POWER9, so any path that emits a POWER9-only instruction *unconditionally* will pass our "POWER8 forced" suite and fail the moment real POWER8 silicon runs the same code. The PR Review (below) identified four such ungated `xxinsertw` sites in SIMD `replaceLane*` / `convertFloat64x2ToFloat32x4` helpers — those would crash on real POWER8. Acquiring POWER8 hardware (or a QEMU-power8 CI lane) is the way to close this gap.
+**Known pre-existing failure** (not from PPC64 work): `gc/oomInRegExp2.js` under `--jitflags=ion` (`--baseline-eager` and `--ion-eager` configs only) — `double free or corruption (!prev)` in `BaselineCompile` teardown. PPC64-specific (ARM64 passes), exists at every git checkpoint we can build (Phase 1.1 onward). Only fires under OOM simulation; production code paths unaffected. Investigation deferred — see also "Detecting Ion-Only Miscompiles" lessons section below.
+
+**Important caveat about "POWER8 forced" testing:** `MOZ_PPC64_FORCE_POWER8=1` only flips runtime gating (`HasPOWER9()` returns false); the underlying CPU still executes whatever instructions are in the code stream. Our dev box is POWER9, so any path that emits a POWER9-only instruction *unconditionally* would silently pass our "POWER8 forced" suite and crash on real POWER8 silicon. The original four such cases (ungated `xxinsertw` in SIMD `replaceLane*` / `convertFloat64x2ToFloat32x4` helpers) were caught by the PR Review and **FIXED 2026-04-18** with explicit POWER8 fallbacks. The general gap remains: acquiring POWER8 hardware (or a QEMU-power8 CI lane) is the way to validate the fallbacks against real silicon.
 
 **POWER8/POWER9 support:** Runtime detection via `getauxval(AT_HWCAP2)`. POWER9 uses native `cnttzd/w`, `xxbrd`, `mtvsrws`, `mcrxrx`, `modsw/moduw/modsd/modud`. POWER8 has fallback sequences for all. Test with `MOZ_PPC64_FORCE_POWER8=1`.
 
 ## Remaining Work
 
-1. ~~Fix wasm Ion miscompilation — argon2-wasm produces wrong hash under `--wasm-compiler=optimizing`~~ **FIXED 2026-04-17** (commit `03a42ebec3`): native `vmul{e,o}{u,s}w` via `EmitVmxBinary` + `xxpermdi`. Regression test at `js/src/jit-test/tests/wasm/ppc64-extmul-alias.js`. Full postmortem in the section below.
-2. ~~Extend pool-based constant loading to `loadConstantDouble`/`loadConstantFloat32`~~ **PARTIALLY DONE 2026-04-18** via POWER9 `addpcis` (commit `3adfa647d8`). POWER8 stays inline by design (no RAS-safe PC-acquisition primitive). `movePtr(ImmWord)` is still inline (5-insn GCC stanza); pool migration there is gated by lower expected payoff. See "Phase 5 Investigation Notes" below.
-3. ~~Fix wasm trap-site / constant-pool ordering bug~~ **FIXED 2026-04-18** (commit `369119f68c`): `currentOffset()` doesn't auto-flush, so a load can shift relative to the recorded trap-site offset. Added `flushBuffer()` calls before each `append(... FaultingCodeOffset(...))`. JetStream Kotlin-compose-wasm now runs to completion (Score 36.82 on POWER9). See dedicated section below.
-4. PR review punch list (62 findings — 22 HIGH, 22 MED, 18 LOW). Tier C #1 (ungated POWER9 `xxinsertw`) and HIGH-9 (D-form _rc emitters) closed 2026-04-18. Top remaining HIGH items:
-   - HIGH-2: `convertDoubleToInt32` rejects all negatives when `negativeZeroCheck=true` (perf hit).
-   - HIGH-6: SIMD128 cycle spill slot too small (latent stack corruption).
-   - HIGH-7: `EnterJITRegs` doesn't save VR20-31 (ELFv2 callee-saved violation).
-   - HIGH-8: `r2`/`r13` wrongly in `NonVolatileMask`.
-5. Upstream submission — squash commits into reviewable patch series.
-6. Clang full Firefox build — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
-7. POWER10 stubs — `HasPOWER10()` detection, `paddi`/`pld`/`plxv` fast paths (future, hardware-dependent).
-8. Acquire actual POWER8 hardware (or QEMU-power8 CI lane) to close the test gap that `MOZ_PPC64_FORCE_POWER8=1` doesn't cover.
+**All HIGH-severity correctness items are closed.** PR Review HIGH-1 through HIGH-13 (22 findings) and the 9 Phase 2.1 stragglers (audit 2026-04-19) all landed. The PR Review section below has full per-item status; this list is just the forward-looking residue.
+
+1. ~~Wasm Ion `i64x2.extmul_i32x4` argon2 miscompilation~~ **FIXED 2026-04-17** (`03a42ebec3`).
+2. ~~Pool-based `loadConstantDouble`/`loadConstantFloat32`~~ **PARTIALLY DONE** via POWER9 `addpcis` (`3adfa647d8`). POWER8 stays inline by design.
+3. ~~Wasm trap-site / constant-pool ordering bug~~ **FIXED 2026-04-18** (`369119f68c`).
+4. ~~PR Review HIGH-1 through HIGH-13 (22 findings)~~ **ALL CLOSED 2026-04-18/19.** See PR Review section for per-item status.
+5. ~~Phase 2.1 stragglers — 9 SIMD helpers (negInt*x*, extAddPairwise*, unsignedWidenHighInt32x4) clobbering allocatable VR1-VR5~~ **FIXED 2026-04-19** (commits `af04d3f67c`, `6bb62d7e07`, `8f90d81858`, `99858efb56`). Regression test `wasm/ppc64-simd-vr-clobber.js` (`4f87f7aaf7`).
+6. ~~Full-port correctness audit (5 categories: branch/cmp, load/store, arithmetic/shifts, float/NaN, atomics+SIMD+frame)~~ **DONE 2026-04-19** (`b555008139`). Plus move32-callers cross-arch audit — clean.
+
+**Open / deferred:**
+
+- **MED items from the audit** (no observed miscompile, callers re-normalize):
+  - `cmp8Set`/`cmp16Set` Eq/NEq goes through signed-extend path while sibling `branch8`/`branch16` uses zero-extend (audit M1; bitwise-equivalent for Eq/NEq, stylistic inconsistency).
+  - `compareExchange` 32-bit unconditionally sign-extends output vs ARM64 zero-extends (CompareExchangeJS callers re-normalize).
+  - `branchTruncateFloat32MaybeModUint32` fallible vs ARM64/RISC-V infallible (deopt only).
+  - `branchAdd32`/`branchSub32` Overflow path uses `SecondScratchReg` directly (brittle, no observed bug).
+  - `pushReturnAddress`/`popReturnAddress` and `EmitPreBarrier push(r0)` decrement SP by 8 — breaks 16-byte JitStackAlignment, currently masked by `setupUnalignedABICall` realigning before C calls.
+  - `mulHighUnsigned32` sign-extends vs cross-arch zero-extends; `lshiftPtr`/`rshiftPtr` Register variant doesn't mask shift count — both LOW-severity latent API hazards with no current callers.
+- **Compare-exchange-fail-path reservation leak** (PR Review MED). Three workarounds evaluated; all pessimise the success path. **Deferred** — hazard is narrow per ISA (interrupts/context switches/other stwcx clear reservations).
+- **`computeConditionCode` r0 clobber on POWER8 overflow path** (PR Review MED). Refactor identified but ~30 LOC cross-file change; no current code path hits it. **Deferred.**
+- **`gc/oomInRegExp2.js` under `--jitflags=ion`** — pre-existing PPC64-specific double-free in BaselineCompile teardown under OOM simulation. Exists at every git checkpoint we can build. Production code paths unaffected. **Deferred.**
+- **Upstream submission** — squash commits into reviewable patch series.
+- **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
+- **POWER10 stubs** — `HasPOWER10()` detection, `paddi`/`pld`/`plxv` fast paths (future, hardware-dependent).
+- **Acquire POWER8 hardware** (or QEMU-power8 CI lane) to close the test gap that `MOZ_PPC64_FORCE_POWER8=1` doesn't cover.
 
 ## Architecture Quick Reference
 
@@ -61,7 +79,7 @@ Firefox browser build: 14 seconds with `-j32`, 0 warnings.
 - f0=ScratchDoubleReg/ScratchSimd128Reg, f1=ReturnDoubleReg
 - 8 GPR args (r3-r10), 13 FPR args (f1-f13)
 - 64-bit immediates: non-patchable via GCC-style lis+ori+rldimi (5 instructions, 20 bytes); patchable via PC-relative stanza mflr/bcl/mflr/mtlr/ld/b/.quad (8 instructions, 32 bytes)
-- AssemblerBufferWithConstantPools: infrastructure active; `loadConstantSimd128` emits inline pool entries (Phase 4b, live). GPR64/Float64 pool-load APIs (`loadFromConstantPool`, `loadFromPoolFloat64`) are defined but not called pending a fix for `PatchConstantPoolLoad`'s implicit r12 clobber.
+- AssemblerBufferWithConstantPools: infrastructure active. `loadConstantSimd128` emits inline pool entries (Phase 4b, live). `loadConstantDouble`/`loadConstantFloat32` route through pool on POWER9 via `addpcis`-based stanza (Phase 5 retry, commit `3adfa647d8`); POWER8 stays inline by design (RAS-thrash hazard). `loadFromConstantPool` (GPR64) is defined but unused — `movePtr(ImmWord)` migration is gated on lower expected payoff vs. the FP constant work.
 - Branches via trap word placeholders, resolved to short or long (load-to-CTR + bctr)
 - POWER9 fast paths: cnttzd/w, xxbrd, mtvsrws, mcrxrx, modsw/moduw/modsd/modud
 - POWER8 fallbacks: neg+and+cntlz+subfic+isel (ctz), stwbrx pairs (bswap), sldi+mtvsrd (float32), mfxer+rlwinm+mtcrf (overflow), div+mul+subf (mod)
@@ -689,13 +707,25 @@ Three of the five sub-items refactored to inline VR staging — saves ~23 instru
 
 - ~~**`PPC_andi`/`PPC_andis` enum names misleading**~~ FIXED as part of HIGH-9 (commit `51a754a6f0`). Renamed to `PPC_andi_dot`/`PPC_andis_dot`.
 
-### Recommended action order
+### Recommended action order (2026-04-19 update)
 
-1. Fix HIGH 1-8 before any external POWER8 user runs this branch.
-2. Land MED ABI/runtime items (linkage area, LR save slot, sub-word atomics) before upstream submission.
-3. MED encoding hygiene, MoveEmitter dead code, and ungated record-form ops can be batched into a single "assembler cleanup" patch.
-4. Tier B perf wins are independent and can land opportunistically.
-5. Acquire actual POWER8 hardware (or a QEMU-power8 CI lane) to close the test gap that hid HIGH-1 from us.
+**HIGH-1 through HIGH-13 are all CLOSED.** MED ABI/runtime hygiene items (linkage area, LR save slot, sub-word atomics, MoveEmitter dead code, encoding asserts) are also CLOSED. The Phase 2.1 stragglers identified by the 2026-04-19 systematic audit (9 SIMD VR-clobber bugs + 1 dead-code helper) are also CLOSED.
+
+**What's left from the original PR Review:**
+
+1. **MED — Reservation not cancelled on compareExchange fail path.** Three workarounds evaluated; all pessimise the success path. Hazard is narrow per ISA. **Deferred.**
+2. **MED — `computeConditionCode` r0 clobber on POWER8 overflow path.** Refactor identified but ~30 LOC cross-file change; no current path hits it. **Deferred.**
+3. **MED — `EmitCallIC` uses `R2.scratchReg()` (`r4`) as scratch.** Plausibly safe per IC convention; **deferred** as untestable without a deeper IC-protocol audit.
+4. **LOW — `bailout()` extra unconditional jump.** Minor code-size.
+5. **LOW — Acquire actual POWER8 hardware** (or QEMU-power8 CI lane). Closes the test gap that `MOZ_PPC64_FORCE_POWER8=1` doesn't cover and would let us validate the POWER8 fallbacks shipped for HIGH-1.
+
+**Audit-derived MED items (2026-04-19) — also tracked but not blocking:**
+
+6. `cmp8Set`/`cmp16Set` Eq/NEq stylistic inconsistency with `branch8`/`branch16` (audit M1).
+7. `compareExchange` 32-bit sign-extends output vs ARM64 zero-extends (callers re-normalize, no observed bug).
+8. `branchTruncateFloat32MaybeModUint32` fallible vs ARM64/RISC-V infallible (deopt only, not a miscompile).
+9. `branchAdd32`/`branchSub32` Overflow path uses `SecondScratchReg` directly without scope.
+10. `pushReturnAddress`/`popReturnAddress` and `EmitPreBarrier push(r0)` decrement SP by 8 (breaks 16-byte JitStackAlignment, currently masked by `setupUnalignedABICall`).
 
 ---
 
