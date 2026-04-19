@@ -4611,44 +4611,62 @@ void MacroAssembler::unsignedConvertInt32x4ToFloat32x4(FloatRegister src,
   as_xvcvuxwsp(dest, src);
 }
 
+// Pull i32 lanes 0 and 1 of src into two GPRs (a=lane0, b=lane1) without
+// disturbing src. lanes 0 and 1 both live in the LE-low dword (BE-dw1):
+// after mfvsrld (POWER9) or xxpermdi-swap+mfvsrd (POWER8), bits[32:63] of
+// the GPR hold lane 0 and bits[0:31] hold lane 1.
+static void ExtractLow32x4Lanes(MacroAssembler& masm, FloatRegister src,
+                                Register a, Register b,
+                                FloatRegister scratch) {
+  if (HasPOWER9()) {
+    masm.as_mfvsrld(a, src);
+  } else {
+    masm.as_xxpermdi(scratch, src, src, 2);
+    masm.as_mfvsrd(a, scratch);
+  }
+  masm.x_srdi(b, a, 32);
+}
+
+// fcfid / fcfidu are X-form scalar FP instructions that only encode 5-bit
+// FRT/FRB fields. After Phase 2.1, Simd128 regs have encoding 32-63 — using
+// them directly would corrupt the opcode bits. Bridge each lane's i64→f64
+// conversion through ScratchDoubleReg (FPR f0, encoding 0), then move to
+// the Simd128 destination via xxlor (XX3-form, full 6-bit addressable).
 void MacroAssembler::convertInt32x4ToFloat64x2(FloatRegister src,
                                                 FloatRegister dest) {
-  // Extract low 2 i32 lanes, convert to f64, merge.
-  // Save src to VR2 in case dest == src (writing dest clobbers src).
-  const uint8_t VR2 = 34;
-  as_xxlor_vsr(VR2, src.encoding(), src.encoding());
-  UseScratchRegisterScope temps(asMasm());
   ScratchSimd128Scope scratch(*this);
-  Register tmp = temps.Acquire();
-  extractLaneInt32x4(0, src, tmp);
-  as_extsw(tmp, tmp);
-  as_mtvsrd(dest, tmp);
-  as_fcfid(dest, dest);
-  // Re-extract lane 1 from saved copy
-  as_xxlor_vsr(scratch.encoding(), VR2, VR2);
-  extractLaneInt32x4(1, scratch, tmp);
-  as_extsw(tmp, tmp);
-  as_mtvsrd(scratch, tmp);
-  as_fcfid(scratch, scratch);
+  ScratchDoubleScope dscratch(*this);
+  UseScratchRegisterScope temps(asMasm());
+  Register a = temps.Acquire();
+  Register b = temps.Acquire();
+  ExtractLow32x4Lanes(*this, src, a, b, scratch);
+  as_extsw(a, a);
+  as_extsw(b, b);
+  as_mtvsrd(dscratch, a);
+  as_fcfid(dscratch, dscratch);
+  as_xxlor(dest, dscratch, dscratch);
+  as_mtvsrd(dscratch, b);
+  as_fcfid(dscratch, dscratch);
+  as_xxlor(scratch, dscratch, dscratch);
   as_xxpermdi(dest, scratch, dest, 0);
 }
 
 void MacroAssembler::unsignedConvertInt32x4ToFloat64x2(FloatRegister src,
                                                         FloatRegister dest) {
-  const uint8_t VR2 = 34;
-  as_xxlor_vsr(VR2, src.encoding(), src.encoding());
-  UseScratchRegisterScope temps(asMasm());
   ScratchSimd128Scope scratch(*this);
-  Register tmp = temps.Acquire();
-  extractLaneInt32x4(0, src, tmp);
-  as_rldicl(tmp, tmp, 0, 32);
-  as_mtvsrd(dest, tmp);
-  as_fcfidu(dest, dest);
-  as_xxlor_vsr(scratch.encoding(), VR2, VR2);
-  extractLaneInt32x4(1, scratch, tmp);
-  as_rldicl(tmp, tmp, 0, 32);
-  as_mtvsrd(scratch, tmp);
-  as_fcfidu(scratch, scratch);
+  ScratchDoubleScope dscratch(*this);
+  UseScratchRegisterScope temps(asMasm());
+  Register a = temps.Acquire();
+  Register b = temps.Acquire();
+  ExtractLow32x4Lanes(*this, src, a, b, scratch);
+  as_rldicl(a, a, 0, 32);
+  as_rldicl(b, b, 0, 32);
+  as_mtvsrd(dscratch, a);
+  as_fcfidu(dscratch, dscratch);
+  as_xxlor(dest, dscratch, dscratch);
+  as_mtvsrd(dscratch, b);
+  as_fcfidu(dscratch, dscratch);
+  as_xxlor(scratch, dscratch, dscratch);
   as_xxpermdi(dest, scratch, dest, 0);
 }
 
