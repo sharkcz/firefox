@@ -473,6 +473,30 @@ After Phase 2.0 atomically landed the encoding switch + bailout layout reshape (
 
 **Phase 2.2 (cleanup) is the only remaining work:** delete `as_xxlor_vsr`, `as_xxpermdi_vsr`, and `as_xxlxor_vsr` (no callers post-2.1), and audit any residual `xxlor_vsr` references for stragglers.
 
+### Phase 2.1 stragglers found by full-port audit (2026-04-19)
+
+A systematic correctness audit of the PPC64 backend (5 parallel agents comparing every helper against ARM64/LoongArch64/RISC-V64) found **9 SIMD helpers that the Phase 2.1 sweep missed** — they still use `as_xxlor_vsr(33+, …)` to stage values through VR1..VR5 without telling the register allocator. Each is a latent miscompile: any live wasm v128 the allocator placed in those VRs gets silently overwritten with the staged source value.
+
+| # | Helper | File:line | Clobbers | CPU |
+|---|---|---|---|---|
+| 1 | `negInt8x16` | inl.h:4061 | VR1 | all |
+| 2 | `negInt16x8` | inl.h:4062 | VR1 | all |
+| 3 | `negInt32x4` (POWER8 fallback) | inl.h:4072–75 | VR1 | POWER8 only |
+| 4 | `negInt64x2` (POWER8 fallback) | inl.h:4086–89 | VR1 | POWER8 only |
+| 5 | `extAddPairwiseInt8x16` | inl.h:4534–52 | VR1, VR2, VR3 | all |
+| 6 | `unsignedExtAddPairwiseInt8x16` | inl.h:4554–71 | VR1, VR2, VR3 | all |
+| 7 | `extAddPairwiseInt16x8` | inl.h:4573–91 | VR1, VR2, VR3 | all |
+| 8 | `unsignedExtAddPairwiseInt16x8` | inl.h:4593–609 | VR1, VR2, VR3 | all |
+| 9 | `unsignedWidenHighInt32x4` | inl.h:4921–28 | VR1 | all |
+
+Plus one **dead-code finding**: the 3-arg `dotInt8x16Int7x16ThenAdd` overload at `inl.h:5478–504` is declared `DEFINED_ON(x86_shared, ppc64)` but the only PPC64 caller (`WasmBaselineCompile.cpp:10381–87`) takes the `JS_CODEGEN_PPC64` branch and uses the 4-arg form. The 3-arg body is uncalled, AND it would clobber VR2..VR5 if it ever were called. Action: drop `ppc64` from the `DEFINED_ON` list and delete the body.
+
+**Detection gap:** existing `wasm/simd/ad-hack-simple-unops.js` exercises these helpers but with a single-v128-in-memory pattern (no other live VRs), so the bug never fires under the existing suite. Phase 2.1's verification (`wasm/simd` PASS ALL + `ppc64-extmul-alias.js`) didn't include allocator-pressure tests for these specific opcodes.
+
+**Regression test:** `js/src/jit-test/tests/wasm/ppc64-simd-vr-clobber.js` (commit `4f87f7aaf7ff`). Loads N preserve-pattern v128 locals + 1 input, applies the helper, verifies no preserve slot reads back as the staged input value.
+
+**Audit note on what came up clean:** branch/test/cmp helpers (#57), load/store + extension (#58), arithmetic + shifts + truncation (#59), float/NaN handling (#60) — all surfaced no HIGH-severity bugs. A handful of MED items (compareExchange 32-bit sign-extends vs ARM64 zero-extends, branchTruncateFloat32MaybeModUint32 fallible vs ARM64/RISC-V infallible, cmp8Set/cmp16Set Eq/NEq style inconsistency with branch8/16 fix, mulHighUnsigned32 sign- vs zero-extend, lshiftPtr/rshiftPtr Register variant unmaskedmask) are tracked but have no current miscompile (callers re-normalize or never invoke the divergent path). The atomics+frame audit also flagged that `pushReturnAddress`/`popReturnAddress`/`EmitPreBarrier push(r0)` decrement SP by 8, breaking 16-byte JitStackAlignment — currently masked by `setupUnalignedABICall` realigning before C calls; fragile for JIT-internal calls.
+
 **Cross-kind helper audit ✅ COMPLETED 2026-04-19.** Every cross-kind helper (mixed Float/Double + Simd128 args) routes through XX-form encoders that handle TX/AX/BX bits correctly under Phase 2:
 
 | Helper | Cross-kind path | Phase 2 verdict |
