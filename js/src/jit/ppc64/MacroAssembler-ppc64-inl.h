@@ -4342,11 +4342,8 @@ static void EmitAllTrueInt(MacroAssembler& masm, FloatRegister src,
                            Register dest, VmxCmpRcFn vmxCmpRc) {
   ScratchSimd128Scope scratch(masm);
   ZeroSimd128(masm, scratch);
-  const uint8_t VR0 = 32;
-  const uint8_t VR1 = 33;
-  masm.as_xxlor_vsr(VR0, src.encoding(), src.encoding());
-  masm.as_xxlor_vsr(VR1, scratch.encoding(), scratch.encoding());
-  vmxCmpRc(static_cast<Assembler&>(masm), 0, 0, 1);
+  uint8_t s = scratch.encoding() & 31;
+  vmxCmpRc(static_cast<Assembler&>(masm), s, src.encoding() & 31, s);
   masm.as_mfocrf(dest, cr6);
   masm.as_rlwinm(dest, dest, 27, 31, 31);
 }
