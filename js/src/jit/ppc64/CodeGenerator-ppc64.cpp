@@ -3167,27 +3167,31 @@ void CodeGenerator::visitWasmPermuteSimd128(LWasmPermuteSimd128* ins) {
   return;
 
   needsZeroRhs: {
-    // rawLanes has indices: 0-15 from src, 16+ from zero vector.
-    // Build vperm control, handling dest==src aliasing.
-    // Save src to VR0 first, then zero dest to use as zero vector.
-    int8_t ctrlBytes[16];
+    // Wasm convention: rawLanes[i] in 0..15 selects src.LE_byte[idx], and
+    // rawLanes[i] >= 16 means "zero". Without spilling, we can't satisfy
+    // vperm's three-input constraint AND keep src alive when dest == src.
+    // Strategy: vperm src with itself (any valid byte for the "zero"
+    // positions, bytes get masked out below), then AND with a mask that
+    // zeros those positions.
+    int8_t ctrl[16], mask[16];
     for (unsigned i = 0; i < 16; i++) {
       uint8_t idx = rawLanes[i];
       if (idx < 16) {
-        ctrlBytes[i] = 15 - idx;        // from VRA (= src)
+        ctrl[i] = 15 - idx;
+        mask[i] = -1;
       } else {
-        ctrlBytes[i] = 47 - idx;        // from VRB (= zero)
+        ctrl[i] = 0;
+        mask[i] = 0;
       }
     }
     ScratchSimd128Scope scratch(masm);
-    masm.loadConstantSimd128(SimdConstant::CreateX16(ctrlBytes), scratch);
-    const uint8_t VR0 = 32, VR1 = 33, VR2 = 34;
-    masm.as_xxlor_vsr(VR0, src.encoding(), src.encoding());   // VR0 = src
-    masm.as_xxlxor(dest, dest, dest);                          // dest = zero (safe: src saved)
-    masm.as_xxlor_vsr(VR1, dest.encoding(), dest.encoding()); // VR1 = zero
-    masm.as_xxlor_vsr(VR2, scratch.encoding(), scratch.encoding());
-    masm.as_vperm(0, 0, 1, 2);          // VR0 = vperm(VR0=src, VR1=zero, VR2=ctrl)
-    masm.as_xxlor_vsr(dest.encoding(), VR0, VR0);
+    masm.loadConstantSimd128(SimdConstant::CreateX16(ctrl), scratch);
+    masm.as_vperm(dest.encoding() & 31,
+                  src.encoding() & 31,
+                  src.encoding() & 31,
+                  scratch.encoding() & 31);
+    masm.loadConstantSimd128(SimdConstant::CreateX16(mask), scratch);
+    masm.as_xxland(dest, dest, scratch);
     return;
   }
 }
