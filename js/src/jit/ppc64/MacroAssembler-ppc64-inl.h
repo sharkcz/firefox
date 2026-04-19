@@ -4773,73 +4773,50 @@ void MacroAssembler::unsignedTruncFloat64x2ToInt32x4Relaxed(FloatRegister src,
   unsignedTruncSatFloat64x2ToInt32x4(src, dest, ScratchSimd128Reg);
 }
 
+// f64x2 → f32x4 (low 2 lanes; high lanes zero). Aliasing safe: src is only
+// read; dest is written only after both lanes' single-precision results
+// have been computed. POWER9 uses xxinsertw with a saved-lane-0 result in
+// ScratchDoubleReg; POWER8 combines via GPR or-shift before mtvsrd.
 void MacroAssembler::convertFloat64x2ToFloat32x4(FloatRegister src,
                                                   FloatRegister dest) {
-  // Convert 2 f64 lanes to 2 f32 lanes in the low half, zero the high half.
-  // Save src to VR2 in case dest == src.
-  const uint8_t VR2 = 34;
-  as_xxlor_vsr(VR2, src.encoding(), src.encoding());
+  ScratchSimd128Scope scratch(*this);
   if (HasPOWER9()) {
-    ScratchSimd128Scope scratch(*this);
+    ScratchDoubleScope dscratch(*this);
+    as_xxpermdi(scratch, src, src, 2);
+    as_xscvdpsp(scratch, scratch);
+    as_xxlor(dscratch, scratch, scratch);
+    as_xscvdpsp(scratch, src);
     ZeroSimd128(*this, dest);
-    // Extract and convert each lane using the saved copy.
-    as_xxlor_vsr(scratch.encoding(), VR2, VR2);
-    extractLaneFloat64x2(0, scratch, scratch);
-    as_xscvdpsp(scratch, scratch);
-    as_xxinsertw(dest, scratch, 12);
-    as_xxlor_vsr(scratch.encoding(), VR2, VR2);
-    extractLaneFloat64x2(1, scratch, scratch);
-    as_xscvdpsp(scratch, scratch);
     as_xxinsertw(dest, scratch, 8);
+    as_xxinsertw(dest, dscratch, 12);
     return;
   }
-  // POWER8: extract each lane, convert to single, combine via GPR, place
-  // both in the low 64 bits of dest with the high 64 bits zeroed.
-  // xscvdpsp lands the single at BE bits 0..31 of the destination FPR
-  // (= the high 32 bits of the GPR after mfvsrd of BE dw0).
   UseScratchRegisterScope temps(asMasm());
-  ScratchSimd128Scope scratch(*this);
   Register gprLo = temps.Acquire();
   Register gprHi = temps.Acquire();
-
-  // Lane 0 (LE dw0 = BE dw1): swap halves so it lands in BE dw0 for xscvdpsp.
-  as_xxlor_vsr(scratch.encoding(), VR2, VR2);
-  as_xxpermdi(scratch, scratch, scratch, 2);
+  as_xxpermdi(scratch, src, src, 2);
   as_xscvdpsp(scratch, scratch);
   as_mfvsrd(gprLo, scratch);
-  x_srdi(gprLo, gprLo, 32);  // single → low 32 bits
-
-  // Lane 1 (LE dw1 = BE dw0): already in BE dw0.
-  as_xxlor_vsr(scratch.encoding(), VR2, VR2);
-  as_xscvdpsp(scratch, scratch);
+  x_srdi(gprLo, gprLo, 32);
+  as_xscvdpsp(scratch, src);
   as_mfvsrd(gprHi, scratch);
-  as_rldicr(gprHi, gprHi, 0, 31);  // clear low 32 bits, keep high 32
-
-  as_or_(gprLo, gprLo, gprHi);  // gprLo = (lane1_single << 32) | lane0_single
-
-  // Place at LE dw0 (BE dw1) with BE dw0 = 0.
+  as_rldicr(gprHi, gprHi, 0, 31);
+  as_or_(gprLo, gprLo, gprHi);
   ZeroSimd128(*this, dest);
-  as_mtvsrd(scratch, gprLo);                // scratch BE dw0 = combined, dw1 undef
-  as_xxpermdi(dest, dest, scratch, 0);      // dest BE dw0 = 0, BE dw1 = combined
+  as_mtvsrd(scratch, gprLo);
+  as_xxpermdi(dest, dest, scratch, 0);
 }
 
+// f32x4 (low 2 lanes) → f64x2. xxspltw is XX2-form (full-VSR addressable);
+// no VR staging needed. Aliasing safe: src is read in both xxspltws before
+// dest is written.
 void MacroAssembler::convertFloat32x4ToFloat64x2(FloatRegister src,
                                                   FloatRegister dest) {
-  // Promote low 2 f32 lanes to 2 f64 lanes.
-  // Use xscvspdp (with NaN quieting) instead of xscvspdpn.
-  // Wasm spec requires signaling NaN → arithmetic (quiet) NaN.
-  // Save src in case dest == src.
-  const uint8_t VR2 = 34;
-  as_xxlor_vsr(VR2, src.encoding(), src.encoding());
   ScratchSimd128Scope scratch(*this);
-  // Lane 0: BE word 3 = LE word 0
   as_xxspltw(scratch, src, 3);
   as_xscvspdp(scratch, scratch);
-  // Lane 1: BE word 2 = LE word 1 (use saved src)
-  as_xxlor_vsr(dest.encoding(), VR2, VR2);
-  as_xxspltw(dest, dest, 2);
+  as_xxspltw(dest, src, 2);
   as_xscvspdp(dest, dest);
-  // Merge: xxpermdi(dest, lane1_dw0, lane0_dw0, 0) in BE = [lane0, lane1] in LE
   as_xxpermdi(dest, dest, scratch, 0);
 }
 
