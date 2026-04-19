@@ -4188,65 +4188,56 @@ void MacroAssembler::unsignedAverageInt16x8(FloatRegister lhs,
   EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vavguh), lhs, rhs, dest);
 }
 
-// abs(x) = max(x, -x) signed, per lane. Implemented with shared VR staging
-// so that the pair of VMX ops pays only one enter/exit copy instead of two.
-// No vabs{b,h,w,d} exists in any ISA. vneg{w,d} exists only on POWER9.
+// abs(x) = max(x, -x) per signed lane. No vabs{b,h,w,d} exists in any ISA.
+// vneg{w,d} exists only on POWER9.
+// Phase 2: Simd128 lives in VR-namespace, so VMX ops emit directly on
+// dest/src without staging. We use ScratchSimd128Reg as a temp for -src.
+// Order matters: compute -src into temp first (reads src), then
+// max(src, temp) into dest (reads src + temp, writes dest). Safe even
+// when dest == src because src is read before dest is written by vmaxsX.
 
 void MacroAssembler::absInt8x16(FloatRegister src, FloatRegister dest) {
-  ScratchSimd128Scope zero(*this);
-  as_xxlxor(zero, zero, zero);                               // f0 = 0
-  as_xxlor_vsr(32, src.encoding(), src.encoding());          // VR0 = src
-  as_xxlor_vsr(33, zero.encoding(), zero.encoding());        // VR1 = 0
-  as_vsububm(1, 1, 0);                                       // VR1 = -src
-  as_vmaxsb(0, 0, 1);                                        // VR0 = max(src, -src)
-  as_xxlor_vsr(dest.encoding(), 32, 32);                     // dest = VR0
+  ScratchSimd128Scope tmp(*this);
+  as_xxlxor(tmp, tmp, tmp);                                  // tmp = 0
+  as_vsububm(tmp.encoding() & 31,
+             tmp.encoding() & 31, src.encoding() & 31);      // tmp = -src
+  as_vmaxsb(dest.encoding() & 31,
+            src.encoding() & 31, tmp.encoding() & 31);       // dest = max(src, -src)
 }
 
 void MacroAssembler::absInt16x8(FloatRegister src, FloatRegister dest) {
-  ScratchSimd128Scope zero(*this);
-  as_xxlxor(zero, zero, zero);
-  as_xxlor_vsr(32, src.encoding(), src.encoding());
-  as_xxlor_vsr(33, zero.encoding(), zero.encoding());
-  as_vsubuhm(1, 1, 0);
-  as_vmaxsh(0, 0, 1);
-  as_xxlor_vsr(dest.encoding(), 32, 32);
+  ScratchSimd128Scope tmp(*this);
+  as_xxlxor(tmp, tmp, tmp);
+  as_vsubuhm(tmp.encoding() & 31,
+             tmp.encoding() & 31, src.encoding() & 31);
+  as_vmaxsh(dest.encoding() & 31,
+            src.encoding() & 31, tmp.encoding() & 31);
 }
 
 void MacroAssembler::absInt32x4(FloatRegister src, FloatRegister dest) {
+  ScratchSimd128Scope tmp(*this);
   if (HasPOWER9()) {
-    // 4 instructions on P9 via vnegw.
-    as_xxlor_vsr(32, src.encoding(), src.encoding());         // VR0 = src
-    as_vnegw(1, 0);                                           // VR1 = -src
-    as_vmaxsw(0, 0, 1);                                       // VR0 = abs
-    as_xxlor_vsr(dest.encoding(), 32, 32);
-    return;
+    as_vnegw(tmp.encoding() & 31, src.encoding() & 31);     // tmp = -src
+  } else {
+    as_xxlxor(tmp, tmp, tmp);
+    as_vsubuwm(tmp.encoding() & 31,
+               tmp.encoding() & 31, src.encoding() & 31);
   }
-  ScratchSimd128Scope zero(*this);
-  as_xxlxor(zero, zero, zero);
-  as_xxlor_vsr(32, src.encoding(), src.encoding());
-  as_xxlor_vsr(33, zero.encoding(), zero.encoding());
-  as_vsubuwm(1, 1, 0);
-  as_vmaxsw(0, 0, 1);
-  as_xxlor_vsr(dest.encoding(), 32, 32);
+  as_vmaxsw(dest.encoding() & 31,
+            src.encoding() & 31, tmp.encoding() & 31);
 }
 
 void MacroAssembler::absInt64x2(FloatRegister src, FloatRegister dest) {
+  ScratchSimd128Scope tmp(*this);
   if (HasPOWER9()) {
-    // 4 instructions on P9 via vnegd + vmaxsd.
-    as_xxlor_vsr(32, src.encoding(), src.encoding());         // VR0 = src
-    as_vnegd(1, 0);                                           // VR1 = -src
-    as_vmaxsd(0, 0, 1);                                       // VR0 = abs
-    as_xxlor_vsr(dest.encoding(), 32, 32);
-    return;
+    as_vnegd(tmp.encoding() & 31, src.encoding() & 31);     // tmp = -src
+  } else {
+    as_xxlxor(tmp, tmp, tmp);
+    as_vsubudm(tmp.encoding() & 31,
+               tmp.encoding() & 31, src.encoding() & 31);
   }
-  // POWER8: no vnegd. Use vsubudm(zero, src) + vmaxsd.
-  ScratchSimd128Scope zero(*this);
-  as_xxlxor(zero, zero, zero);
-  as_xxlor_vsr(32, src.encoding(), src.encoding());
-  as_xxlor_vsr(33, zero.encoding(), zero.encoding());
-  as_vsubudm(1, 1, 0);
-  as_vmaxsd(0, 0, 1);
-  as_xxlor_vsr(dest.encoding(), 32, 32);
+  as_vmaxsd(dest.encoding() & 31,
+            src.encoding() & 31, tmp.encoding() & 31);
 }
 
 void MacroAssembler::leftShiftInt8x16(Imm32 count, FloatRegister src,
