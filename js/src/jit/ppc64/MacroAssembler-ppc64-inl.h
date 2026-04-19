@@ -1394,17 +1394,21 @@ void MacroAssembler::branch8(Condition cond, const Address& lhs, Imm32 rhs,
                              Label* label) {
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
-  // For equality, both sides must agree on extension. move32(Imm32) zero-
-  // extends to 64 bits, so we must do the same on the load. For relational
-  // comparisons, sign-extend per the cond bit.
+  // Mirror ARM64/LoongArch64/RISC-V: narrow the immediate to the 8-bit
+  // memory operand width so both sides of the compare have matching bit
+  // patterns regardless of how move32(Imm32) materializes the imm. Use
+  // uint8 cast for equality / unsigned, int8 cast for signed relational.
   bool isEqOrNe = (cond == Assembler::Equal) || (cond == Assembler::NotEqual);
   bool isUnsigned = (cond & Assembler::ConditionUnsigned) != 0;
+  Imm32 narrowed(0);
   if (isEqOrNe || isUnsigned) {
     load8ZeroExtend(lhs, scratch);
+    narrowed = Imm32(uint8_t(rhs.value));
   } else {
     load8SignExtend(lhs, scratch);
+    narrowed = Imm32(int8_t(rhs.value));
   }
-  Condition c = ma_cmp(scratch, rhs, cond, true);
+  Condition c = ma_cmp(scratch, narrowed, cond, true);
   ma_b(c, label);
 }
 
@@ -1421,16 +1425,19 @@ void MacroAssembler::branch16(Condition cond, const Address& lhs, Imm32 rhs,
                               Label* label) {
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
-  // See branch8: equality must zero-extend so the bit pattern matches
-  // move32(Imm32)'s zero-extended materialization.
+  // See branch8: narrow the immediate to 16 bits so both sides have matching
+  // bit patterns. uint16 for equality / unsigned, int16 for signed relational.
   bool isEqOrNe = (cond == Assembler::Equal) || (cond == Assembler::NotEqual);
   bool isUnsigned = (cond & Assembler::ConditionUnsigned) != 0;
+  Imm32 narrowed(0);
   if (isEqOrNe || isUnsigned) {
     load16ZeroExtend(lhs, scratch);
+    narrowed = Imm32(uint16_t(rhs.value));
   } else {
     load16SignExtend(lhs, scratch);
+    narrowed = Imm32(int16_t(rhs.value));
   }
-  Condition c = ma_cmp(scratch, rhs, cond, true);
+  Condition c = ma_cmp(scratch, narrowed, cond, true);
   ma_b(c, label);
 }
 
