@@ -1182,13 +1182,6 @@ bool IonCacheIRCompiler::emitCallNativeGetterResult(
   JSFunction* target = &objectStubField(getterOffset)->as<JSFunction>();
   MOZ_ASSERT(target->isNativeFun());
 
-#ifdef DEBUG
-  // Debug: print register assignments for native getter stub
-  fprintf(stderr,
-          "[IC-DEBUG] emitCallNativeGetterResult: receiver=r%d, native=%p\n",
-          receiver.valueReg().code(), (void*)target->native());
-#endif
-
   AutoScratchRegisterMaybeOutput argJSContext(allocator, masm, output);
   AutoScratchRegisterMaybeOutputType argUintN(allocator, masm, output);
   AutoScratchRegister argVp(allocator, masm);
