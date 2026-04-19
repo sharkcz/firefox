@@ -4892,13 +4892,16 @@ void MacroAssembler::widenHighInt32x4(FloatRegister src, FloatRegister dest) {
       src, dest);
 }
 
-void MacroAssembler::unsignedWidenHighInt32x4(FloatRegister src, FloatRegister dest) {
-  const uint8_t VR0 = 32, VR1 = 33;
-  as_xxlor_vsr(VR0, src.encoding(), src.encoding());
-  as_xxlxor(dest, dest, dest);
-  as_xxlor_vsr(VR1, dest.encoding(), dest.encoding());
-  as_vmrghw(0, 1, 0);
-  as_xxlor_vsr(dest.encoding(), VR0, VR0);
+void MacroAssembler::unsignedWidenHighInt32x4(FloatRegister src,
+                                              FloatRegister dest) {
+  // i64x2.extend_high_i32x4_u: take high 2 i32 lanes of src, zero-extend
+  // to i64 each. Use vmrghw to interleave a zero VR with src — same shape
+  // as the (already-correct) unsignedWidenHighInt16x8 sibling above.
+  ScratchSimd128Scope scratch(*this);
+  ZeroSimd128(*this, scratch);
+  as_vmrghw(dest.encoding() & 31,
+            scratch.encoding() & 31,
+            src.encoding() & 31);
 }
 
 void MacroAssembler::pseudoMinFloat32x4(FloatRegister rhsOrRhsDest,
