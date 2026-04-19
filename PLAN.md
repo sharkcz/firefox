@@ -9,24 +9,25 @@
 - **Remote test machine:** `tle@192.168.1.247` — Fedora 44, ppc64le, POWER9, 32 cores, 64GB RAM, GCC 16.0.1
 - **Bug:** https://bugzilla.mozilla.org/show_bug.cgi?id=1860412
 
-## Status (2026-04-18)
+## Status (2026-04-19)
 
-**SpiderMonkey JIT + Full Firefox: FULLY WORKING**
+**SpiderMonkey JIT + Full Firefox: FULLY WORKING (Phase 2.1 SIMD-namespace switch landed)**
 
 **Browser benchmarks (POWER9):**
 - Speedometer 3.1: Runs to completion
-- JetStream 3.0: **Runs to completion end-to-end** on both POWER9 and POWER8-forced paths (2026-04-18, after the wasm trap-site / constant-pool fix and the `xxinsertw` POWER8 fallbacks). Overall scores: **POWER9 default = 36.82 pts**, **POWER8 forced = 35.50 pts** (~3.6% slower under the POWER8 fallback paths, as expected — VR-staged abs/neg, inline FP constant loads, and rldimi-based replaceLane all trade insns for runtime).
+- JetStream 3.0: **Runs to completion end-to-end** on both POWER9 and POWER8-forced paths (2026-04-18, after the wasm trap-site / constant-pool fix and the `xxinsertw` POWER8 fallbacks). Overall scores: **POWER9 default = 36.82 pts**, **POWER8 forced = 35.50 pts** (~3.6% slower under the POWER8 fallback paths, as expected — VR-staged abs/neg, inline FP constant loads, and rldimi-based replaceLane all trade insns for runtime). **Re-baseline pending after Phase 2.1.**
 - Google Maps: Functional with full Wasm tiering
 - Google Earth: Functional (requires WASM_SUPPORTS_HUGE_MEMORY)
 
-**jit-test results (2026-04-18):**
+**jit-test results (2026-04-19, post-Phase 2.1):**
 
-| Build | POWER9 | POWER8 (forced) |
-|-------|--------|-----------------|
-| Release (GCC) | **PASSED ALL** | **PASSED ALL** |
-| Debug+opt (GCC) | **13,572 / 13,572** | **13,572 / 13,572*** |
-| SIMD jit-tests (191) | **191/191 PASS** | **191/191 PASS** |
-| SIMD spec tests | **PASSED ALL** | **PASSED ALL** |
+| Build / suite | POWER9 |
+|-------|--------|
+| Release (GCC) | **PASSED ALL** |
+| `wasm/simd` (--jitflags=all) | **PASSED ALL** (every config: baseline/ion/baseline-eager/ion-eager/no-avx/serialization/...) |
+| `wasm/spec/spec/simd` (--jitflags=ion) | **PASSED ALL** |
+| Full `wasm/` (--jitflags=ion) | **PASSED ALL** |
+| Full jit-test (--jitflags=ion) | _running 2026-04-19_ |
 
 <sup>* POWER8-forced occasionally shows 1 sporadic failure in `sharedbuf/growable-sab-memory-barrier-bytelength.js` unrelated to PPC64 (passes 30/30 in isolation; only fails under heavy concurrent load). See `feedback_verify_flakes.md`.</sup>
 
@@ -379,9 +380,9 @@ Goal: move Simd128 encoding to VR-namespace (32-63 = VR0-31 = VSR32-63) so VMX o
 | **1.1** ✅ SHIPPED 2026-04-19 (commit `9b03c1f83a`) | Added `XX1Form`/`XX1FormMfvsr`/`XX2Form`/`XX4Form` helpers; migrated 17 inline VSX encoders (`xxsel`, `xxpermdi`, `xxspltw`, `xxinsertw`, `xxextractuw`, `mtvsrd`, `mfvsrd`, `mtvsrdd`, `mfvsrld`, `mtvsrws`, `mtvsrwz`, `xsmaxjdp`, `xsminjdp`, `xxbrd`, `xscvdp*`/`xscvsp*`, `lxvx/stxvx`, `lxvd2x/stxvd2x`, `DEF_VSX_UN` macro for `xvabs*/xvneg*/xvsqrt*/xvr*/xvcv*`). All NOOP today — same encoded bytes as before. | NOOP — verified 13573/13573 P9 + P8 forced | Low |
 | **1.2** ✅ SHIPPED 2026-04-19 (bundled in `9b03c1f83a`) | Added `& 31` masks to VMX `FloatRegister`-taking encoders (`vspltb`, `vsplth`, `vsldoi`) so VR fields stay 5-bit under Phase 2's wider Simd128 encoding. NOOP today. | NOOP | Low |
 | **2.0a (attempted, REVERTED 2026-04-19, commit `f87bb89e7a`)** | Refactor PushRegsInMask/PopRegsInMaskIgnore/storeRegsInMask Simd128 paths to use single `stxvx`/`lxvx` instead of `storeDouble + xxpermdi + storeDouble + xxpermdi` dance | **NOT SAFE in isolation** — broke 4 bailout tests. See lesson below. | High — must land with the rest of Phase 2 atomically |
-| **2.0** | Architecture: Simd128 encoding → 32-63, allocation pool moves to VR-namespace, `ScratchSimd128Reg` → v0 (separate from f0), `NonVolatileMask` includes v20-31 for Simd128, `NonAllocatableMask` for Simd128 separate from FPR. **PLUS** the bailout `AllRegs` mask must exclude Simd128 (Ion never has SIMD live). **PLUS** the 2.0a refactor (now safe under disjoint physical regs). | **Semantic change** | High — fundamental switch, requires the audit below |
-| **2.1** | Rewrite `EmitVmx{Binary,Unary,Ternary,BinaryNot}` to emit VMX ops directly on Simd128 FloatRegisters (drop VR-staging) | **Performance win materializes here** | Medium |
-| **2.2** | Delete `as_xxlor_vsr` and other `_vsr` helpers (no longer needed); audit residual sites | Cleanup | Low |
+| **2.0** ✅ SHIPPED 2026-04-19 (commit `60647b071c`) | Architecture: Simd128 encoding → 32-63, allocation pool moves to VR-namespace, `ScratchSimd128Reg` → v0 (separate from f0), `NonVolatileMask` includes v20-31 for Simd128, `NonAllocatableMask` for Simd128 separate from FPR. Bailout `AllRegs` excludes Simd128 (Ion never has SIMD live). `RegisterContent` shrunk to 8 bytes (drop v128 union member). `SpillSlotSize` hardcoded to 16. `PushRegsInMask`/`PopRegsInMaskIgnore`/`storeRegsInMask` use natural per-kind sizes via `stxvx`/`lxvx` for Simd128. `PatchConstantPoolLoad` PoolLoadSimd128 sets TX bit. `loadFromPoolSimd128` masks dest to 5 bits. | **Semantic change** | Shipped — every helper that did inline `xxlor_vsr` to VR1+ became latently-buggy, fixed in 2.1. |
+| **2.1** ✅ SHIPPED 2026-04-19 (13 commits) | Rewrite all VMX-op helpers to emit directly on Simd128 FloatRegisters (drop VR-staging). Fix every site that wrote allocatable v1/v2/v3 via `xxlor_vsr` (which silently stomped live wasm values under Phase 2.0). See "Phase 2.1 ship summary" below. | **Performance win + ~13 latent miscompiles fixed** | Shipped — all wasm/simd suites PASS ALL across all jit-flag configs. |
+| **2.2** | Delete `as_xxlor_vsr` and other `_vsr` helpers (no longer needed); audit residual sites | Cleanup | Low — pending |
 
 **Pre-flight requirements before Phase 2.0:**
 1. **Benchmark harness** ✅ READY 2026-04-19. Scripts at `/tmp/simd_bench.js` (5-bench multi run) and `/tmp/simd_bench_one.js NAME` (single bench, 1M iters, for `perf stat` isolation) on PPC64 box. Baseline numbers captured below; Phase 2.x runs should re-execute the same scripts and diff. Without measurement we can't quantify the actual win or detect regressions.
@@ -435,6 +436,42 @@ Phase 2.0 is therefore a **multi-week project**, not a single atomic commit. The
 **Root cause:** The OLD layout has a hidden invariant — for any FP-encoded register K, the first 8 bytes of its 16-byte slot in the Push frame are interpretable as a scalar Double (= what `stfd` would write for a Double-kind reg of the same encoding). `BailoutStack` and `RegisterDump::FPUArray` rely on this: `fpregs_[K].d` reads bytes [K\*16..K\*16+8] as a scalar Double. The OLD code preserved this even for Simd128-kind saves by storing the lower-64 first via stfd then xxpermdi-saving the upper-64 to offset+8. `stxvx` instead places the v128's LE element 0 at offset 0, which is the **wrong half** for the cross-kind read.
 
 **Implication for Phase 2.0:** The PushRegsInMask refactor must land **together with** the encoding switch (so Simd128 lives in physically-distinct VR-namespace registers and the cross-kind read concern disappears) **and** with the bailout `AllRegs` mask shrunk to exclude Simd128 (Ion never has SIMD live, so saving it in the bailout frame is wasted anyway). 2.0a in isolation is unsafe — added a CRITICAL comment in the file to prevent the same trap.
+
+### Phase 2.1 ship summary (2026-04-19)
+
+After Phase 2.0 atomically landed the encoding switch + bailout layout reshape (commit `60647b071c`), **every helper that wrote a hardcoded `VR{1,2,3}` via `xxlor_vsr` became a latent miscompile**: those VRs are allocatable Simd128 registers under Phase 2.0, so the staging silently stomped any live wasm v128 value the allocator had placed there. Phase 2.1 was a sweep through the ~94 such sites, replacing inline VR-staging with direct emission on the Simd128 namespace.
+
+**Per-helper instruction reductions** (P9 numbers; per dynamic call):
+
+| Commit | Helper(s) | Old | New | Saved |
+|---|---|---:|---:|---:|
+| `439dae81` | 6 × `extMul{Low,High}Int{8x16,16x8}` (signed + unsigned) | ~9 | 3 (`vmul{e,o}{s,u}{b,h}` + `vmrg{l,h}{h,w}`) | **6 × 6 = 36** |
+| `89d01fb8` | 4 × `extMul{Low,High}Int32x4` (signed + unsigned) | 5 | 3 (`vmul{e,o}{s,u}w` + `xxpermdi`) | **2 × 4 = 8** |
+| `d79ba706` | 4 × `allTrueInt{8x16,16x8,32x4,64x2}` | 6 | 4 (drop two `xxlor_vsr` stages) | **2 × 4 = 8** |
+| `c508b94f` | `mulInt64x2` | ~12 | ~9 (P9 mfvsrdd + ScratchSimd128 stash) | **3** |
+| `fdc08df2` | 2 × `{,unsigned}convertInt32x4ToFloat64x2` | 11 | ~12 (FPR bridge for `fcfid`) | -1 / +correctness |
+| `509c7542` | 2 × `{,unsigned}truncSatFloat64x2ToInt32x4` | ~16 | ~13 (FPR bridge for `fctiwz`/`fctiduz`; extract-first-then-zero-dest) | **3 × 2 = 6** |
+| `66e957b4` | `convertFloat64x2ToFloat32x4` (P9 path) | 14 | 8 | **6** |
+| `66e957b4` | `convertFloat32x4ToFloat64x2` | 6 | 5 | **1** |
+| `b76a7b5f` | 2 × `unsignedWidenHigh{Int8x16,Int16x8}` | 5 | 2 (just `xxlxor` + `vmrgh{b,h}`) | **3 × 2 = 6** |
+| `29ba78fc` | `visitWasmPermuteSimd128` needsZeroRhs (Ion shuffle with zero operand) | ~12 | ~10 (vperm with VRA=VRB=src + xxland mask) | **2 + correctness** |
+| `215f4db5` | `widenDotInt16x8` (i32x4.dot_i16x8_s) | 7 | 3 (`vmulesh + vmulosh + vadduwm`) | **4** |
+| `1f480965` | 5 × wasm Float64 SIMD loads (`load64_zero/splat`, `load{8x8,16x4,32x2}_{s,u}`) | ~3 | ~3 (FPR bridge for `lfdx`) | 0 / +correctness |
+| `11178b69` | `swizzleInt8x16` | ~11 | ~10 (red-zone mask stash + vperm) | **1 + correctness** |
+| `e140fbee` | `dotInt8x16Int7x16` (3-arg, used by baseline) | 6 | 3 | **3** |
+| `e140fbee` | `dotInt8x16Int7x16ThenAdd` (4-arg, used by Ion) + LIR temp wiring | ~14 | ~14 (real LIR temp instead of `ScratchSimd128Reg` placeholder) | 0 / +correctness |
+
+**Headline:** ~80 fewer dynamic instructions per call across the highest-fanout helpers (extmul/extmul32/dot/widen/allTrue). All 13 commits also fix latent Ion miscompiles surfaced by the encoding switch.
+
+**Category bug discovered & fixed:** X-form / A-form *scalar* FP instructions (`fcfid`, `fcfidu`, `fctiwz`, `fctiduz`, `lfdx`, `fcmpu`, etc.) only encode 5-bit FRT/FRB fields and have no TX/BX bit. Under Phase 2.0, emitting any of them on a Simd128 register (encoding 32-63) overflows the 5-bit field into the opcode and silently writes the FPR-namespace counterpart instead of the intended VR. Fix pattern: bridge each lane's scalar FP work through `ScratchDoubleScope` (FPR f0, encoding 0), then move to/from the Simd128 dest via `xxlor` (XX3-form, full 6-bit addressable). Three commits applied this pattern: `fdc08df2`, `509c7542`, `1f480965`.
+
+**Validation:**
+- `wasm/simd` (191 tests) and `wasm/spec/spec/simd` PASS ALL on POWER9 across **every** `--jitflags=all` config (baseline, baseline-eager, ion, ion-eager, no-avx, write-protect-off, more-compartments, serialization).
+- Full `wasm/` jit-test suite PASS ALL (Ion).
+- `ppc64-extmul-alias.js` regression test (i64x2.extmul_*) passes under all configs.
+- Each fix was empirically verified against POWER ISA semantics with focused dest==lhs / dest==rhs / lhs==rhs aliasing tests on baseline + Ion before commit.
+
+**Phase 2.2 (cleanup) is the only remaining work:** delete `as_xxlor_vsr`, `as_xxpermdi_vsr`, and `as_xxlxor_vsr` (no callers post-2.1), and audit any residual `xxlor_vsr` references for stragglers.
 
 **Cross-kind helper audit ✅ COMPLETED 2026-04-19.** Every cross-kind helper (mixed Float/Double + Simd128 args) routes through XX-form encoders that handle TX/AX/BX bits correctly under Phase 2:
 
