@@ -4678,87 +4678,79 @@ void MacroAssembler::truncSatFloat32x4ToInt32x4(FloatRegister src, FloatRegister
   as_xxland(dest, dest, scratch);   // zero NaN lanes
 }
 
-void MacroAssembler::truncSatFloat64x2ToInt32x4(FloatRegister src, FloatRegister dest,
+// fctiwz / fcmpu / fctiduz are X-form scalar FP instructions; under Phase
+// 2.1 they corrupt the opcode if emitted on a Simd128 reg (encoding 32+).
+// Bridge through ScratchDoubleReg (FPR f0) for the conversion. Extract
+// both lanes' GPR results before writing dest so that dest == src is
+// safe — replaceLaneInt32x4 internally uses ScratchSimd128, so we cannot
+// stash src in v0 across the per-lane work.
+void MacroAssembler::truncSatFloat64x2ToInt32x4(FloatRegister src,
+                                         FloatRegister dest,
                                          FloatRegister temp) {
-  // Convert 2 f64 lanes to 2 i32 lanes (saturating truncation), zero lanes 2-3.
-  // fctiwz: f64→i32, truncate toward zero, saturate at INT32_MIN/MAX.
-  // NaN → INT32_MIN on PPC, but Wasm requires NaN → 0.
-  // Save src to VR2 in case dest==src (ZeroSimd128 would clobber src).
   UseScratchRegisterScope temps(asMasm());
-  ScratchSimd128Scope scratch(*this);
-  Register tmp = temps.Acquire();
-  as_xxlor_vsr(34, src.encoding(), src.encoding());  // VR2 = src
-  ZeroSimd128(*this, dest);
-  // Use VR2 as input source for both lanes.
-  // Lane 0: extract from VR2
-  as_xxlor_vsr(scratch.encoding(), 34, 34);
-  extractLaneFloat64x2(0, scratch, scratch);
-  as_fcmpu(scratch, scratch);
-  as_fctiwz(scratch, scratch);
-  as_mfvsrd(tmp, scratch);
+  ScratchDoubleScope dscratch(*this);
+  Register a = temps.Acquire();
+  Register b = temps.Acquire();
+  // Lane 0: lane 0 = LE dw0 = BE dw1 → swap into dscratch BE dw0.
+  as_xxpermdi(dscratch, src, src, 2);
+  as_fcmpu(dscratch, dscratch);
+  as_fctiwz(dscratch, dscratch);
+  as_mfvsrd(a, dscratch);
   Label notNaN0;
   ma_b(DoubleOrdered, &notNaN0);
-  xs_li(tmp, 0);
+  xs_li(a, 0);
   bind(&notNaN0);
-  replaceLaneInt32x4(0, tmp, dest);
-  // Lane 1: extract from VR2
-  as_xxlor_vsr(scratch.encoding(), 34, 34);
-  extractLaneFloat64x2(1, scratch, scratch);
-  as_fcmpu(scratch, scratch);
-  as_fctiwz(scratch, scratch);
-  as_mfvsrd(tmp, scratch);
+  // Lane 1: lane 1 = BE dw0 → xxlor straight into dscratch.
+  as_xxlor(dscratch, src, src);
+  as_fcmpu(dscratch, dscratch);
+  as_fctiwz(dscratch, dscratch);
+  as_mfvsrd(b, dscratch);
   Label notNaN1;
   ma_b(DoubleOrdered, &notNaN1);
-  xs_li(tmp, 0);
+  xs_li(b, 0);
   bind(&notNaN1);
-  replaceLaneInt32x4(1, tmp, dest);
+  // src no longer needed; dest may now be safely overwritten.
+  ZeroSimd128(*this, dest);
+  replaceLaneInt32x4(0, a, dest);
+  replaceLaneInt32x4(1, b, dest);
 }
 
 void MacroAssembler::unsignedTruncSatFloat64x2ToInt32x4(FloatRegister src,
                                                          FloatRegister dest,
                                                          FloatRegister temp) {
-  // fctiduz: f64→u64 with truncation. Saturates at 0/UINT64_MAX.
-  // But Wasm wants u32 saturation: values > UINT32_MAX → 0xFFFFFFFF.
-  // NaN → 0 (fctiduz gives 0 for NaN on PPC, verified empirically).
-  // Save src to VR2 in case dest==src.
   UseScratchRegisterScope temps(asMasm());
-  ScratchSimd128Scope scratch(*this);
-  Register tmp = temps.Acquire();
-  as_xxlor_vsr(34, src.encoding(), src.encoding());
-  ZeroSimd128(*this, dest);
+  ScratchDoubleScope dscratch(*this);
+  Register a = temps.Acquire();
+  Register b = temps.Acquire();
   // Lane 0
-  as_xxlor_vsr(scratch.encoding(), 34, 34);
-  extractLaneFloat64x2(0, scratch, scratch);
-  as_fctiduz(scratch, scratch);
-  as_mfvsrd(tmp, scratch);
-  // Saturate to u32: if tmp > 0xFFFFFFFF, set to 0xFFFFFFFF.
+  as_xxpermdi(dscratch, src, src, 2);
+  as_fctiduz(dscratch, dscratch);
+  as_mfvsrd(a, dscratch);
   {
     Label noClamp;
-    x_srdi(tmp, tmp, 32);        // tmp = upper 32 bits
-    as_cmpldi(tmp, 0);           // if upper == 0, fits in u32
-    // Reload tmp from FPR for the fits-in-u32 case
-    as_mfvsrd(tmp, scratch);
+    x_srdi(a, a, 32);
+    as_cmpldi(a, 0);
+    as_mfvsrd(a, dscratch);
     ma_b(Assembler::Equal, &noClamp);
-    xs_li(tmp, -1);              // 0xFFFFFFFF...
+    xs_li(a, -1);
     bind(&noClamp);
   }
-  replaceLaneInt32x4(0, tmp, dest);
   // Lane 1
-  as_xxlor_vsr(scratch.encoding(), 34, 34);
-  extractLaneFloat64x2(1, scratch, scratch);
-  as_fctiduz(scratch, scratch);
-  as_mfvsrd(tmp, scratch);
-  // Saturate to u32: if tmp > 0xFFFFFFFF, set to 0xFFFFFFFF.
+  as_xxlor(dscratch, src, src);
+  as_fctiduz(dscratch, dscratch);
+  as_mfvsrd(b, dscratch);
   {
     Label noClamp;
-    x_srdi(tmp, tmp, 32);
-    as_cmpldi(tmp, 0);
-    as_mfvsrd(tmp, scratch);
+    x_srdi(b, b, 32);
+    as_cmpldi(b, 0);
+    as_mfvsrd(b, dscratch);
     ma_b(Assembler::Equal, &noClamp);
-    xs_li(tmp, -1);
+    xs_li(b, -1);
     bind(&noClamp);
   }
-  replaceLaneInt32x4(1, tmp, dest);
+  ZeroSimd128(*this, dest);
+  replaceLaneInt32x4(0, a, dest);
+  replaceLaneInt32x4(1, b, dest);
 }
 
 void MacroAssembler::truncFloat32x4ToInt32x4Relaxed(FloatRegister src,
