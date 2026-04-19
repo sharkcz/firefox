@@ -4044,18 +4044,16 @@ void MacroAssembler::q15MulrSatInt16x8(FloatRegister lhs, FloatRegister rhs,
       }, lhs, rhs, scratch, dest);
 }
 
-// neg = 0 - src. Materialize the zero directly in VR space via
-// xxlxor_vsr instead of going through ZeroSimd128 + an extra
-// xxlor_vsr stage-in: 4 insns instead of 5 (the previous
-// EmitVmxBinary path paid xxlxor scratch, xxlor VR0=scratch,
-// xxlor VR1=src, vsubXm, xxlor dest=VR0). vneg{b,h} doesn't
-// exist in any POWER ISA.
-#define DEF_NEG_INTNxM_VSUB(helper, vmxOp)                            \
-  void MacroAssembler::helper(FloatRegister src, FloatRegister dest) {\
-    as_xxlxor_vsr(32, 32, 32);                                        \
-    as_xxlor_vsr(33, src.encoding(), src.encoding());                 \
-    vmxOp(0, 0, 1);                                                   \
-    as_xxlor_vsr(dest.encoding(), 32, 32);                            \
+// neg = 0 - src. Use ScratchSimd128Reg (= VR0, non-allocatable) as the
+// zero source so the register allocator sees no clobbered VRs.
+// 2 insns: xxlxor scratch + vsubuXm dest, scratch, src. vneg{b,h}
+// doesn't exist in any POWER ISA, hence the subtract.
+#define DEF_NEG_INTNxM_VSUB(helper, vmxOp)                              \
+  void MacroAssembler::helper(FloatRegister src, FloatRegister dest) {  \
+    ScratchSimd128Scope scratch(*this);                                 \
+    ZeroSimd128(*this, scratch);                                        \
+    vmxOp(dest.encoding() & 31, scratch.encoding() & 31,                \
+          src.encoding() & 31);                                         \
   }
 
 DEF_NEG_INTNxM_VSUB(negInt8x16, as_vsububm)
@@ -4068,11 +4066,11 @@ void MacroAssembler::negInt32x4(FloatRegister src, FloatRegister dest) {
         src, dest);
     return;
   }
-  // POWER8 fallback: same inline VR-staged pattern as the no-vneg widths.
-  as_xxlxor_vsr(32, 32, 32);
-  as_xxlor_vsr(33, src.encoding(), src.encoding());
-  as_vsubuwm(0, 0, 1);
-  as_xxlor_vsr(dest.encoding(), 32, 32);
+  // POWER8 fallback: 0 - src via ScratchSimd128Reg (VR0).
+  ScratchSimd128Scope scratch(*this);
+  ZeroSimd128(*this, scratch);
+  as_vsubuwm(dest.encoding() & 31, scratch.encoding() & 31,
+             src.encoding() & 31);
 }
 
 void MacroAssembler::negInt64x2(FloatRegister src, FloatRegister dest) {
@@ -4082,11 +4080,11 @@ void MacroAssembler::negInt64x2(FloatRegister src, FloatRegister dest) {
         src, dest);
     return;
   }
-  // POWER8 fallback: same inline VR-staged pattern.
-  as_xxlxor_vsr(32, 32, 32);
-  as_xxlor_vsr(33, src.encoding(), src.encoding());
-  as_vsubudm(0, 0, 1);
-  as_xxlor_vsr(dest.encoding(), 32, 32);
+  // POWER8 fallback: 0 - src via ScratchSimd128Reg (VR0).
+  ScratchSimd128Scope scratch(*this);
+  ZeroSimd128(*this, scratch);
+  as_vsubudm(dest.encoding() & 31, scratch.encoding() & 31,
+             src.encoding() & 31);
 }
 #undef DEF_NEG_INTNxM_VSUB
 
