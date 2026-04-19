@@ -3660,12 +3660,11 @@ void MacroAssembler::shuffleInt8x16(const uint8_t lanes[16], FloatRegister lhs,
     }
   }
   loadConstantSimd128(SimdConstant::CreateX16(ctrl), scratch);
-  const uint8_t VR0 = 32, VR1 = 33, VR2 = 34;
-  as_xxlor_vsr(VR0, lhs.encoding(), lhs.encoding());
-  as_xxlor_vsr(VR1, rhs.encoding(), rhs.encoding());
-  as_xxlor_vsr(VR2, scratch.encoding(), scratch.encoding());
-  as_vperm(0, 0, 1, 2);
-  as_xxlor_vsr(dest.encoding(), VR0, VR0);
+  // Phase 2: vperm directly on Simd128 regs.
+  as_vperm(dest.encoding() & 31,
+           lhs.encoding() & 31,
+           rhs.encoding() & 31,
+           scratch.encoding() & 31);
 }
 
 void MacroAssembler::blendInt16x8(const uint16_t lanes[8], FloatRegister lhs,
@@ -3751,27 +3750,10 @@ void MacroAssembler::concatAndRightShiftSimd128(FloatRegister lhs,
     return;
   }
   // vsldoi VRT,VRA,VRB,SH: result[i] = (VRA||VRB)[SH+i]
-  // VRA = high part = lhs, VRB = low part = rhs
-  //
-  // Stage lhs/rhs into VMX scratch v0/v1 (= VSR32/33) via xxlor_vsr,
-  // then run vsldoi on those VMX register numbers.
-  //
-  // CAUTION: `vr1` is constructed as `FloatRegister(FloatRegisters::f1,
-  // Simd128)` because we need a FloatRegister whose `.encoding()`
-  // returns 1 — not because we want to address scalar `f1`. as_vsldoi
-  // takes FloatRegister params and uses .encoding() raw, so encoding=1
-  // ends up in the VRB field of the VMX vsldoi, addressing VMX v1
-  // (= VSR33), which is exactly the staging register we just wrote
-  // above. The encoding-space overlap is the trick. (vr0 is
-  // ScratchSimd128Reg = f0, encoding 0, addressing VMX v0 = VSR32 the
-  // same way.) Do NOT change vr1 to a different name — touching scalar
-  // f1 would be allocator-visible and wrong.
-  FloatRegister vr0 = ScratchSimd128Reg;
-  FloatRegister vr1(FloatRegisters::f1, FloatRegisters::Simd128);
-  as_xxlor_vsr(32, lhs.encoding(), lhs.encoding());
-  as_xxlor_vsr(33, rhs.encoding(), rhs.encoding());
-  as_vsldoi(vr0, vr0, vr1, shift);
-  as_xxlor_vsr(dest.encoding(), 32, 32);
+  // Phase 2: emit vsldoi directly on Simd128 regs (VRA = lhs = high
+  // part, VRB = rhs = low part). The VMX emitter masks `& 31`
+  // internally to extract the 5-bit VR field from the Simd128 encoding.
+  as_vsldoi(dest, lhs, rhs, shift);
 }
 
 void MacroAssembler::leftShiftSimd128(Imm32 count, FloatRegister src,
@@ -3804,12 +3786,13 @@ void MacroAssembler::rightShiftSimd128(Imm32 count, FloatRegister src,
 void MacroAssembler::zeroExtend8x16To16x8(FloatRegister src, FloatRegister dest) {
   // Unsigned widen low: interleave low bytes with zero bytes.
   // On LE, vmrglb(zero, src) interleaves the low 8 bytes of src with zeros.
-  const uint8_t VR0 = 32, VR1 = 33;
-  as_xxlor_vsr(VR0, src.encoding(), src.encoding());
-  as_xxlxor(dest, dest, dest);  // dest = zero
-  as_xxlor_vsr(VR1, dest.encoding(), dest.encoding());
-  as_vmrglb(0, 1, 0);  // VR0 = merge_low(zero, src) = zero-extended
-  as_xxlor_vsr(dest.encoding(), VR0, VR0);
+  // Phase 2: emit directly. Use ScratchSimd128Reg as the zero. Order
+  // matters: read src into the merge BEFORE writing dest (which might
+  // alias src). vmrglb reads vra+vrb, writes vrt — single-cycle issue.
+  ScratchSimd128Scope zero(*this);
+  as_xxlxor(zero, zero, zero);
+  as_vmrglb(dest.encoding() & 31,
+            zero.encoding() & 31, src.encoding() & 31);
 }
 
 void MacroAssembler::zeroExtend8x16To32x4(FloatRegister src, FloatRegister dest) {
@@ -3824,12 +3807,10 @@ void MacroAssembler::zeroExtend8x16To64x2(FloatRegister src, FloatRegister dest)
 
 void MacroAssembler::zeroExtend16x8To32x4(FloatRegister src, FloatRegister dest) {
   // Unsigned widen low: interleave low halfwords with zero halfwords.
-  const uint8_t VR0 = 32, VR1 = 33;
-  as_xxlor_vsr(VR0, src.encoding(), src.encoding());
-  as_xxlxor(dest, dest, dest);
-  as_xxlor_vsr(VR1, dest.encoding(), dest.encoding());
-  as_vmrglh(0, 1, 0);
-  as_xxlor_vsr(dest.encoding(), VR0, VR0);
+  ScratchSimd128Scope zero(*this);
+  as_xxlxor(zero, zero, zero);
+  as_vmrglh(dest.encoding() & 31,
+            zero.encoding() & 31, src.encoding() & 31);
 }
 
 void MacroAssembler::zeroExtend16x8To64x2(FloatRegister src, FloatRegister dest) {
@@ -3839,12 +3820,10 @@ void MacroAssembler::zeroExtend16x8To64x2(FloatRegister src, FloatRegister dest)
 
 void MacroAssembler::zeroExtend32x4To64x2(FloatRegister src, FloatRegister dest) {
   // Unsigned widen low: interleave low words with zero words.
-  const uint8_t VR0 = 32, VR1 = 33;
-  as_xxlor_vsr(VR0, src.encoding(), src.encoding());
-  as_xxlxor(dest, dest, dest);
-  as_xxlor_vsr(VR1, dest.encoding(), dest.encoding());
-  as_vmrglw(0, 1, 0);
-  as_xxlor_vsr(dest.encoding(), VR0, VR0);
+  ScratchSimd128Scope zero(*this);
+  as_xxlxor(zero, zero, zero);
+  as_vmrglw(dest.encoding() & 31,
+            zero.encoding() & 31, src.encoding() & 31);
 }
 
 void MacroAssembler::reverseInt16x8(FloatRegister src, FloatRegister dest) {
