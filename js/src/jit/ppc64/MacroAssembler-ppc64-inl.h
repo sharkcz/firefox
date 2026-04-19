@@ -4853,13 +4853,13 @@ void MacroAssembler::unsignedWidenLowInt8x16(FloatRegister src, FloatRegister de
 }
 
 void MacroAssembler::unsignedWidenHighInt8x16(FloatRegister src, FloatRegister dest) {
-  // Unsigned widen high: interleave high bytes with zero bytes.
-  const uint8_t VR0 = 32, VR1 = 33;
-  as_xxlor_vsr(VR0, src.encoding(), src.encoding());
-  as_xxlxor(dest, dest, dest);
-  as_xxlor_vsr(VR1, dest.encoding(), dest.encoding());
-  as_vmrghb(0, 1, 0);
-  as_xxlor_vsr(dest.encoding(), VR0, VR0);
+  // vmrghb(zero, src) interleaves zero bytes with the BE-high half of src,
+  // producing zero-extended halfwords of the LE-high (Wasm-high) lanes.
+  ScratchSimd128Scope scratch(*this);
+  as_xxlxor(scratch, scratch, scratch);
+  as_vmrghb(dest.encoding() & 31,
+            scratch.encoding() & 31,
+            src.encoding() & 31);
 }
 
 void MacroAssembler::widenLowInt16x8(FloatRegister src, FloatRegister dest) {
@@ -4880,12 +4880,11 @@ void MacroAssembler::unsignedWidenLowInt16x8(FloatRegister src, FloatRegister de
 }
 
 void MacroAssembler::unsignedWidenHighInt16x8(FloatRegister src, FloatRegister dest) {
-  const uint8_t VR0 = 32, VR1 = 33;
-  as_xxlor_vsr(VR0, src.encoding(), src.encoding());
-  as_xxlxor(dest, dest, dest);
-  as_xxlor_vsr(VR1, dest.encoding(), dest.encoding());
-  as_vmrghh(0, 1, 0);
-  as_xxlor_vsr(dest.encoding(), VR0, VR0);
+  ScratchSimd128Scope scratch(*this);
+  as_xxlxor(scratch, scratch, scratch);
+  as_vmrghh(dest.encoding() & 31,
+            scratch.encoding() & 31,
+            src.encoding() & 31);
 }
 
 void MacroAssembler::widenLowInt32x4(FloatRegister src, FloatRegister dest) {
