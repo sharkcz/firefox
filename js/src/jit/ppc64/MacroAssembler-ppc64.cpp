@@ -726,14 +726,17 @@ void MacroAssembler::branchTestNaNValue(Condition cond, const ValueOperand& val,
   Register scratch = temps.Acquire();
   MOZ_ASSERT(val.valueReg() != scratch);
 
-  // Strip the sign bit: rldicl temp, val, 1, 1  (rotate left 1, mask from bit
-  // 1)
-  as_rldicl(temp, val.valueReg(), 1, 1);
+  // Strip the IEEE sign bit (LSB-numbering bit 63 = PPC-numbering bit 0)
+  // with rldicl SH=0, MB=1: rotate by zero (no-op) then keep bits 1..63 of
+  // PPC-numbering, clearing bit 0. Rotating by 1 instead would also shift
+  // the quiet-NaN bit out of position and cause 1.5 (0x3FF8...) and NaN
+  // (0x7FF8...) to collide after masking — bug 1943704 PPC64 regression.
+  as_rldicl(temp, val.valueReg(), 0, 1);
 
   // Load canonical NaN (with sign bit 0) and strip its sign bit too.
   static_assert(JS::detail::CanonicalizedNaNSignBit == 0);
   moveValue(DoubleValue(JS::GenericNaN()), ValueOperand(scratch));
-  as_rldicl(scratch, scratch, 1, 1);
+  as_rldicl(scratch, scratch, 0, 1);
 
   branchPtr(cond, temp, scratch, label);
 }
