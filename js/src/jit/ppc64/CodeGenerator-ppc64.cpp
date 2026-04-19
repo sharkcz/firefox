@@ -1160,7 +1160,10 @@ void CodeGenerator::visitShiftIntPtr(LShiftIntPtr* ins) {
   Register dest = ToRegister(ins->output());
 
   if (ins->rhs()->isConstant()) {
-    int32_t shift = int32_t(ins->rhs()->toConstant()->toInt64()) & 0x3f;
+    // ShiftIntPtr's RHS constant is IntPtr- or Int32-typed, not Int64. Use
+    // ToIntPtr() which dispatches on the underlying MIRType (the previous
+    // toInt64() call asserted in MIR.h:1529 when the constant wasn't Int64).
+    int32_t shift = int32_t(ToIntPtr(ins->rhs())) & 0x3f;
     switch (ins->bitop()) {
       case JSOp::Lsh:
         if (shift) {
