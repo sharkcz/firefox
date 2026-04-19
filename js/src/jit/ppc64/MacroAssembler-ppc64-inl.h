@@ -4529,82 +4529,58 @@ void MacroAssembler::absFloat64x2(FloatRegister src, FloatRegister dest) {
   as_xvabsdp(dest, src);
 }
 
-void MacroAssembler::extAddPairwiseInt8x16(FloatRegister src,
-                                             FloatRegister dest) {
-  // result[k] = src[2k] + src[2k+1] for k=0..7 (i8 pairs → i16)
-  // Multiply by splat(1) via vmulesb/vmulosb, then add.
-  // Use VR space to avoid dest==src aliasing.
-  const uint8_t VR0 = 32, VR1 = 33, VR2 = 34, VR3 = 35;
-  ScratchSimd128Scope scratch(*this);
-  UseScratchRegisterScope temps(asMasm());
-  Register tmp = temps.Acquire();
-  movePtr(ImmWord(0x01), tmp);
-  splatX16(tmp, scratch);
-  as_xxlor_vsr(VR2, src.encoding(), src.encoding());
-  as_xxlor_vsr(VR3, scratch.encoding(), scratch.encoding());
-  as_vmulesb(0, 2, 3);
-  as_xxlor_vsr(VR1, VR0, VR0);
-  as_vmulosb(0, 2, 3);
-  as_vadduhm(0, 1, 0);
-  as_xxlor_vsr(dest.encoding(), VR0, VR0);
-}
+// Per spec:
+//   result[k] = (s|u)ext_widen(src[2k]) + (s|u)ext_widen(src[2k+1])
+// POWER lacks pairwise multiply-add. Emulate via vmulX{e,o}X(src, splat(1))
+// + vadd. Both vmuls need `src` AND `splat(1)` available simultaneously.
+//
+// Available SIMD slots without involving Lowering:
+//   - ScratchSimd128Reg (VR0, non-allocatable)
+//   - dest, src
+// That's 3 regs when dest != src — enough for {src, splat, intermediate}.
+// When dest == src we stash src and the even product to the 288-byte ELFv2
+// red zone and rebuild splat(1).
+//
+// (The previous implementation routed through hardcoded VR1/VR2/VR3 via
+// xxlor_vsr — fast but stomped allocator-managed VRs and silently corrupted
+// any live wasm v128 the allocator placed there. See PLAN.md "Phase 2.1
+// stragglers found by full-port audit".)
+// Always-safe pattern: stash src to red zone so dest can be freely overwritten,
+// stash even to red zone after first vmul so we can rebuild splat(1) for the
+// second vmul. NB: splatX{8,16} clobbers its source GPR, so we must reload
+// the constant 1 into tmp before each call.
+#define DEF_EXT_ADD_PAIRWISE(helper, splatFn, vmulEvenOp, vmulOddOp, vaddOp)  \
+  void MacroAssembler::helper(FloatRegister src, FloatRegister dest) {        \
+    ScratchSimd128Scope scratch(*this);                                       \
+    uint8_t s = scratch.encoding() & 31;                                      \
+    uint8_t srcEnc = src.encoding() & 31;                                     \
+    uint8_t destEnc = dest.encoding() & 31;                                   \
+    UseScratchRegisterScope temps(asMasm());                                  \
+    Register tmp = temps.Acquire();                                           \
+    /* Stash original src to red zone so dest may freely alias src. */        \
+    storeUnalignedSimd128(src, Address(getStackPointer(), -16));              \
+    movePtr(ImmWord(0x01), tmp);                                              \
+    splatFn(tmp, scratch);              /* scratch = splat(1) */              \
+    vmulEvenOp(destEnc, srcEnc, s);     /* dest = even */                     \
+    /* Stash even, reload src into scratch, rebuild splat in dest. */         \
+    storeUnalignedSimd128(dest, Address(getStackPointer(), -32));             \
+    loadUnalignedSimd128(Address(getStackPointer(), -16), scratch);           \
+    movePtr(ImmWord(0x01), tmp);  /* splatFn clobbered tmp on prior call */   \
+    splatFn(tmp, dest);                                                       \
+    vmulOddOp(destEnc, s, destEnc);     /* dest = odd */                      \
+    loadUnalignedSimd128(Address(getStackPointer(), -32), scratch);           \
+    vaddOp(destEnc, destEnc, s);        /* dest = odd + even */               \
+  }
 
-void MacroAssembler::unsignedExtAddPairwiseInt8x16(FloatRegister src,
-                                            FloatRegister dest) {
-  // result[k] = u8_src[2k] + u8_src[2k+1] for k=0..7 → u16 results.
-  // Multiply by splat(1) using unsigned multiply even/odd.
-  const uint8_t VR0 = 32, VR1 = 33, VR2 = 34, VR3 = 35;
-  UseScratchRegisterScope temps(asMasm());
-  Register tmp = temps.Acquire();
-  movePtr(ImmWord(0x01), tmp);
-  ScratchSimd128Scope scratch(*this);
-  splatX16(tmp, scratch);
-  as_xxlor_vsr(VR2, src.encoding(), src.encoding());
-  as_xxlor_vsr(VR3, scratch.encoding(), scratch.encoding());
-  as_vmuleub(0, 2, 3);
-  as_xxlor_vsr(VR1, VR0, VR0);  // VR1 = even products
-  as_vmuloub(0, 2, 3);           // VR0 = odd products
-  as_vadduhm(0, 1, 0);           // VR0 = sum
-  as_xxlor_vsr(dest.encoding(), VR0, VR0);
-}
-
-void MacroAssembler::extAddPairwiseInt16x8(FloatRegister src,
-                                             FloatRegister dest) {
-  // result[k] = src[2k] + src[2k+1] for k=0..3 (i16 pairs → i32)
-  // Multiply by splat(1) via vmulesh/vmulosh, then add.
-  // Use VR space to avoid dest==src aliasing.
-  const uint8_t VR0 = 32, VR1 = 33, VR2 = 34, VR3 = 35;
-  ScratchSimd128Scope scratch(*this);
-  UseScratchRegisterScope temps(asMasm());
-  Register tmp = temps.Acquire();
-  movePtr(ImmWord(0x01), tmp);
-  splatX8(tmp, scratch);
-  as_xxlor_vsr(VR2, src.encoding(), src.encoding());
-  as_xxlor_vsr(VR3, scratch.encoding(), scratch.encoding());
-  as_vmulesh(0, 2, 3);
-  as_xxlor_vsr(VR1, VR0, VR0);
-  as_vmulosh(0, 2, 3);
-  as_vadduwm(0, 1, 0);
-  as_xxlor_vsr(dest.encoding(), VR0, VR0);
-}
-
-void MacroAssembler::unsignedExtAddPairwiseInt16x8(FloatRegister src,
-                                            FloatRegister dest) {
-  // result[k] = u16_src[2k] + u16_src[2k+1] for k=0..3 → u32 results.
-  const uint8_t VR0 = 32, VR1 = 33, VR2 = 34, VR3 = 35;
-  ScratchSimd128Scope scratch(*this);
-  UseScratchRegisterScope temps(asMasm());
-  Register tmp = temps.Acquire();
-  movePtr(ImmWord(0x01), tmp);
-  splatX8(tmp, scratch);
-  as_xxlor_vsr(VR2, src.encoding(), src.encoding());
-  as_xxlor_vsr(VR3, scratch.encoding(), scratch.encoding());
-  as_vmuleuh(0, 2, 3);
-  as_xxlor_vsr(VR1, VR0, VR0);
-  as_vmulouh(0, 2, 3);
-  as_vadduwm(0, 1, 0);
-  as_xxlor_vsr(dest.encoding(), VR0, VR0);
-}
+DEF_EXT_ADD_PAIRWISE(extAddPairwiseInt8x16,         splatX16,
+                     as_vmulesb, as_vmulosb, as_vadduhm)
+DEF_EXT_ADD_PAIRWISE(unsignedExtAddPairwiseInt8x16, splatX16,
+                     as_vmuleub, as_vmuloub, as_vadduhm)
+DEF_EXT_ADD_PAIRWISE(extAddPairwiseInt16x8,         splatX8,
+                     as_vmulesh, as_vmulosh, as_vadduwm)
+DEF_EXT_ADD_PAIRWISE(unsignedExtAddPairwiseInt16x8, splatX8,
+                     as_vmuleuh, as_vmulouh, as_vadduwm)
+#undef DEF_EXT_ADD_PAIRWISE
 
 void MacroAssembler::sqrtFloat32x4(FloatRegister src, FloatRegister dest) {
   as_xvsqrtsp(dest, src);
