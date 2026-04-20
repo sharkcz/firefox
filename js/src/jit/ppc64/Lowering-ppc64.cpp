@@ -1258,16 +1258,22 @@ void LIRGenerator::visitWasmStoreLaneSimd128(MWasmStoreLaneSimd128* ins) {
 #endif
 }
 
-// PPC64 specializes compare+select for {Int32, UInt32} compare with Int32
-// result. The CodeGen visitor (CodeGenerator-ppc64.cpp:visitWasmCompareAndSelect)
-// emits cmpw/cmplw + isel = 2 insns, replacing the ~5-7 insns the generic
-// path would emit (boolean materialization + test + isel). Matches the
-// LA64 / RISC-V64 scope. Int64 / FP specializations are possible follow-ups;
-// see benchmarks before expanding.
+// PPC64 specializes compare+select for {U,}Int32 / {U,}Int64 compare with
+// Int32 / Int64 result. The CodeGen visitor
+// (CodeGenerator-ppc64.cpp:visitWasmCompareAndSelect) emits
+// cmpw/cmplw/cmpd/cmpld + isel = 2 insns, replacing the ~5-7 insns the
+// generic path would emit (boolean materialization + test + isel). FP
+// specialization is not worthwhile — the generic FP select path already
+// runs faster than the specialized integer one and PPC64 lacks a true
+// fcsel equivalent (fsel only compares against zero).
 bool LIRGeneratorShared::canSpecializeWasmCompareAndSelect(
     MCompare::CompareType compTy, MIRType insTy) {
-  return insTy == MIRType::Int32 && (compTy == MCompare::Compare_Int32 ||
-                                     compTy == MCompare::Compare_UInt32);
+  const bool insOk = insTy == MIRType::Int32 || insTy == MIRType::Int64;
+  const bool cmpOk = compTy == MCompare::Compare_Int32 ||
+                     compTy == MCompare::Compare_UInt32 ||
+                     compTy == MCompare::Compare_Int64 ||
+                     compTy == MCompare::Compare_UInt64;
+  return insOk && cmpOk;
 }
 
 void LIRGeneratorShared::lowerWasmCompareAndSelect(MWasmSelect* ins,

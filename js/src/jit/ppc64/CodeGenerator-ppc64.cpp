@@ -2016,26 +2016,35 @@ void CodeGenerator::visitWasmSelectI64(LWasmSelectI64* lir) {
 }
 
 void CodeGenerator::visitWasmCompareAndSelect(LWasmCompareAndSelect* ins) {
-  bool cmpIs32bit = ins->compareType() == MCompare::Compare_Int32 ||
-                    ins->compareType() == MCompare::Compare_UInt32;
-  bool selIs32bit = ins->mir()->type() == MIRType::Int32;
+  MCompare::CompareType compTy = ins->compareType();
+  MIRType insTy = ins->mir()->type();
+  const bool cmpIs32 = compTy == MCompare::Compare_Int32 ||
+                       compTy == MCompare::Compare_UInt32;
+  const bool cmpIs64 = compTy == MCompare::Compare_Int64 ||
+                       compTy == MCompare::Compare_UInt64;
+  const bool selIsInt = insTy == MIRType::Int32 || insTy == MIRType::Int64;
 
   MOZ_RELEASE_ASSERT(
-      cmpIs32bit && selIs32bit,
+      (cmpIs32 || cmpIs64) && selIsInt,
       "CodeGenerator::visitWasmCompareAndSelect: unexpected types");
 
   Register trueExprAndDest = ToRegister(ins->output());
   MOZ_ASSERT(ToRegister(ins->ifTrueExpr()) == trueExprAndDest,
              "true expr input is reused for output");
 
-  Assembler::Condition cond = Assembler::InvertCondition(
-      JSOpToCondition(ins->compareType(), ins->jsop()));
-  const LAllocation* rhs = ins->rightExpr();
-  const LAllocation* falseExpr = ins->ifFalseExpr();
+  Assembler::Condition cond =
+      Assembler::InvertCondition(JSOpToCondition(compTy, ins->jsop()));
   Register lhs = ToRegister(ins->leftExpr());
+  Register rhs = ToRegister(ins->rightExpr());
+  Register falseExpr = ToRegister(ins->ifFalseExpr());
 
-  masm.cmp32Move32(cond, lhs, ToRegister(rhs), ToRegister(falseExpr),
-                   trueExprAndDest);
+  // isel operates on the whole 64-bit GPR regardless of compare width; only
+  // the compare instruction differs (cmpw/cmplw vs cmpd/cmpld).
+  if (cmpIs32) {
+    masm.cmp32Move32(cond, lhs, rhs, falseExpr, trueExprAndDest);
+  } else {
+    masm.cmpPtrMovePtr(cond, lhs, rhs, falseExpr, trueExprAndDest);
+  }
 }
 
 void CodeGenerator::visitWasmAddOffset(LWasmAddOffset* lir) {
