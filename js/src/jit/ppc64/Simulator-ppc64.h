@@ -360,6 +360,12 @@ class Simulator {
   inline double readD(uint64_t addr, SimInstruction* instr);
   inline void writeD(uint64_t addr, double value, SimInstruction* instr);
 
+  inline uint8_t loadLinkedB(uint64_t addr, SimInstruction* instr);
+  inline int storeConditionalB(uint64_t addr, uint8_t value,
+                               SimInstruction* instr);
+  inline uint16_t loadLinkedH(uint64_t addr, SimInstruction* instr);
+  inline int storeConditionalH(uint64_t addr, uint16_t value,
+                               SimInstruction* instr);
   inline int32_t loadLinkedW(uint64_t addr, SimInstruction* instr);
   inline int storeConditionalW(uint64_t addr, int32_t value,
                                SimInstruction* instr);

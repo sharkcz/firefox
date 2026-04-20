@@ -1351,6 +1351,88 @@ void Simulator::writeD(uint64_t addr, double value, SimInstruction* instr) {
   *ptr = value;
 }
 
+// Byte-wide load-reserve / store-conditional. Power ISA v3.0B §4.6.2.1-2
+// (lbarx / stbcx.). Byte accesses have no alignment requirement.
+uint8_t Simulator::loadLinkedB(uint64_t addr, SimInstruction* instr) {
+  if (handleWasmSegFault(addr, 1)) {
+    return 0;
+  }
+  volatile uint8_t* ptr = reinterpret_cast<volatile uint8_t*>(addr);
+  uint8_t value = *ptr;
+  lastLLValue_ = value;
+  LLAddr_ = addr;
+  LLBit_ = true;
+  return value;
+}
+
+int Simulator::storeConditionalB(uint64_t addr, uint8_t value,
+                                 SimInstruction* instr) {
+  if (addr != LLAddr_) {
+    printf("stbcx. to bad address: 0x%016" PRIx64 ", pc=0x%016" PRIxPTR
+           ", expected: 0x%016" PRIxPTR "\n",
+           addr, reinterpret_cast<intptr_t>(instr), LLAddr_);
+    MOZ_CRASH();
+  }
+  SharedMem<uint8_t*> ptr =
+      SharedMem<uint8_t*>::shared(reinterpret_cast<uint8_t*>(addr));
+  if (!LLBit_) {
+    return 0;
+  }
+  LLBit_ = false;
+  LLAddr_ = 0;
+  uint8_t expected = uint8_t(lastLLValue_);
+  uint8_t old =
+      AtomicOperations::compareExchangeSeqCst(ptr, expected, value);
+  return (old == expected) ? 1 : 0;
+}
+
+// Halfword-wide load-reserve / store-conditional. Power ISA v3.0B
+// §4.6.2.1-2 (lharx / sthcx.). 2-byte aligned per ISA.
+uint16_t Simulator::loadLinkedH(uint64_t addr, SimInstruction* instr) {
+  if ((addr & 1) == 0) {
+    if (handleWasmSegFault(addr, 2)) {
+      return 0;
+    }
+    volatile uint16_t* ptr = reinterpret_cast<volatile uint16_t*>(addr);
+    uint16_t value = *ptr;
+    lastLLValue_ = value;
+    LLAddr_ = addr;
+    LLBit_ = true;
+    return value;
+  }
+  printf("Unaligned lharx at 0x%016" PRIx64 ", pc=0x%016" PRIxPTR "\n", addr,
+         reinterpret_cast<intptr_t>(instr));
+  MOZ_CRASH();
+  return 0;
+}
+
+int Simulator::storeConditionalH(uint64_t addr, uint16_t value,
+                                 SimInstruction* instr) {
+  if (addr != LLAddr_) {
+    printf("sthcx. to bad address: 0x%016" PRIx64 ", pc=0x%016" PRIxPTR
+           ", expected: 0x%016" PRIxPTR "\n",
+           addr, reinterpret_cast<intptr_t>(instr), LLAddr_);
+    MOZ_CRASH();
+  }
+  if ((addr & 1) == 0) {
+    SharedMem<uint16_t*> ptr =
+        SharedMem<uint16_t*>::shared(reinterpret_cast<uint16_t*>(addr));
+    if (!LLBit_) {
+      return 0;
+    }
+    LLBit_ = false;
+    LLAddr_ = 0;
+    uint16_t expected = uint16_t(lastLLValue_);
+    uint16_t old =
+        AtomicOperations::compareExchangeSeqCst(ptr, expected, value);
+    return (old == expected) ? 1 : 0;
+  }
+  printf("Unaligned sthcx. at 0x%016" PRIx64 ", pc=0x%016" PRIxPTR "\n", addr,
+         reinterpret_cast<intptr_t>(instr));
+  MOZ_CRASH();
+  return 0;
+}
+
 int32_t Simulator::loadLinkedW(uint64_t addr, SimInstruction* instr) {
   if ((addr & 3) == 0) {
     if (handleWasmSegFault(addr, 4)) {
@@ -2958,6 +3040,49 @@ void Simulator::decodeXForm(SimInstruction* instr) {
     }
 
     // --- Atomic load/store ---
+    //
+    // Power ISA v3.0B §4.6.2.1 (load-reserve) and §4.6.2.2 (store-
+    // conditional). Sub-word variants (lbarx/lharx/stbcx./sthcx.) were
+    // added in ISA v2.06 (POWER7+). Word/doubleword variants (lwarx/
+    // stwcx./ldarx/stdcx.) go back to the base ISA.
+    case 52: {
+      // lbarx RT, RA, RB, EH
+      uint64_t ea = XFormEA(this, instr);
+      uint8_t val = loadLinkedB(ea, instr);
+      setRegister(rt, (int64_t)val);
+      break;
+    }
+    case 116: {
+      // lharx RT, RA, RB, EH
+      uint64_t ea = XFormEA(this, instr);
+      uint16_t val = loadLinkedH(ea, instr);
+      setRegister(rt, (int64_t)val);
+      break;
+    }
+    case 694: {
+      // stbcx. RS, RA, RB: always Rc=1.
+      uint64_t ea = XFormEA(this, instr);
+      uint8_t val = uint8_t(getRegister(rt));
+      int result = storeConditionalB(ea, val, instr);
+      if (result) {
+        setCRField(0, kCRFieldEQ | (kCRFieldSO * getXERSO()));
+      } else {
+        setCRField(0, kCRFieldSO * getXERSO());
+      }
+      break;
+    }
+    case 726: {
+      // sthcx. RS, RA, RB: always Rc=1.
+      uint64_t ea = XFormEA(this, instr);
+      uint16_t val = uint16_t(getRegister(rt));
+      int result = storeConditionalH(ea, val, instr);
+      if (result) {
+        setCRField(0, kCRFieldEQ | (kCRFieldSO * getXERSO()));
+      } else {
+        setCRField(0, kCRFieldSO * getXERSO());
+      }
+      break;
+    }
     case 20: {
       // lwarx
       uint64_t ea = XFormEA(this, instr);
