@@ -1258,10 +1258,16 @@ void LIRGenerator::visitWasmStoreLaneSimd128(MWasmStoreLaneSimd128* ins) {
 #endif
 }
 
-// LIRGeneratorShared stubs
+// PPC64 specializes compare+select for {Int32, UInt32} compare with Int32
+// result. The CodeGen visitor (CodeGenerator-ppc64.cpp:visitWasmCompareAndSelect)
+// emits cmpw/cmplw + isel = 2 insns, replacing the ~5-7 insns the generic
+// path would emit (boolean materialization + test + isel). Matches the
+// LA64 / RISC-V64 scope. Int64 / FP specializations are possible follow-ups;
+// see benchmarks before expanding.
 bool LIRGeneratorShared::canSpecializeWasmCompareAndSelect(
     MCompare::CompareType compTy, MIRType insTy) {
-  return false;
+  return insTy == MIRType::Int32 && (compTy == MCompare::Compare_Int32 ||
+                                     compTy == MCompare::Compare_UInt32);
 }
 
 void LIRGeneratorShared::lowerWasmCompareAndSelect(MWasmSelect* ins,
@@ -1269,7 +1275,11 @@ void LIRGeneratorShared::lowerWasmCompareAndSelect(MWasmSelect* ins,
                                                    MDefinition* rhs,
                                                    MCompare::CompareType compTy,
                                                    JSOp jsop) {
-  MOZ_CRASH("PPC64: NYI");
+  MOZ_ASSERT(canSpecializeWasmCompareAndSelect(compTy, ins->type()));
+  auto* lir = new (alloc()) LWasmCompareAndSelect(
+      useRegister(lhs), useRegister(rhs), useRegisterAtStart(ins->trueExpr()),
+      useRegister(ins->falseExpr()), compTy, jsop);
+  defineReuseInput(lir, ins, LWasmCompareAndSelect::IfTrueExprIndex);
 }
 
 // MIR helpers needed by the linker
