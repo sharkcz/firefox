@@ -3060,6 +3060,60 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       break;
     }
 
+    // --- VSX vector memory indexed (major opcode 31) ---
+    //
+    // Power ISA v3.0B §7.6.2. These ops take a 6-bit VSR register,
+    // encoded as 5-bit T/S + 1-bit TX/SX extension at instruction LSB
+    // bit 0 (= our instr->bit(0)). EA = (RA|0) + RB. 16-byte access,
+    // not forced-aligned (hardware may handle misaligned via sub-access
+    // or alignment interrupt per impl).
+    //
+    // Byte-order note: on real PPC64 LE hardware, lxvd2x/stxvd2x differ
+    // from lxvx/stxvx in per-DW byte ordering. The JIT brackets each
+    // stxvd2x with an xxpermdi-DM=2 to pre-swap halves so the net memory
+    // image matches natural LE element order. We implement all four as
+    // plain 16-byte memcpy because (a) our host is LE and (b) the JIT's
+    // xxpermdi compensates for any semantic mismatch — round-trips
+    // remain bit-identical.
+    case 268: {
+      // lxvx: XT = MEM((RA|0)+RB, 16)
+      uint64_t ea = XFormEA(this, instr);
+      int xt = int(instr->rtValue() | (instr->bit(0) << 5));
+      uint8_t buf[16];
+      memcpy(buf, reinterpret_cast<const void*>(ea), 16);
+      setVSR128(xt, buf);
+      break;
+    }
+    case 396: {
+      // stxvx: MEM((RA|0)+RB, 16) = XS
+      uint64_t ea = XFormEA(this, instr);
+      int xs = int(instr->rtValue() | (instr->bit(0) << 5));
+      uint8_t buf[16];
+      getVSR128(xs, buf);
+      memcpy(reinterpret_cast<void*>(ea), buf, 16);
+      break;
+    }
+    case 844: {
+      // lxvd2x: XT = MEM((RA|0)+RB, 16). LE byte-order handled by
+      // the JIT's xxpermdi post-shuffle.
+      uint64_t ea = XFormEA(this, instr);
+      int xt = int(instr->rtValue() | (instr->bit(0) << 5));
+      uint8_t buf[16];
+      memcpy(buf, reinterpret_cast<const void*>(ea), 16);
+      setVSR128(xt, buf);
+      break;
+    }
+    case 972: {
+      // stxvd2x: MEM((RA|0)+RB, 16) = XS. LE byte-order handled by
+      // the JIT's xxpermdi pre-shuffle.
+      uint64_t ea = XFormEA(this, instr);
+      int xs = int(instr->rtValue() | (instr->bit(0) << 5));
+      uint8_t buf[16];
+      getVSR128(xs, buf);
+      memcpy(reinterpret_cast<void*>(ea), buf, 16);
+      break;
+    }
+
     default:
       MOZ_CRASH_UNSAFE_PRINTF(
           "decodeXForm: unimplemented XO=%u (instruction 0x%08x)", xo,
