@@ -2998,6 +2998,39 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       break;
     }
 
+    // --- VMX vector memory (major opcode 31) ---
+    //
+    // Power ISA v3.0B §6.9: lvx / stvx / lvxl / stvxl.
+    //   EA = (RA|0) + RB; EA = EA & ~0xF (alignment)
+    //   lvx:  VRT[0:127] <- MEM(EA, 16)       bytes[0] = *(EA+0)
+    //   stvx: MEM(EA, 16) <- VRS[0:127]       *(EA+0) = bytes[0]
+    // lvxl / stvxl are identical in effect to lvx / stvx (the "l" form
+    // hints "least recently used"; semantically indistinguishable).
+    case 103: {
+      // lvx: VRT = MEM(EA & ~0xF, 16 bytes)
+      uint64_t ea = XFormEA(this, instr) & ~uint64_t(0xF);
+      memcpy(VRregisters_[rt], reinterpret_cast<const void*>(ea), 16);
+      break;
+    }
+    case 231: {
+      // stvx: MEM(EA & ~0xF, 16 bytes) = VRS
+      uint64_t ea = XFormEA(this, instr) & ~uint64_t(0xF);
+      memcpy(reinterpret_cast<void*>(ea), VRregisters_[rt], 16);
+      break;
+    }
+    case 359: {
+      // lvxl: semantically identical to lvx
+      uint64_t ea = XFormEA(this, instr) & ~uint64_t(0xF);
+      memcpy(VRregisters_[rt], reinterpret_cast<const void*>(ea), 16);
+      break;
+    }
+    case 487: {
+      // stvxl: semantically identical to stvx
+      uint64_t ea = XFormEA(this, instr) & ~uint64_t(0xF);
+      memcpy(reinterpret_cast<void*>(ea), VRregisters_[rt], 16);
+      break;
+    }
+
     default:
       MOZ_CRASH_UNSAFE_PRINTF(
           "decodeXForm: unimplemented XO=%u (instruction 0x%08x)", xo,
