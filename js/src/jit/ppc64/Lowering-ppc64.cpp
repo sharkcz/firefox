@@ -1093,7 +1093,10 @@ static SimdConstant ReconstructShuffleBytes(const SimdShuffle& s) {
   return SimdConstant::CreateX16(bytes);
 }
 
+#endif  // ENABLE_WASM_SIMD
+
 void LIRGenerator::visitWasmShuffleSimd128(MWasmShuffleSimd128* ins) {
+#ifdef ENABLE_WASM_SIMD
   MOZ_ASSERT(ins->type() == MIRType::Simd128);
   SimdShuffle s = ins->shuffle();
   switch (s.opd) {
@@ -1129,8 +1132,10 @@ void LIRGenerator::visitWasmShuffleSimd128(MWasmShuffleSimd128* ins) {
       break;
     }
   }
+#else
+  MOZ_CRASH("No SIMD");
+#endif
 }
-#endif  // ENABLE_WASM_SIMD
 void LIRGenerator::visitWasmReplaceLaneSimd128(MWasmReplaceLaneSimd128* ins) {
 #ifdef ENABLE_WASM_SIMD
   MOZ_ASSERT(ins->type() == MIRType::Simd128);
