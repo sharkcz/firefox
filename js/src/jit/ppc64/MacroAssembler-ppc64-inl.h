@@ -3191,7 +3191,36 @@ FaultingCodeOffset MacroAssembler::storeUnalignedSimd128(
 
 // ===============================================================
 // SIMD operations
-
+//
+// Scratch register conventions for SIMD helpers (read this before writing
+// a new one):
+//
+// 1. `ScratchSimd128Scope scratch(*this)` — acquires VR0 (f0 in Simd128
+//    namespace, non-allocatable). Default temp. One scope at a time per
+//    helper. Safe to pass to any VMX/VSX instruction; the allocator never
+//    places a live v128 in VR0.
+//
+// 2. **Do NOT** hand-code `as_xxlor_vsr(33+, ...)` or otherwise write to
+//    VR1..VR31 without a Lowering temp. VR1..VR31 are allocatable; a live
+//    wasm v128 may be sitting in any of them. Phase 2.1 fixed ~94 sites
+//    that violated this; audit 2026-04-19 found 9 more stragglers
+//    (negInt*x*, extAddPairwise*, unsignedWidenHighInt32x4) that are now
+//    also fixed. Don't add new violations.
+//
+// 3. **Red-zone stash** (`storeUnalignedSimd128(reg, Address(SP, -16))` +
+//    `loadUnalignedSimd128(...)`) is the right tool when a helper genuinely
+//    needs >1 SIMD scratch AND adding a Lowering temp would require LIR +
+//    MIR + CodeGen changes. ELFv2 reserves 288 bytes below SP; we use at
+//    most 32. Live users: `extAddPairwiseInt*` (2 slots), `swizzleInt8x16`
+//    (1 slot), `dotInt8x16Int7x16ThenAdd` 4-arg (1 slot). If you find
+//    yourself wanting a 3rd slot or nested save/restore, prefer a Lowering
+//    temp instead — the red-zone approach is tolerable because it's
+//    self-contained to a single helper.
+//
+// 4. `splatX{8,16}` CLOBBER their source GPR (see the footgun note at
+//    those helpers). Copy the source or reload the constant before the
+//    next use. splatX4 is safe.
+//
 // Simd128 lives in VR-namespace (VSR32-63), so VMX ops address Simd128
 // FloatRegisters directly with no staging. Encoding is 32-63; the VMX
 // VR field is 5-bit (0-31), so we mask with `& 31`.
@@ -3321,28 +3350,41 @@ void MacroAssembler::loadConstantSimd128(const SimdConstant& v,
 // For VSX word ops (xxspltw), BE word index = 3 - wasm_word.
 // For doubleword ops, BE dword index = 1 - wasm_dword.
 
+// FOOTGUN: splatX16 and splatX8 both CLOBBER their `src` GPR — they reuse
+// it as a second scratch during byte/halfword replication. Any caller that
+// still needs `src` after the call must copy it to another register first,
+// or reload the constant if `src` held an immediate. splatX4 does NOT have
+// this behavior (it uses mtvsrws/mtvsrd directly). We cost at least one
+// debugging session per new caller that misses this, so any new call site
+// of splatX8/splatX16 should have a local comment acknowledging the
+// clobber — see DEF_VAR_SHIFT_NARROW (copies rhs first) and
+// DEF_EXT_ADD_PAIRWISE (reloads the constant 1 between calls) for
+// reference patterns.
+
 void MacroAssembler::splatX16(Register src, FloatRegister dest) {
-  // Replicate low byte to all 32 bits, then splatX4.
-  // Uses 1 GPR temp + clobbers src. Callers must not need src after.
+  // Replicate low byte to all 32 bits, then splatX4. Uses 1 GPR temp +
+  // CLOBBERS src (see FOOTGUN note above).
   UseScratchRegisterScope temps(asMasm());
   Register tmp = temps.Acquire();
   as_rldicl(tmp, src, 0, 56);       // tmp = src & 0xFF
-  x_slwi(src, tmp, 8);              // src = byte << 8
+  x_slwi(src, tmp, 8);              // src = byte << 8  [src clobbered]
   as_or_(tmp, tmp, src);            // tmp = byte | (byte << 8)
-  x_slwi(src, tmp, 16);             // src = hword << 16
+  x_slwi(src, tmp, 16);             // src = hword << 16 [src clobbered again]
   as_or_(tmp, tmp, src);            // tmp = byte|byte|byte|byte
   splatX4(tmp, dest);
 }
 
 void MacroAssembler::splatX8(Register src, FloatRegister dest) {
-  // Replicate low 16 bits of src to all halfwords. Uses 1 GPR temp.
+  // Replicate low 16 bits of src to all halfwords. Uses 1 GPR temp +
+  // CLOBBERS src (see FOOTGUN note above).
+  //
   // CRITICAL: must mask src to 16 bits before OR — negative i32 values
-  // have upper bits set which corrupts the halfword splat.
-  // Verified empirically: without masking, shr_u16x8(-15) gives wrong results.
+  // have upper bits set which corrupts the halfword splat. Verified
+  // empirically: without masking, shr_u16x8(-15) gives wrong results.
   UseScratchRegisterScope temps(asMasm());
   Register tmp = temps.Acquire();
   as_rldicl(tmp, src, 0, 48);       // tmp = src & 0xFFFF (clean)
-  x_slwi(src, tmp, 16);             // src = (src & 0xFFFF) << 16 (clobbers src)
+  x_slwi(src, tmp, 16);             // src = (src & 0xFFFF) << 16 [src clobbered]
   as_or_(tmp, tmp, src);            // tmp = hw | (hw << 16) = replicated word
   splatX4(tmp, dest);
 }
@@ -3749,12 +3791,14 @@ void MacroAssembler::concatAndRightShiftSimd128(FloatRegister lhs,
                                                 FloatRegister rhs,
                                                 FloatRegister dest,
                                                 uint32_t shift) {
-  // vsldoi concatenates VRA||VRB and extracts 16 bytes starting at byte SH.
-  // concatAndRightShift(lhs, rhs, shift) = (rhs || lhs) >> (shift*8)
-  // = vsldoi(lhs, rhs, 16 - shift)... but this is tricky with endianness.
-  // On LE, vsldoi with SH=N gives bytes [N..N+15] of the BE concatenation.
-  // For Wasm semantics: result[i] = i < (16-shift) ? rhs[i+shift] : lhs[i+shift-16]
-  // This maps to vsldoi(rhs, lhs, shift) on LE.
+  // vsldoi(VRA, VRB, SH) extracts 16 bytes starting at byte SH of the
+  // big-endian concatenation VRA||VRB. Endianness mapping for the Wasm
+  // `v128.shuffle` right-shift-concat semantic:
+  //   Wasm:  result[i] = (i + shift < 16) ? rhs[i + shift]
+  //                                       : lhs[i + shift - 16]
+  //   PPC LE: vsldoi(rhs, lhs, shift) produces exactly that — the LE byte
+  //   layout reverses from BE, so passing (rhs, lhs, shift) here is the LE
+  //   equivalent of (lhs, rhs, 16 - shift) on BE.
   MOZ_ASSERT(shift < 16);
   if (shift == 0) {
     moveSimd128(rhs, dest);
