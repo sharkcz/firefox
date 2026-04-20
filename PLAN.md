@@ -33,16 +33,11 @@
 
 Grouped by impact. Correctness items = none outstanding; everything below is performance or code-hygiene.
 
-### Real P8 slowdowns with a P9 fast path (measurable)
+### Real P8 slowdowns worth hunting
 
-| File:line | Op | P9 | P8 | Impact |
-|---|---|---|---|---|
-| *(already done 2026-04-19)* | `min/maxDouble`, `min/maxFloat32` | 1 insn (`xsmaxjdp`) | 12 insns | SHIPPED |
-| `MacroAssembler-ppc64.cpp:846,1194,1251` | `rem*/mod*` 32/64 | 1 (`mods*/modu*`) | 3 (div+mul+subf) | 3-5x slower on P8 |
-| `MacroAssembler-ppc64.cpp:3237-3320` | wasm SIMD load/store | 1 (`mtvsrws`/`stxvx`) | 2 (+ `xxpermdi` swap) | 2x slower on P8 |
-| `MacroAssembler-ppc64-inl.h:4104-4129` | `negInt32x4`, `negInt64x2` | 1 (`vneg{w,d}`) | 2 (zero + `vsubu{w,d}m`) | 2-3x slower on P8 |
+**None identified.** A 2026-04-20 audit of every `if (HasPOWER9()) { ... } else { /* P8 */ }` site confirmed that all POWER9 fast paths are already in place (`xs{min,max}jdp`, `modsw/moduw/modsd/modud`, `lxvx/stxvx`, `vneg{w,d}`, `cnttzd/w`, `xxbrd`, `mtvsrws`, `mcrxrx`, `addpcis`, `xxspltib`, `vcmpne{b,h,w}`, `isel`). The POWER8 fallbacks are all the shortest sequence POWER8 can encode — not missed optimizations but hardware-capability gaps. The ~3.6% P9→P8 JetStream gap is diffuse and not traceable to a single fixable hotspot.
 
-No P9→P8 gap beats the `min/max` win that already shipped — the remaining items are a long-tail ~1% each, worth doing only if a specific workload points at them.
+The earlier `min/maxDouble`/`min/maxFloat32` J-form fast path shipped 2026-04-19 (commit `a3f0bbd372`) and remains the last measurable P9 win.
 
 ### Defensive NYI defaults (crash if new op ever lands)
 
