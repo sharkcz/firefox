@@ -3002,28 +3002,85 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       // eieio: no-op in simulator
       break;
 
-    // --- VSX move (major opcode 31) ---
+    // --- GPR <-> VSR move (major opcode 31, XX1-form) ---
+    //
+    // Power ISA v3.0B §7.6.3. Two sub-encodings:
+    //   mtvsr* XT,RA{,RB}: XX1Form — XT at bits 25:21 (5) + TX at bit 0 (1);
+    //                      RA at bits 20:16; RB (if any) at bits 15:11.
+    //   mfvsr* RA,XS:      XX1FormMfvsr — XS at bits 25:21 (5) + SX at bit 0 (1);
+    //                      RA (GPR dest) at bits 20:16.
+    //
+    // The original decoder treated "rsValue()" (bits 25:21 = VSR field) as a
+    // GPR index — doubly wrong: the GPR side lives at bits 20:16 (= raValue())
+    // and the VSR side is 6 bits (5-bit field + extension bit at bit 0). Fixed
+    // here and extended for the full VSR namespace (0-63).
     case 51: {
-      // mfvsrd: RT = FPR[RS] (move from VSR doubleword)
-      // Encoding: RS field (bits 21-25) is the VSX register, RT is GPR.
-      // But for the simulator, we use RS as FPR index.
-      setRegister(rt, getFpuRegister(instr->rsValue()));
+      // mfvsrd RA, XS: GPR[RA] = XS.DW0 (bytes 0..7 of VSR).
+      // ISA §7.6.3.2.
+      int xs = int(instr->rtValue() | (instr->bit(0) << 5));  // T + SX(TX)
+      uint8_t bytes[16];
+      getVSR128(xs, bytes);
+      int64_t val;
+      memcpy(&val, bytes, 8);
+      setRegister(instr->raValue(), val);
       break;
     }
     case 179: {
-      // mtvsrd: FPR[RT] = RS (move to VSR doubleword)
-      setFpuRegister(rt, getRegister(instr->rsValue()));
+      // mtvsrd XT, RA: XT.DW0 = RA; XT.DW1 = 0. ISA §7.6.3.4.
+      int xt = int(instr->rtValue() | (instr->bit(0) << 5));
+      uint8_t bytes[16];
+      int64_t val = getRegister(instr->raValue());
+      memcpy(bytes, &val, 8);
+      memset(bytes + 8, 0, 8);
+      setVSR128(xt, bytes);
       break;
     }
     case 243: {
-      // mtvsrwz: FPR[RT] = zero_ext(RS[32:63])
-      setFpuRegister(rt, I64(U64(U32(getRegister(instr->rsValue())))));
+      // mtvsrwz XT, RA: XT.DW0 = zero_ext(RA[32:63]); XT.DW1 = 0.
+      // Zero-extend word from low 32 of RA. ISA §7.6.3.6.
+      int xt = int(instr->rtValue() | (instr->bit(0) << 5));
+      uint8_t bytes[16];
+      int64_t val = I64(U64(U32(getRegister(instr->raValue()))));
+      memcpy(bytes, &val, 8);
+      memset(bytes + 8, 0, 8);
+      setVSR128(xt, bytes);
+      break;
+    }
+    case 307: {
+      // mfvsrld RA, XS: GPR[RA] = XS.DW1 (bytes 8..15 of VSR).
+      // POWER9 (ISA 3.0) §7.6.3.3. Used for extracting the upper half of a
+      // Simd128 register after the JIT places a second 64-bit value there.
+      int xs = int(instr->rtValue() | (instr->bit(0) << 5));
+      uint8_t bytes[16];
+      getVSR128(xs, bytes);
+      int64_t val;
+      memcpy(&val, bytes + 8, 8);
+      setRegister(instr->raValue(), val);
       break;
     }
     case 403: {
-      // mtvsrws: FPR[RT] = splat RS[32:63] to both words
-      uint32_t val = U32(getRegister(instr->rsValue()));
-      setFpuRegister(rt, I64(((uint64_t)val << 32) | val));
+      // mtvsrws XT, RA: XT.DW0 = splat(RA[32:63]) across both words.
+      // i.e., each half of DW0 carries the low 32 bits of RA. ISA §7.6.3.7.
+      int xt = int(instr->rtValue() | (instr->bit(0) << 5));
+      uint8_t bytes[16];
+      uint32_t lo = U32(getRegister(instr->raValue()));
+      uint64_t val = ((uint64_t)lo << 32) | lo;
+      memcpy(bytes, &val, 8);
+      memset(bytes + 8, 0, 8);
+      setVSR128(xt, bytes);
+      break;
+    }
+    case 435: {
+      // mtvsrdd XT, RA, RB: XT.DW0 = RA; XT.DW1 = RB. POWER9 (ISA 3.0)
+      // §7.6.3.5. Pairs two GPRs into a single VSR (e.g. builds a
+      // Simd128 mask from two 64-bit immediates).
+      int xt = int(instr->rtValue() | (instr->bit(0) << 5));
+      uint8_t bytes[16];
+      int64_t dw0 = getRegister(instr->raValue());
+      int64_t dw1 = getRegister(instr->rbValue());
+      memcpy(bytes,     &dw0, 8);
+      memcpy(bytes + 8, &dw1, 8);
+      setVSR128(xt, bytes);
       break;
     }
 
