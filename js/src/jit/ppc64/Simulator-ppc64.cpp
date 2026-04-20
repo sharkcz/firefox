@@ -2579,14 +2579,18 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       if (rc) updateCR0(getRegister(ra));
       break;
     }
-    case 413:
-    case 415: {
-      // sradi: RA = RS >> sh arithmetic (64-bit), set CA.
-      // XO=413 when sh[5]=0, XO=415 when sh[5]=1 (bit 1 holds sh[5]).
-      // Same split as MD-form: sh[0:4] in bits 15:11, sh[5] in bit 1.
+    case 826:
+    case 827: {
+      // sradi RA, RS, SH: RA = EXTS(RS) >> sh arithmetic (64-bit), set CA.
+      // Power ISA v3.0B §3.3.14 XS-form, XO=413 (9-bit, bits 21-29), sh[5]
+      // at bit 30, Rc at bit 31. Our xoValue() extracts bits 10:1 (10 bits)
+      // which yields 413*2 + sh[5] = 826 (sh[5]=0) or 827 (sh[5]=1).
+      // sh[0:4] at instruction bits 15:11 (= raValue field position, but
+      // for this XS-form they're the SH[0:4] subfield).
       uint32_t sh = instr->bits(15, 11) | (instr->bit(1) << 5);
       int64_t rs_val = getRegister(rt);
-      int64_t result = rs_val >> sh;
+      int64_t result = (sh == 0) ? rs_val : (rs_val >> sh);
+      // CA := rs_val < 0 && any bits shifted out are 1.
       bool carry = (rs_val < 0) && sh > 0 &&
                    ((U64(rs_val) & ((1ULL << sh) - 1)) != 0);
       setRegister(ra, result);
