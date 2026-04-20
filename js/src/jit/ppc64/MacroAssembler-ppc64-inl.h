@@ -4711,9 +4711,12 @@ void MacroAssembler::truncSatFloat32x4ToInt32x4(FloatRegister src, FloatRegister
 // encode 5-bit FRT/FRB fields, so emitting them on a Simd128 reg
 // (encoding 32+) would corrupt the opcode. Bridge through
 // ScratchDoubleReg (FPR f0) for the conversion. Extract both lanes' GPR
-// results before writing dest so that dest == src is safe —
-// replaceLaneInt32x4 internally uses ScratchSimd128, so we cannot stash
-// src in v0 across the per-lane work.
+// results before writing dest so that dest == src is safe.
+//
+// Avoid replaceLaneInt32x4 on the tail: on POWER8 it needs an extra
+// GPR scratch, but r11 and r12 are already held as a/b here. Pack both
+// int32s into `a` with rldimi, transfer via mtvsrd, then xxpermdi the
+// DWs into the low half so wasm lane 0 (BE W3) holds a, lane 1 (W2) b.
 void MacroAssembler::truncSatFloat64x2ToInt32x4(FloatRegister src,
                                          FloatRegister dest,
                                          FloatRegister temp) {
@@ -4740,9 +4743,12 @@ void MacroAssembler::truncSatFloat64x2ToInt32x4(FloatRegister src,
   xs_li(b, 0);
   bind(&notNaN1);
   // src no longer needed; dest may now be safely overwritten.
-  ZeroSimd128(*this, dest);
-  replaceLaneInt32x4(0, a, dest);
-  replaceLaneInt32x4(1, b, dest);
+  // rldimi(a, b, 32, 0): a.bits[0:31] ← b.bits[32:63]; a.bits[32:63] kept.
+  // Result: a = [b_int32, a_int32]. mtvsrd puts it in DW0; DW1 = 0.
+  // xxpermdi 2 swaps DWs so result is [0, 0, b_int32, a_int32].
+  as_rldimi(a, b, 32, 0);
+  as_mtvsrd(dest, a);
+  as_xxpermdi(dest, dest, dest, 2);
 }
 
 void MacroAssembler::unsignedTruncSatFloat64x2ToInt32x4(FloatRegister src,
@@ -4778,9 +4784,10 @@ void MacroAssembler::unsignedTruncSatFloat64x2ToInt32x4(FloatRegister src,
     xs_li(b, -1);
     bind(&noClamp);
   }
-  ZeroSimd128(*this, dest);
-  replaceLaneInt32x4(0, a, dest);
-  replaceLaneInt32x4(1, b, dest);
+  // Same rldimi + mtvsrd + xxpermdi pack as the signed variant above.
+  as_rldimi(a, b, 32, 0);
+  as_mtvsrd(dest, a);
+  as_xxpermdi(dest, dest, dest, 2);
 }
 
 void MacroAssembler::truncFloat32x4ToInt32x4Relaxed(FloatRegister src,
