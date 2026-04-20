@@ -184,6 +184,64 @@ Keep this section in mind for every Wasm SIMD / Ion change.
 
 ---
 
+## Code audit methodology
+
+Use this when doing a sweep for unimplemented / unoptimized / NYI paths, or any other structured audit that produces a list of file:line findings. Skip this at your peril — the 2026-04-20 "P8 slowdowns" incident burned an afternoon on a four-item list where every item was already P9-optimized.
+
+### The failure mode
+
+Subagent audits produce conclusions ("X is unimplemented", "P8 is N× slower") with specific file:line references that look authoritative but may be pure extrapolation. The subagent sees a structural pattern (e.g. `if (HasPOWER9()) { ... } else { ... }`, or a `default:` clause in a switch) and fills in plausible claims without opening the cited line. Availability bias then makes the author spot-check the top of the list, catch a few, and trust the rest.
+
+### The four-bucket rule
+
+Never conflate these — each has a different implication:
+
+| Bucket | Pattern | Implication |
+|---|---|---|
+| (a) | `MOZ_CRASH("NYI")` reachable from a current caller | Real gap — fix it |
+| (b) | `MOZ_CRASH("NYI")` in a `default:` or behind a gate no caller flips | Defensive, unreachable — leave alone |
+| (c) | `if (HasPOWER9()) { fast } else { fallback }` with `fast` present AND `fallback` the shortest P8 can encode | Not an opportunity — hardware gap, already optimal |
+| (d) | `if (HasPOWER9()) { fast } else { fallback }` with `fast` absent or suboptimal | Real gap — fix it |
+
+The bogus 2026-04-20 list put (c) items in the (d) bucket. The only way to tell (c) from (d) is to open the file:line and read the P9 branch.
+
+### The procedure
+
+1. **Prompt for evidence, not conclusions.** Never ask a subagent to "list items." Ask: *"For each claim, quote the exact code at the cited line AND state what would falsify the claim."* If the agent can't paste the code, the claim is rejected.
+
+2. **Embed known failure modes in the subagent prompt.** Tell it explicitly:
+   - A `HasPOWER9()` branch with an implemented fast path is NOT a missed optimization.
+   - A `default:` clause for an enum variant that has no caller today is NOT a reachable NYI.
+   - A POWER8 sequence that's the shortest POWER8 can encode is NOT a slowdown — it's a hardware gap.
+   - Instruction count ≠ cycle count on OoO POWER9; don't claim "N× slower" from an insn count alone.
+
+3. **Two-pass verification.** First-pass agent produces claims + citations. Second pass (me, or a second agent with a narrow "verify this list" prompt) opens every cited file:line and confirms. Claims that don't survive are **dropped**, not downgraded.
+
+4. **No subagent output enters PLAN.md in the same turn.** Draft in the conversation, verify per-item, then commit. The verification step must be visible (quoted file contents, not just "I checked").
+
+5. **Measure, don't estimate.** For any "N× slower" claim, five minutes on the dev box beats arithmetic. The PPC64 box at `tle@192.168.1.247` is always reachable.
+
+6. **Before committing an audit to a durable doc, the checklist:**
+   - [ ] Every file:line cited has been opened and the claim matches the code.
+   - [ ] Every "could be optimized" claim has been checked against `git log` — is it already shipped?
+   - [ ] Every "NYI" claim has been traced to a reachable caller, or re-labeled as defensive/bucket (b).
+   - [ ] Every "N× slower" claim has a measured number, not an estimated one.
+
+### Worked example of the failure mode (2026-04-20)
+
+Prompt asked Explore agent to find "unimplemented or unoptimized paths." Output included a table claiming `rem/mod 32/64`, wasm SIMD load/store, `negInt32x4/negInt64x2`, and `min/maxFloat{32,64}` were POWER9-only opportunities with specific file:line refs. **Every single item was already P9-optimized:**
+
+- `rem/mod`: `MacroAssembler-ppc64.cpp:846` already has `if (HasPOWER9()) { moduw/modsw }` — bucket (c), not (d).
+- SIMD load/store: `:3252, :3313` already uses `lxvx/stxvx` on P9 — bucket (c).
+- `negInt32x4/neg64x2`: `MacroAssembler-ppc64-inl.h:4104, 4117` already uses `vnegw/vnegd` on P9 — bucket (c).
+- `min/maxFloat*`: `:935, 972, 1005` already uses `xs{min,max}jdp` (shipped 2026-04-19, commit `a3f0bbd372`) — bucket (c).
+
+The agent had seen the `HasPOWER9()` gate and fabricated plausible-sounding details about the P9 path being absent. I spot-checked three SIMD-NYI items at the top of the list (correctly catching those as bucket (b) defensive defaults), then trusted the P8-slowdown table, then committed it into PLAN.md as "2026-04-20 audit findings." The user caught the error on re-read.
+
+Corrections in the follow-up verification pass would have been trivial — each file:line was 50ms to open. The cost of skipping verification was an entire round of bogus PLAN.md content.
+
+---
+
 ## Key regression tests
 
 | Test | Exercises |
