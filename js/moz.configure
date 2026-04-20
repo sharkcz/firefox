@@ -828,7 +828,7 @@ def default_wasm_simd(jit_enabled, simulator, target):
     if not jit_enabled:
         return
 
-    if simulator and (simulator[0] not in ("arm64", "ppc64")):
+    if simulator and (simulator[0] != "arm64"):
         return
 
     if target.cpu in ("x86_64", "x86", "aarch64", "ppc64"):
@@ -856,8 +856,8 @@ def wasm_simd(value, jit_enabled, simulator, target, no_experimental):
     if not jit_enabled:
         die("--enable-wasm-simd requires --enable-jit")
 
-    if simulator and (simulator[0] not in ("arm64", "ppc64")):
-        die("--enable-wasm-simd is not supported for simulators, except arm64 and ppc64")
+    if simulator and (simulator[0] != "arm64"):
+        die("--enable-wasm-simd is not supported for simulators, except arm64")
 
     if target.cpu in ("x86_64", "x86", "aarch64", "ppc64"):
         return True
