@@ -89,6 +89,48 @@ Not real gaps.
 
 ---
 
+## Simulator audit (2026-04-21, in progress)
+
+Empirical jit-test baseline on the ARM64-host simulator build
+(`obj-sim-ppc64`) dropped from the remembered 91 % pass rate to effectively
+**0 %** after recent upstream/Phase-2 merges: the JIT's `generateEnterJIT`
+prologue unconditionally emits `stvx v20..v31` per ELFv2 callee-save, but
+the simulator modeled only 32 FPRs (no VR namespace) and had no decoder
+for the VMX/VSX vector memory ops. Every single JIT entry crashed on the
+very first prologue instruction.
+
+**Phase A (correctness-at-all-cost restoration):** recovered to 90.0 %.
+
+| Step | Commit | What |
+|---|---|---|
+| 1 | `3b7f3ad70e` | Add `VRregisters_[32][16]` storage + `setVRBytes/getVRBytes` accessors. No decode yet. |
+| 2 | `0055f00932` | Decode `lvx/stvx/lvxl/stvxl` (VMX vector memory, X-form XO=103/231/359/487). Unblocks the prologue. |
+| 3 | `055ad1084d` | Add `xxpermdi` in decodeVSX (XX3-form, all 4 DM values × AX bit). Add unified `getVSR128/setVSR128` helpers that alias VSR 0-31 to FPRs and VSR 32-63 to VRs. |
+| 4 | `bdd806195a` | Decode `lxvx/stxvx/lxvd2x/stxvd2x` (VSX vector memory, X-form XO=268/396/844/972). Unblocks wasm baseline Simd128 load/store. |
+
+**Measured progression:**
+
+| Stage | Passed / Failed (total 13,593) | Notes |
+|---|---|---|
+| Baseline before Phase A | 21 / 13,572 | Crash on first prologue instruction |
+| After step 2 (stvx/lvx) | 8,717 / 4,876 | +8,696 (unblocked JIT entry) |
+| After step 4 (all VSX memory) | **12,229 / 1,364** | +3,512 (unblocked wasm Simd128 load/store) |
+
+**Bucket of remaining 1,364 failures:**
+
+| Count | Category |
+|---|---|
+| 758 | SIGSEGV (no MOZ_CRASH message — looks like state corruption from an earlier still-missing VSX/VMX compute op propagating bad register values). |
+| ~180 | wasm spec-harness assertions (wrong float/int results). |
+| ~16 | wasm CompileError "bad type" — wasm decoder rejecting SIMD opcodes under our `ENABLE_WASM_SIMD=0` simulator build. |
+| ~8-16 each | Various wasm tests with wrong computed values (NaN semantics, memory bounds, etc.). |
+
+**Phase B (planned):** Decode the bulk of VSX/VMX compute ops the JIT emits — `xxlor/xxlxor/xxland/xxlnor/xxlandc` (VSX logical), `xxspltw/xxspltib/xxsldwi` (lane ops), `mtvsrd/mfvsrd/mfvsrld/mtvsrdd` (GPR↔VSR), plus the primary-opcode-4 VMX arithmetic family (`vaddubm/vsububm/vspltb/vspltish/vperm/...`). The 758 non-message SIGSEGVs should collapse once the first few VSR compute ops are filled in; current suspicion is that one or two missing ops in a hot path (e.g., `mtvsrd` variants used by mtvsrwz at every int↔float conversion) are causing cascading bad-register-state crashes.
+
+**Methodology note:** Per the code-audit methodology in this document, each step is ISA-cross-checked (Power ISA v3.0B section cited in the commit + code comment), assembler encoding verified against `Assembler-ppc64.cpp`'s encoder helpers, and tested incrementally — not batched. The simulator now builds with `--enable-simulator=ppc64` on the ARM64 host at `tle@192.168.64.3`, binary at `obj-sim-ppc64/dist/bin/js`.
+
+---
+
 ## Recent work (2026-04-20)
 
 - **`lowerWasmCompareAndSelect` enabled for {U,}Int32 + {U,}Int64** (commits `f25ac654e3` and `ea0afcb006`). Dispatches to `cmp32Move32` or `cmpPtrMovePtr`, both emit a 2-insn `cmp* + isel` sequence. Microbench: 2.0× speedup vs generic path for both Int32 and Int64. FP not specialized — the generic FP select path is already faster than the specialized integer one and PPC64 lacks a true `fcsel` equivalent. Benchmark harness at `js/src/jit-test/tests/wasm/ppc64-compare-select-bench.js` (skip-tagged).
@@ -335,7 +377,7 @@ The JetStream 3 argon2-wasm benchmark was a pre-existing Ion-only miscompile (no
 | 3a-3f | Assembler, MacroAssembler, CodeGenerator, Lowering, Trampoline, MoveEmitter, SharedIC, Atomics | DONE |
 | 4 | WASM integration (baseline + Ion tiers, signal handler, tail calls, exceptions, GC) | DONE |
 | 5 | RegExp + misc (no PPC64-specific code needed) | DONE |
-| 6 | Simulator (91% pass rate on ARM64 Linux host) | DONE |
+| 6 | Simulator (Phase A: 90.0% pass rate on ARM64 Linux host, 2026-04-21) | DONE (Phase A) |
 | SIMD | Wasm SIMD Tiers 0-10, ~280 methods, 191/191 jit-tests on P8 and P9 | DONE |
 | AssemblerBufferWithConstantPools | Phases 1-4b + Phase 5 (P9 addpcis) | DONE |
 | Simd128 VR-namespace | Phases 1.0 / 1.1 / 1.2 / 2.0 / 2.1 | DONE (2.2 cleanup pending) |
