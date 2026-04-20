@@ -205,6 +205,14 @@ class Simulator {
   void setVRBytes(int vreg, const uint8_t bytes[16]);
   void getVRBytes(int vreg, uint8_t bytes[16]) const;
 
+  // VSR (Vector-Scalar Register) accessors: unified 64-register namespace
+  // where VSR 0-31 aliases FPR 0-31 (DW0 is the FPR value, DW1 is
+  // architecturally undefined — we model it as zero on read, ignored on
+  // write) and VSR 32-63 aliases VR 0-31. Used by VSX instructions
+  // (xxpermdi, xxlor, xxlxor, mtvsrd, mfvsrd, ...).
+  void getVSR128(int vsr, uint8_t bytes[16]) const;
+  void setVSR128(int vsr, const uint8_t bytes[16]);
+
   // SPR accessors.
   int64_t getLR() const { return LR_; }
   void setLR(int64_t value) { LR_ = value; }

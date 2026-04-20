@@ -1144,6 +1144,35 @@ void Simulator::getVRBytes(int vreg, uint8_t bytes[16]) const {
   memcpy(bytes, VRregisters_[vreg], 16);
 }
 
+void Simulator::getVSR128(int vsr, uint8_t bytes[16]) const {
+  MOZ_ASSERT((vsr >= 0) && (vsr < kNumFPURegisters + kNumVRRegisters));
+  if (vsr < kNumFPURegisters) {
+    // VSR 0-31: FPR view. DW0 = FPR value; DW1 undefined per ISA, we
+    // model as zero. On host-LE, int64_t bytes are [LSB..MSB], matching
+    // the bytes[] convention used by VR storage (bytes[0] = lowest
+    // memory address byte).
+    int64_t val = FPUregisters_[vsr];
+    memcpy(bytes, &val, 8);
+    memset(bytes + 8, 0, 8);
+  } else {
+    memcpy(bytes, VRregisters_[vsr - kNumFPURegisters], 16);
+  }
+}
+
+void Simulator::setVSR128(int vsr, const uint8_t bytes[16]) {
+  MOZ_ASSERT((vsr >= 0) && (vsr < kNumFPURegisters + kNumVRRegisters));
+  if (vsr < kNumFPURegisters) {
+    // VSR 0-31: FPR view. Only DW0 is written to the underlying FPR;
+    // DW1 is discarded (architecturally, the upper half has no
+    // corresponding FPR bit). This models plain VSX-write-to-FPR.
+    int64_t val;
+    memcpy(&val, bytes, 8);
+    FPUregisters_[vsr] = val;
+  } else {
+    memcpy(VRregisters_[vsr - kNumFPURegisters], bytes, 16);
+  }
+}
+
 void Simulator::setCallResultDouble(double result) {
   setFpuRegisterDouble(Simulator::f1, result);
 }
@@ -4088,6 +4117,47 @@ void Simulator::decodeVSX(SimInstruction* instr) {
       setFpuRegister(rt, I64(val));
       break;
     }
+
+    // --- VSX XX3-form: xxpermdi ---
+    //
+    // Power ISA v3.0B §7.6.1 xxpermdi XT, XA, XB, DM.
+    //
+    // Encoding: opcode 60; XX3-form XO = 10 (8-bit, at ISA bits 21-28 =
+    // LSB bits 3-10). DM is a 2-bit immediate at ISA bits 22-23
+    // (= LSB bits 8-9), the assembler emits it as `dm << 8`. AX/BX/TX
+    // each 1 bit at ISA bits 29/30/31 (= LSB bits 2/1/0), extending the
+    // 5-bit A/B/T to the 6-bit VSR register number 0-63.
+    //
+    // Our 9-bit XO extraction (bits 10:2) includes AX at position 0 and
+    // DM at positions 6-7. So xxpermdi covers 8 XO values:
+    //   {20,21}  DM=0        {84,85}   DM=1
+    //   {148,149} DM=2 (= xxswapd when XA==XB)   {212,213} DM=3
+    //
+    // Semantics (ISA DM[0] = MSB of DM value = bit 9 of instruction):
+    //   DM[0] selects which doubleword of XA goes to XT.DW0:
+    //     DM[0]=0: XT.DW0 = XA.DW0; DM[0]=1: XT.DW0 = XA.DW1.
+    //   DM[1] selects which doubleword of XB goes to XT.DW1:
+    //     DM[1]=0: XT.DW1 = XB.DW0; DM[1]=1: XT.DW1 = XB.DW1.
+    case 20: case 21:       // xxpermdi DM=0
+    case 84: case 85:       // xxpermdi DM=1
+    case 148: case 149:     // xxpermdi DM=2
+    case 212: case 213: {   // xxpermdi DM=3
+      uint8_t dm_hi = (xo >> 7) & 1;  // ISA DM[0] (LSB bit 9 of instruction)
+      uint8_t dm_lo = (xo >> 6) & 1;  // ISA DM[1] (LSB bit 8)
+      // Resolve 6-bit VSR numbers: 5-bit register field + extension bit.
+      int xa = int(instr->raValue() | (instr->bit(2) << 5));  // A | AX
+      int xb = int(instr->rbValue() | (instr->bit(1) << 5));  // B | BX
+      int xt = int(instr->rtValue() | (instr->bit(0) << 5));  // T | TX
+      uint8_t xa_bytes[16], xb_bytes[16], result[16];
+      getVSR128(xa, xa_bytes);
+      getVSR128(xb, xb_bytes);
+      // DW0 of bytes[] = bytes[0..7] (lowest address); DW1 = bytes[8..15].
+      memcpy(result,     xa_bytes + (dm_hi ? 8 : 0), 8);
+      memcpy(result + 8, xb_bytes + (dm_lo ? 8 : 0), 8);
+      setVSR128(xt, result);
+      break;
+    }
+
     default:
       MOZ_CRASH_UNSAFE_PRINTF(
           "decodeVSX: unimplemented XO=%u (instruction 0x%08x)", xo,
