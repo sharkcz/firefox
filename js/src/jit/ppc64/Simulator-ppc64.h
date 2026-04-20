@@ -36,6 +36,7 @@ const intptr_t kDoubleAlignmentMask = kDoubleAlignment - 1;
 const int kNumGPRegisters = 32;
 const int kPCRegister = 32;
 const int kNumFPURegisters = 32;
+const int kNumVRRegisters = 32;  // VR0-VR31 (Altivec/VMX; = VSR32-63 in VSX)
 
 // PPC64 Condition Register: 8 fields of 4 bits each.
 // Each field: bit3=LT, bit2=GT, bit1=EQ, bit0=SO (in PPC big-endian numbering
@@ -195,6 +196,14 @@ class Simulator {
   int32_t getFpuRegisterSignedWord(int fpureg) const;
   float getFpuRegisterFloat(int fpureg) const;
   double getFpuRegisterDouble(int fpureg) const;
+
+  // VR accessors (Altivec/VMX registers VR0-VR31). The bytes array is the
+  // ground truth: bytes[0] is the most-significant-byte on PPC64 big-endian
+  // numbering, i.e., VSR[MSB..LSB] mapped as bytes[0..15]. Callers that want
+  // typed views (lane 0 etc.) should extract from the bytes array according
+  // to the ISA's lane numbering for that instruction.
+  void setVRBytes(int vreg, const uint8_t bytes[16]);
+  void getVRBytes(int vreg, uint8_t bytes[16]) const;
 
   // SPR accessors.
   int64_t getLR() const { return LR_; }
@@ -412,6 +421,11 @@ class Simulator {
   // Architecture state.
   int64_t registers_[kNumSimuRegisters];
   int64_t FPUregisters_[kNumFPURegisters];
+  // VR namespace (Altivec/VMX registers VR0-VR31 == VSR32-63). Stored as
+  // 16 raw bytes per register to preserve exact architectural byte order
+  // independent of host endianness. Accessors defined below; the bytes
+  // array is the ground truth.
+  uint8_t VRregisters_[kNumVRRegisters][16];
 
   // PPC64 Special Purpose Registers.
   int64_t LR_;

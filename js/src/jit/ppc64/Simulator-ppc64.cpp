@@ -1023,6 +1023,11 @@ bool Simulator::init() {
   // allocated stack area.
   registers_[sp] = reinterpret_cast<int64_t>(stack_) + stackSize - 64;
 
+  // Zero-initialize VR namespace. Simulated PPC64 does not guarantee any
+  // value in VRs at entry, but zeroing avoids uninitialized-read false
+  // positives in tools and makes regression traces deterministic.
+  memset(VRregisters_, 0, sizeof(VRregisters_));
+
   return true;
 }
 
@@ -1127,6 +1132,16 @@ double Simulator::getFpuRegisterDouble(int fpureg) const {
   MOZ_ASSERT((fpureg >= 0) &&
              (fpureg < Simulator::FPURegister::kNumFPURegisters));
   return *mozilla::BitwiseCast<double*>(&FPUregisters_[fpureg]);
+}
+
+void Simulator::setVRBytes(int vreg, const uint8_t bytes[16]) {
+  MOZ_ASSERT((vreg >= 0) && (vreg < kNumVRRegisters));
+  memcpy(VRregisters_[vreg], bytes, 16);
+}
+
+void Simulator::getVRBytes(int vreg, uint8_t bytes[16]) const {
+  MOZ_ASSERT((vreg >= 0) && (vreg < kNumVRRegisters));
+  memcpy(bytes, VRregisters_[vreg], 16);
 }
 
 void Simulator::setCallResultDouble(double result) {
