@@ -515,6 +515,31 @@ Plus one **dead-code finding**: the 3-arg `dotInt8x16Int7x16ThenAdd` overload at
 
 **Audit note on what came up clean:** branch/test/cmp helpers (#57), load/store + extension (#58), arithmetic + shifts + truncation (#59), float/NaN handling (#60) — all surfaced no HIGH-severity bugs. A handful of MED items (compareExchange 32-bit sign-extends vs ARM64 zero-extends, branchTruncateFloat32MaybeModUint32 fallible vs ARM64/RISC-V infallible, cmp8Set/cmp16Set Eq/NEq style inconsistency with branch8/16 fix, mulHighUnsigned32 sign- vs zero-extend, lshiftPtr/rshiftPtr Register variant unmaskedmask) are tracked but have no current miscompile (callers re-normalize or never invoke the divergent path). The atomics+frame audit also flagged that `pushReturnAddress`/`popReturnAddress`/`EmitPreBarrier push(r0)` decrement SP by 8, breaking 16-byte JitStackAlignment — currently masked by `setupUnalignedABICall` realigning before C calls; fragile for JIT-internal calls.
 
+### Workaround/hackish pattern assessment (2026-04-20)
+
+Sweep of TODO/FIXME/NYI/workaround markers and hackish patterns across the PPC64 backend. Triaged verdict:
+
+**HIGH / real gap:** None.
+
+**MED / real gap (performance-only):**
+
+- `lowerWasmCompareAndSelect` is `MOZ_CRASH("PPC64: NYI")` at `Lowering-ppc64.cpp:1272`. ARM64, LoongArch64, and RISC-V64 all implement this wasm-select specialization. Correctness is covered by the generic `MWasmSelect` fallback; missing the specialization costs a couple of insns per `wasm_select` + compare when both can be fused. Low-priority implementation gap.
+
+**ACCEPT (intentional, cross-arch standard):**
+
+- 12× `MOZ_CRASH("PPC64: NYI SIMD {ternary,binary,unary,reduce,...} op")` in `CodeGenerator-ppc64.cpp` switch defaults — defensive defaults that crash with a clear message if wasm adds a new SimdOp and we haven't implemented it yet. Same pattern in other arches.
+- 4× `MOZ_CRASH("NYI")` in `MacroAssembler-ppc64-inl.h` `branchAdd32`/`branchSub32`/`branchMul32`/`branchSubPtr` switch defaults — verified that every condition shared code calls (`Overflow`, `NonZero`, `Zero`, `Signed`, `NotSigned`, `CarrySet`, `CarryClear`) is implemented; the default is truly unreachable.
+- `MOZ_CRASH("NYI: PPC64 callVM should not be used with 128bits values.")` at `Trampoline-ppc64.cpp:547` — identical defensive crash as ARM64's `Trampoline-arm64.cpp:581` and LA64's `Trampoline-loong64.cpp:418`. The upstream `callVM` ABI doesn't support 128-bit value arguments on any arch.
+- `MOZ_CRASH("Not implemented.")` in `CodeGenerator-ppc64.cpp:1561` (MWrapInt64ToInt32 `bottomHalf=false`) — only reachable via `JS_CODEGEN_REGISTER_PAIR` which is 32-bit ARM only; PPC64 is 64-bit. Matches x64 and ARM64's same defensive crash.
+
+**DOCUMENT-BETTER (intentional but worth a clearer comment):**
+
+- **Red-zone stash pattern** used in 3 SIMD helpers (`extAddPairwiseInt*`, `dotInt8x16Int7x16ThenAdd` 4-arg, `swizzleInt8x16`). ELFv2 reserves 288 bytes below SP; we use 16-32. The alternative is a Lowering temp (bigger cross-file change). Pattern is locally documented but would benefit from a top-of-file note explaining *when* to prefer it vs. `ScratchSimd128Reg`. Decision criteria: if the helper needs > 1 SIMD scratch AND adding a Lowering temp would touch the MIR/LIR/CodeGen tier, red-zone is acceptable.
+- **`splatX{8,16}` clobbers its source GPR** — documented in the helper's own comment, but not at the call sites (currently 3). Footgun: costs 30 min of debugging per unsuspecting caller. Adding a one-line reminder at each call site would prevent recurrence.
+- **`concatAndRightShiftSimd128` "tricky with endianness" comment** at `MacroAssembler-ppc64-inl.h:3754`. The comment then explains the exact LE↔BE mapping, so the body is fine; only the word "tricky" is lazy. Rewrite to state the mapping up front.
+
+No code changes required from this sweep. Items under DOCUMENT-BETTER are opportunistic polish; MED is tracked for a future minor perf patch.
+
 **Cross-kind helper audit ✅ COMPLETED 2026-04-19.** Every cross-kind helper (mixed Float/Double + Simd128 args) routes through XX-form encoders that handle TX/AX/BX bits correctly under Phase 2:
 
 | Helper | Cross-kind path | Phase 2 verdict |
