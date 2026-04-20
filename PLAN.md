@@ -89,7 +89,7 @@ Not real gaps.
 
 ---
 
-## Simulator audit (2026-04-21, in progress)
+## Simulator audit (2026-04-21)
 
 Empirical jit-test baseline on the ARM64-host simulator build
 (`obj-sim-ppc64`) dropped from the remembered 91 % pass rate to effectively
@@ -99,35 +99,66 @@ the simulator modeled only 32 FPRs (no VR namespace) and had no decoder
 for the VMX/VSX vector memory ops. Every single JIT entry crashed on the
 very first prologue instruction.
 
-**Phase A (correctness-at-all-cost restoration):** recovered to 90.0 %.
+**Current state: 98.31 % (13,363 / 13,593).** Surpassed the remembered
+peak by ~1,000 tests through 8 incremental commits, each ISA-cross-checked
+against Power ISA v3.0B and the assembler's encoder helpers.
+
+### Phase A — unblock JIT entry (restored to 90.0 %)
 
 | Step | Commit | What |
 |---|---|---|
-| 1 | `3b7f3ad70e` | Add `VRregisters_[32][16]` storage + `setVRBytes/getVRBytes` accessors. No decode yet. |
+| 1 | `3b7f3ad70e` | Add `VRregisters_[32][16]` storage + `setVRBytes/getVRBytes` accessors. |
 | 2 | `0055f00932` | Decode `lvx/stvx/lvxl/stvxl` (VMX vector memory, X-form XO=103/231/359/487). Unblocks the prologue. |
-| 3 | `055ad1084d` | Add `xxpermdi` in decodeVSX (XX3-form, all 4 DM values × AX bit). Add unified `getVSR128/setVSR128` helpers that alias VSR 0-31 to FPRs and VSR 32-63 to VRs. |
-| 4 | `bdd806195a` | Decode `lxvx/stxvx/lxvd2x/stxvd2x` (VSX vector memory, X-form XO=268/396/844/972). Unblocks wasm baseline Simd128 load/store. |
+| 3 | `055ad1084d` | `xxpermdi` in decodeVSX (XX3-form, 4 DM × AX bit). Add unified `getVSR128/setVSR128` helpers aliasing VSR 0-31 to FPRs and 32-63 to VRs. |
+| 4 | `bdd806195a` | `lxvx/stxvx/lxvd2x/stxvd2x` (VSX vector memory, X-form XO=268/396/844/972). Unblocks wasm Simd128 load/store. |
 
-**Measured progression:**
+### Phase B — unblock broadly-used ops (to 98.31 %)
 
-| Stage | Passed / Failed (total 13,593) | Notes |
+| Step | Commit | What |
 |---|---|---|
-| Baseline before Phase A | 21 / 13,572 | Crash on first prologue instruction |
-| After step 2 (stvx/lvx) | 8,717 / 4,876 | +8,696 (unblocked JIT entry) |
-| After step 4 (all VSX memory) | **12,229 / 1,364** | +3,512 (unblocked wasm Simd128 load/store) |
+| 1 | `a14d08e4b3` | **Fix long-standing bug** in mtvsrd/mfvsrd/mtvsrwz/mtvsrws — all four used `rsValue()` (= VSR field bits 25:21) as the GPR index, but the GPR is at `raValue()` (ISA bits 11:15). Every mtvsrd/mfvsrd since the simulator was written was wrong. Plus TX/SX extension bit handling. Plus added POWER9 mtvsrdd/mfvsrld. |
+| 2 | `bfe3826a31` | VSX logical family: xxlor/xxlxor/xxland/xxlnor/xxlandc/xxlorc/xxlnand/xxleqv. Byte-wise logical. XO=130/138/146/154/162/170/178/186. |
+| 3 | `bcb9890dfd` | **Fix sradi XO constants** — case labels said 413/415 but `xoValue()` extracts 10 bits (`bits(10,1)`), yielding 826/827 for the XS-form. Dead code since day one; every 64-bit signed shift-right-immediate hit the unimplemented default. |
+| 4 | `d4822e5573` | Sub-word atomics: lbarx/lharx/stbcx./sthcx. (ISA v2.06, POWER7+). XO=52/116/694/726. Paired with new loadLinkedB/H and storeConditionalB/H helpers. |
 
-**Bucket of remaining 1,364 failures:**
+### Measured progression
 
-| Count | Category |
-|---|---|
-| 758 | SIGSEGV (no MOZ_CRASH message — looks like state corruption from an earlier still-missing VSX/VMX compute op propagating bad register values). |
-| ~180 | wasm spec-harness assertions (wrong float/int results). |
-| ~16 | wasm CompileError "bad type" — wasm decoder rejecting SIMD opcodes under our `ENABLE_WASM_SIMD=0` simulator build. |
-| ~8-16 each | Various wasm tests with wrong computed values (NaN semantics, memory bounds, etc.). |
+| Stage | Passed / Failed (total 13,593) | Delta |
+|---|---|---|
+| Baseline before Phase A | 21 / 13,572 | — |
+| After Phase A step 2 (stvx/lvx) | 8,717 / 4,876 | +8,696 |
+| After Phase A step 4 (all VSX memory) | 12,229 / 1,364 | +3,512 |
+| After Phase B step 1 (mtvsrd field fix) | 13,069 / 524 | +840 |
+| After Phase B step 2 (VSX logical) | 13,278 / 315 | +209 |
+| After Phase B step 3 (sradi XO fix) | 13,329 / 264 | +51 |
+| After Phase B step 4 (sub-word atomics) | **13,363 / 230** | +34 |
 
-**Phase B (planned):** Decode the bulk of VSX/VMX compute ops the JIT emits — `xxlor/xxlxor/xxland/xxlnor/xxlandc` (VSX logical), `xxspltw/xxspltib/xxsldwi` (lane ops), `mtvsrd/mfvsrd/mfvsrld/mtvsrdd` (GPR↔VSR), plus the primary-opcode-4 VMX arithmetic family (`vaddubm/vsububm/vspltb/vspltish/vperm/...`). The 758 non-message SIGSEGVs should collapse once the first few VSR compute ops are filled in; current suspicion is that one or two missing ops in a hot path (e.g., `mtvsrd` variants used by mtvsrwz at every int↔float conversion) are causing cascading bad-register-state crashes.
+**~1,000 tests better than the remembered 91 % baseline.** Three of the
+fixes (mtvsrd GPR-field, sradi XO constants, sub-word atomics) were
+simulator bugs that predated Phase 2, not new-op additions.
 
-**Methodology note:** Per the code-audit methodology in this document, each step is ISA-cross-checked (Power ISA v3.0B section cited in the commit + code comment), assembler encoding verified against `Assembler-ppc64.cpp`'s encoder helpers, and tested incrementally — not batched. The simulator now builds with `--enable-simulator=ppc64` on the ARM64 host at `tle@192.168.64.3`, binary at `obj-sim-ppc64/dist/bin/js`.
+### Remaining 230 failures
+
+| Count | Category | Needs |
+|---|---|---|
+| 53 | SIGSEGV without MOZ_Crash — state corruption from a semantic bug | Instruction-level tracing (each sample runs fine; the bug is in an existing handler producing subtly wrong state that surfaces later as a bad-addr memory access) |
+| 42 | wasm spec-harness assertion (`got true` mismatches) | Wasm runtime semantic debugging, not simulator |
+| 16 | `CompileError: bad type` in ppc64-extmul-alias / ppc64-argon2-tiering | Side effect of `ENABLE_WASM_SIMD=0` on the simulator build — the test wasm uses SIMD types the runtime rejects |
+| ~120 | Various wasm tests with wrong-value assertions | Wasm semantic debugging |
+
+### Methodology
+
+Each step:
+1. Take a failing test from the previous run.
+2. Run it under coredumpctl; extract the `decodeXForm: unimplemented XO=N (instruction 0xHHHH)` message.
+3. Disassemble on the PPC64 dev box with `as -mppc64 -mlittle` + `objdump -Mpower9` to confirm the mnemonic.
+4. Cross-check encoding against `Assembler-ppc64.cpp`'s XX1Form/XX3Form/XFormEA/etc. helper to derive correct field extraction.
+5. Verify semantics against Power ISA v3.0B (section cited in commit + code comment).
+6. Add handler, build, run the now-unblocking test for a fast sanity check.
+7. Full-suite rerun to measure aggregate impact + identify the next missing op.
+
+No batching, no speculation. Every commit cites the ISA section and the
+assembler-helper algebra it's inverting.
 
 ---
 
