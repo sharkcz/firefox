@@ -4269,6 +4269,59 @@ void Simulator::decodeVSX(SimInstruction* instr) {
       break;
     }
 
+    // --- VSX logical (XX3-form, primary opcode 60) ---
+    //
+    // Power ISA v3.0B §7.6.1. Each takes two 6-bit VSR sources XA/XB and
+    // writes 6-bit VSR destination XT. 8-bit ISA XO at bits 21-28; our
+    // 9-bit XO extraction (bits 10:2) includes the AX bit at position 0,
+    // so each op appears as two consecutive values (AX=0 and AX=1).
+    //
+    //   xxland XT,XA,XB     XO=130  (9-bit: 260, 261)  XT = XA & XB
+    //   xxlandc XT,XA,XB    XO=138  (276, 277)         XT = XA & ~XB
+    //   xxlor XT,XA,XB      XO=146  (292, 293)         XT = XA | XB
+    //   xxlxor XT,XA,XB     XO=154  (308, 309)         XT = XA ^ XB
+    //   xxlnor XT,XA,XB     XO=162  (324, 325)         XT = ~(XA | XB)
+    //   xxlorc XT,XA,XB     XO=170  (340, 341)         XT = XA | ~XB
+    //   xxlnand XT,XA,XB    XO=178  (356, 357)         XT = ~(XA & XB)
+    //   xxleqv XT,XA,XB     XO=186  (372, 373)         XT = ~(XA ^ XB)
+    //
+    // The encoding constants in Assembler-ppc64.h match: PPC_xxlor=0xF0000490
+    // has bits 4,7,10 set in its base (XO=146 in the 8-bit field), which
+    // under the simulator's 9-bit extraction gives 2*146=292 (AX=0 default).
+    case 260: case 261:  // xxland
+    case 276: case 277:  // xxlandc
+    case 292: case 293:  // xxlor
+    case 308: case 309:  // xxlxor
+    case 324: case 325:  // xxlnor
+    case 340: case 341:  // xxlorc
+    case 356: case 357:  // xxlnand
+    case 372: case 373:  // xxleqv
+    {
+      int xa = int(instr->raValue() | (instr->bit(2) << 5));
+      int xb = int(instr->rbValue() | (instr->bit(1) << 5));
+      int xt = int(instr->rtValue() | (instr->bit(0) << 5));
+      uint8_t a_bytes[16], b_bytes[16], result[16];
+      getVSR128(xa, a_bytes);
+      getVSR128(xb, b_bytes);
+      // Dispatch on the 8-bit ISA XO (ignoring AX bit at position 0).
+      uint32_t xo8 = xo >> 1;
+      for (int i = 0; i < 16; i++) {
+        uint8_t a = a_bytes[i], b = b_bytes[i];
+        switch (xo8) {
+          case 130: result[i] = a & b;        break;  // xxland
+          case 138: result[i] = a & ~b;       break;  // xxlandc
+          case 146: result[i] = a | b;        break;  // xxlor
+          case 154: result[i] = a ^ b;        break;  // xxlxor
+          case 162: result[i] = (uint8_t)~(a | b);  break;  // xxlnor
+          case 170: result[i] = a | (uint8_t)~b;    break;  // xxlorc
+          case 178: result[i] = (uint8_t)~(a & b);  break;  // xxlnand
+          case 186: result[i] = (uint8_t)~(a ^ b);  break;  // xxleqv
+        }
+      }
+      setVSR128(xt, result);
+      break;
+    }
+
     default:
       MOZ_CRASH_UNSAFE_PRINTF(
           "decodeVSX: unimplemented XO=%u (instruction 0x%08x)", xo,
