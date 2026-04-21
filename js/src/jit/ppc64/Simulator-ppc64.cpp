@@ -4490,6 +4490,508 @@ void Simulator::decodeFP(SimInstruction* instr) {
 }
 
 // -----------------------------------------------------------------------------
+// decodeVMX: Major opcode 4 (AltiVec/VMX vector ops on VR0-VR31).
+//
+// VR-form (VX-form): bits 0-5 = primary opcode (4), bits 6-10 = VRT,
+// bits 11-15 = VRA, bits 16-20 = VRB, bits 21-31 = XO (11 bits).
+// XO extracted via `instructionBits() & 0x7FF`.
+//
+// Helpers below pack/unpack each VR via the VRregisters_ byte storage
+// (16 bytes, big-endian PPC numbering: bytes[0] is the most-significant
+// byte of the architectural register, but on PPC64 LE wasm the lane
+// ordering is what the JIT expects). All ops here use byte-level
+// accessors for consistency with the existing VMX memory ops.
+
+void Simulator::decodeVMX(SimInstruction* instr) {
+  uint32_t xo = instr->instructionBits() & 0x7FFu;
+  uint32_t vrt = instr->rtValue();   // bits 6..10
+  uint32_t vra = instr->raValue();   // bits 11..15
+  uint32_t vrb = instr->rbValue();   // bits 16..20
+  uint32_t uimm = instr->raValue();  // VA-form: 5-bit immediate at bits 11..15
+
+  uint8_t a[16], b[16], r[16];
+  getVRBytes(vra, a);
+  getVRBytes(vrb, b);
+
+  // Helpers for treating the byte storage as typed lane arrays.
+  // The PPC64LE wasm SIMD lowering stores each lane's bytes in
+  // little-endian order, so lane i of an N-byte element occupies bytes
+  // (i*N) .. (i*N + N - 1) with the LSB at byte (i*N). Verified
+  // empirically: a v128.const i32x4 0x12345678 has bytes [78 56 34 12 …].
+  #define LANE_U8(buf, i)  ((uint8_t)(buf)[(i)])
+  #define LANE_S8(buf, i)  ((int8_t)(buf)[(i)])
+  #define LANE_U16(buf, i)                                     \
+    ((uint16_t)((uint16_t)(buf)[(i) * 2] |                    \
+                ((uint16_t)(buf)[(i) * 2 + 1] << 8)))
+  #define LANE_S16(buf, i) ((int16_t)LANE_U16(buf, i))
+  #define LANE_U32(buf, i)                                     \
+    ((uint32_t)((uint32_t)(buf)[(i) * 4] |                    \
+                ((uint32_t)(buf)[(i) * 4 + 1] << 8) |         \
+                ((uint32_t)(buf)[(i) * 4 + 2] << 16) |        \
+                ((uint32_t)(buf)[(i) * 4 + 3] << 24)))
+  #define LANE_S32(buf, i) ((int32_t)LANE_U32(buf, i))
+  #define LANE_U64(buf, i)                                     \
+    ((uint64_t)((uint64_t)(buf)[(i) * 8] |                    \
+                ((uint64_t)(buf)[(i) * 8 + 1] << 8) |         \
+                ((uint64_t)(buf)[(i) * 8 + 2] << 16) |        \
+                ((uint64_t)(buf)[(i) * 8 + 3] << 24) |        \
+                ((uint64_t)(buf)[(i) * 8 + 4] << 32) |        \
+                ((uint64_t)(buf)[(i) * 8 + 5] << 40) |        \
+                ((uint64_t)(buf)[(i) * 8 + 6] << 48) |        \
+                ((uint64_t)(buf)[(i) * 8 + 7] << 56)))
+  #define LANE_S64(buf, i) ((int64_t)LANE_U64(buf, i))
+  #define SET_LANE_U8(buf, i, v)  do { (buf)[(i)] = (uint8_t)(v); } while (0)
+  #define SET_LANE_U16(buf, i, v) do {                                       \
+      (buf)[(i) * 2]     = (uint8_t)((uint16_t)(v) & 0xFF);                 \
+      (buf)[(i) * 2 + 1] = (uint8_t)(((uint16_t)(v) >> 8) & 0xFF);          \
+    } while (0)
+  #define SET_LANE_U32(buf, i, v) do {                                       \
+      (buf)[(i) * 4]     = (uint8_t)((uint32_t)(v) & 0xFF);                 \
+      (buf)[(i) * 4 + 1] = (uint8_t)(((uint32_t)(v) >> 8) & 0xFF);          \
+      (buf)[(i) * 4 + 2] = (uint8_t)(((uint32_t)(v) >> 16) & 0xFF);         \
+      (buf)[(i) * 4 + 3] = (uint8_t)(((uint32_t)(v) >> 24) & 0xFF);         \
+    } while (0)
+  #define SET_LANE_U64(buf, i, v) do {                                       \
+      (buf)[(i) * 8]     = (uint8_t)((uint64_t)(v) & 0xFF);                 \
+      (buf)[(i) * 8 + 1] = (uint8_t)(((uint64_t)(v) >> 8) & 0xFF);          \
+      (buf)[(i) * 8 + 2] = (uint8_t)(((uint64_t)(v) >> 16) & 0xFF);         \
+      (buf)[(i) * 8 + 3] = (uint8_t)(((uint64_t)(v) >> 24) & 0xFF);         \
+      (buf)[(i) * 8 + 4] = (uint8_t)(((uint64_t)(v) >> 32) & 0xFF);         \
+      (buf)[(i) * 8 + 5] = (uint8_t)(((uint64_t)(v) >> 40) & 0xFF);         \
+      (buf)[(i) * 8 + 6] = (uint8_t)(((uint64_t)(v) >> 48) & 0xFF);         \
+      (buf)[(i) * 8 + 7] = (uint8_t)(((uint64_t)(v) >> 56) & 0xFF);         \
+    } while (0)
+
+  switch (xo) {
+    // === Integer add (modulo) ===
+    case 0:    // vaddubm
+      for (int i = 0; i < 16; i++) {
+        SET_LANE_U8(r, i, LANE_U8(a, i) + LANE_U8(b, i));
+      }
+      setVRBytes(vrt, r); break;
+    case 64:   // vadduhm
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U16(r, i, LANE_U16(a, i) + LANE_U16(b, i));
+      }
+      setVRBytes(vrt, r); break;
+    case 128:  // vadduwm
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U32(r, i, LANE_U32(a, i) + LANE_U32(b, i));
+      }
+      setVRBytes(vrt, r); break;
+    case 192:  // vaddudm
+      for (int i = 0; i < 2; i++) {
+        SET_LANE_U64(r, i, LANE_U64(a, i) + LANE_U64(b, i));
+      }
+      setVRBytes(vrt, r); break;
+
+    // === Integer sub (modulo) ===
+    case 1024: // vsububm
+      for (int i = 0; i < 16; i++) {
+        SET_LANE_U8(r, i, LANE_U8(a, i) - LANE_U8(b, i));
+      }
+      setVRBytes(vrt, r); break;
+    case 1088: // vsubuhm
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U16(r, i, LANE_U16(a, i) - LANE_U16(b, i));
+      }
+      setVRBytes(vrt, r); break;
+    case 1152: // vsubuwm
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U32(r, i, LANE_U32(a, i) - LANE_U32(b, i));
+      }
+      setVRBytes(vrt, r); break;
+    case 1216: // vsubudm
+      for (int i = 0; i < 2; i++) {
+        SET_LANE_U64(r, i, LANE_U64(a, i) - LANE_U64(b, i));
+      }
+      setVRBytes(vrt, r); break;
+
+    // === Integer add (saturating, signed) ===
+    case 768:  // vaddsbs
+      for (int i = 0; i < 16; i++) {
+        int s = (int)LANE_S8(a, i) + (int)LANE_S8(b, i);
+        if (s > INT8_MAX) s = INT8_MAX;
+        if (s < INT8_MIN) s = INT8_MIN;
+        SET_LANE_U8(r, i, (uint8_t)s);
+      }
+      setVRBytes(vrt, r); break;
+    case 832:  // vaddshs
+      for (int i = 0; i < 8; i++) {
+        int s = (int)LANE_S16(a, i) + (int)LANE_S16(b, i);
+        if (s > INT16_MAX) s = INT16_MAX;
+        if (s < INT16_MIN) s = INT16_MIN;
+        SET_LANE_U16(r, i, (uint16_t)s);
+      }
+      setVRBytes(vrt, r); break;
+    case 896:  // vaddsws
+      for (int i = 0; i < 4; i++) {
+        int64_t s = (int64_t)LANE_S32(a, i) + (int64_t)LANE_S32(b, i);
+        if (s > INT32_MAX) s = INT32_MAX;
+        if (s < INT32_MIN) s = INT32_MIN;
+        SET_LANE_U32(r, i, (uint32_t)s);
+      }
+      setVRBytes(vrt, r); break;
+
+    // === Integer add (saturating, unsigned) ===
+    case 512:  // vaddubs
+      for (int i = 0; i < 16; i++) {
+        unsigned s = (unsigned)LANE_U8(a, i) + (unsigned)LANE_U8(b, i);
+        if (s > UINT8_MAX) s = UINT8_MAX;
+        SET_LANE_U8(r, i, (uint8_t)s);
+      }
+      setVRBytes(vrt, r); break;
+    case 576:  // vadduhs
+      for (int i = 0; i < 8; i++) {
+        unsigned s = (unsigned)LANE_U16(a, i) + (unsigned)LANE_U16(b, i);
+        if (s > UINT16_MAX) s = UINT16_MAX;
+        SET_LANE_U16(r, i, (uint16_t)s);
+      }
+      setVRBytes(vrt, r); break;
+    case 640:  // vadduws
+      for (int i = 0; i < 4; i++) {
+        uint64_t s = (uint64_t)LANE_U32(a, i) + (uint64_t)LANE_U32(b, i);
+        if (s > UINT32_MAX) s = UINT32_MAX;
+        SET_LANE_U32(r, i, (uint32_t)s);
+      }
+      setVRBytes(vrt, r); break;
+
+    // === Integer sub (saturating, signed) ===
+    case 1792: // vsubsbs
+      for (int i = 0; i < 16; i++) {
+        int s = (int)LANE_S8(a, i) - (int)LANE_S8(b, i);
+        if (s > INT8_MAX) s = INT8_MAX;
+        if (s < INT8_MIN) s = INT8_MIN;
+        SET_LANE_U8(r, i, (uint8_t)s);
+      }
+      setVRBytes(vrt, r); break;
+    case 1856: // vsubshs
+      for (int i = 0; i < 8; i++) {
+        int s = (int)LANE_S16(a, i) - (int)LANE_S16(b, i);
+        if (s > INT16_MAX) s = INT16_MAX;
+        if (s < INT16_MIN) s = INT16_MIN;
+        SET_LANE_U16(r, i, (uint16_t)s);
+      }
+      setVRBytes(vrt, r); break;
+
+    // === Integer sub (saturating, unsigned) ===
+    case 1536: // vsububs
+      for (int i = 0; i < 16; i++) {
+        int s = (int)LANE_U8(a, i) - (int)LANE_U8(b, i);
+        if (s < 0) s = 0;
+        SET_LANE_U8(r, i, (uint8_t)s);
+      }
+      setVRBytes(vrt, r); break;
+    case 1600: // vsubuhs
+      for (int i = 0; i < 8; i++) {
+        int s = (int)LANE_U16(a, i) - (int)LANE_U16(b, i);
+        if (s < 0) s = 0;
+        SET_LANE_U16(r, i, (uint16_t)s);
+      }
+      setVRBytes(vrt, r); break;
+
+    // === Average unsigned (rounded: (a+b+1)>>1) ===
+    case 1026: // vavgub
+      for (int i = 0; i < 16; i++) {
+        SET_LANE_U8(r, i,
+                    ((unsigned)LANE_U8(a, i) + LANE_U8(b, i) + 1) >> 1);
+      }
+      setVRBytes(vrt, r); break;
+    case 1090: // vavguh
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U16(r, i,
+                     ((unsigned)LANE_U16(a, i) + LANE_U16(b, i) + 1) >> 1);
+      }
+      setVRBytes(vrt, r); break;
+
+    // === Vector multiply per-lane (i32x4.mul) ===
+    case 137: { // vmuluwm: per-lane i32 multiply (low 32 bits)
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U32(r, i, LANE_U32(a, i) * LANE_U32(b, i));
+      }
+      setVRBytes(vrt, r); break;
+    }
+
+    // === Min / Max signed ===
+    case 258:  // vmaxsb
+      for (int i = 0; i < 16; i++) {
+        SET_LANE_U8(r, i, std::max(LANE_S8(a, i), LANE_S8(b, i)));
+      }
+      setVRBytes(vrt, r); break;
+    case 322:  // vmaxsh
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U16(r, i, std::max(LANE_S16(a, i), LANE_S16(b, i)));
+      }
+      setVRBytes(vrt, r); break;
+    case 386:  // vmaxsw
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U32(r, i, std::max(LANE_S32(a, i), LANE_S32(b, i)));
+      }
+      setVRBytes(vrt, r); break;
+    case 450:  // vmaxsd
+      for (int i = 0; i < 2; i++) {
+        SET_LANE_U64(r, i, std::max(LANE_S64(a, i), LANE_S64(b, i)));
+      }
+      setVRBytes(vrt, r); break;
+    case 770:  // vminsb
+      for (int i = 0; i < 16; i++) {
+        SET_LANE_U8(r, i, std::min(LANE_S8(a, i), LANE_S8(b, i)));
+      }
+      setVRBytes(vrt, r); break;
+    case 834:  // vminsh
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U16(r, i, std::min(LANE_S16(a, i), LANE_S16(b, i)));
+      }
+      setVRBytes(vrt, r); break;
+    case 898:  // vminsw
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U32(r, i, std::min(LANE_S32(a, i), LANE_S32(b, i)));
+      }
+      setVRBytes(vrt, r); break;
+    case 962:  // vminsd
+      for (int i = 0; i < 2; i++) {
+        SET_LANE_U64(r, i, std::min(LANE_S64(a, i), LANE_S64(b, i)));
+      }
+      setVRBytes(vrt, r); break;
+
+    // === Min / Max unsigned ===
+    case 2:    // vmaxub
+      for (int i = 0; i < 16; i++) {
+        SET_LANE_U8(r, i, std::max(LANE_U8(a, i), LANE_U8(b, i)));
+      }
+      setVRBytes(vrt, r); break;
+    case 66:   // vmaxuh
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U16(r, i, std::max(LANE_U16(a, i), LANE_U16(b, i)));
+      }
+      setVRBytes(vrt, r); break;
+    case 130:  // vmaxuw
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U32(r, i, std::max(LANE_U32(a, i), LANE_U32(b, i)));
+      }
+      setVRBytes(vrt, r); break;
+    case 194:  // vmaxud
+      for (int i = 0; i < 2; i++) {
+        SET_LANE_U64(r, i, std::max(LANE_U64(a, i), LANE_U64(b, i)));
+      }
+      setVRBytes(vrt, r); break;
+    case 514:  // vminub
+      for (int i = 0; i < 16; i++) {
+        SET_LANE_U8(r, i, std::min(LANE_U8(a, i), LANE_U8(b, i)));
+      }
+      setVRBytes(vrt, r); break;
+    case 578:  // vminuh
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U16(r, i, std::min(LANE_U16(a, i), LANE_U16(b, i)));
+      }
+      setVRBytes(vrt, r); break;
+    case 642:  // vminuw
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U32(r, i, std::min(LANE_U32(a, i), LANE_U32(b, i)));
+      }
+      setVRBytes(vrt, r); break;
+    case 706:  // vminud
+      for (int i = 0; i < 2; i++) {
+        SET_LANE_U64(r, i, std::min(LANE_U64(a, i), LANE_U64(b, i)));
+      }
+      setVRBytes(vrt, r); break;
+
+    // === Compare equal (sets all-1s/all-0s per lane). ===
+    case 6:    // vcmpequb (Rc=0); also Rc=1 form below at xo|0x400
+    case 1030: // vcmpequb. (record form — same op for sim, CR6 ignored)
+      for (int i = 0; i < 16; i++) {
+        SET_LANE_U8(r, i, LANE_U8(a, i) == LANE_U8(b, i) ? 0xFF : 0);
+      }
+      setVRBytes(vrt, r); break;
+    case 70:   // vcmpequh
+    case 1094: // vcmpequh.
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U16(r, i, LANE_U16(a, i) == LANE_U16(b, i) ? 0xFFFF : 0);
+      }
+      setVRBytes(vrt, r); break;
+    case 134:  // vcmpequw
+    case 1158: // vcmpequw.
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U32(r, i,
+                     LANE_U32(a, i) == LANE_U32(b, i) ? 0xFFFFFFFFu : 0);
+      }
+      setVRBytes(vrt, r); break;
+    case 199:  // vcmpequd
+    case 1223: // vcmpequd.
+      for (int i = 0; i < 2; i++) {
+        SET_LANE_U64(r, i,
+                     LANE_U64(a, i) == LANE_U64(b, i)
+                         ? UINT64_MAX
+                         : 0);
+      }
+      setVRBytes(vrt, r); break;
+
+    // === Compare greater-than signed ===
+    case 774:  // vcmpgtsb
+    case 1798: // vcmpgtsb.
+      for (int i = 0; i < 16; i++) {
+        SET_LANE_U8(r, i, LANE_S8(a, i) > LANE_S8(b, i) ? 0xFF : 0);
+      }
+      setVRBytes(vrt, r); break;
+    case 838:  // vcmpgtsh
+    case 1862: // vcmpgtsh.
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U16(r, i, LANE_S16(a, i) > LANE_S16(b, i) ? 0xFFFF : 0);
+      }
+      setVRBytes(vrt, r); break;
+    case 902:  // vcmpgtsw
+    case 1926: // vcmpgtsw.
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U32(r, i,
+                     LANE_S32(a, i) > LANE_S32(b, i) ? 0xFFFFFFFFu : 0);
+      }
+      setVRBytes(vrt, r); break;
+    case 967:  // vcmpgtsd
+    case 1991: // vcmpgtsd.
+      for (int i = 0; i < 2; i++) {
+        SET_LANE_U64(r, i,
+                     LANE_S64(a, i) > LANE_S64(b, i) ? UINT64_MAX : 0);
+      }
+      setVRBytes(vrt, r); break;
+
+    // === Compare greater-than unsigned ===
+    case 518:  // vcmpgtub
+    case 1542: // vcmpgtub.
+      for (int i = 0; i < 16; i++) {
+        SET_LANE_U8(r, i, LANE_U8(a, i) > LANE_U8(b, i) ? 0xFF : 0);
+      }
+      setVRBytes(vrt, r); break;
+    case 582:  // vcmpgtuh
+    case 1606: // vcmpgtuh.
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U16(r, i, LANE_U16(a, i) > LANE_U16(b, i) ? 0xFFFF : 0);
+      }
+      setVRBytes(vrt, r); break;
+    case 646:  // vcmpgtuw
+    case 1670: // vcmpgtuw.
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U32(r, i,
+                     LANE_U32(a, i) > LANE_U32(b, i) ? 0xFFFFFFFFu : 0);
+      }
+      setVRBytes(vrt, r); break;
+    case 711:  // vcmpgtud
+    case 1735: // vcmpgtud.
+      for (int i = 0; i < 2; i++) {
+        SET_LANE_U64(r, i,
+                     LANE_U64(a, i) > LANE_U64(b, i) ? UINT64_MAX : 0);
+      }
+      setVRBytes(vrt, r); break;
+
+    // === Splat from immediate (5-bit signed splat into all lanes) ===
+    case 524:  // vspltb: VRT[i] = VRB[uimm5]; uimm5 from VRA field (bits 11..15)
+      for (int i = 0; i < 16; i++) {
+        SET_LANE_U8(r, i, LANE_U8(b, uimm & 0xF));
+      }
+      setVRBytes(vrt, r); break;
+    case 588:  // vsplth
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U16(r, i, LANE_U16(b, uimm & 0x7));
+      }
+      setVRBytes(vrt, r); break;
+    case 652:  // vspltw
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U32(r, i, LANE_U32(b, uimm & 0x3));
+      }
+      setVRBytes(vrt, r); break;
+
+    // === Merge (interleave) ===
+    case 12:   // vmrghb: take HI bytes (BE numbering) of A and B and zip
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U8(r, 2 * i, LANE_U8(a, i));
+        SET_LANE_U8(r, 2 * i + 1, LANE_U8(b, i));
+      }
+      setVRBytes(vrt, r); break;
+    case 76:   // vmrghh
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U16(r, 2 * i, LANE_U16(a, i));
+        SET_LANE_U16(r, 2 * i + 1, LANE_U16(b, i));
+      }
+      setVRBytes(vrt, r); break;
+    case 140:  // vmrghw
+      for (int i = 0; i < 2; i++) {
+        SET_LANE_U32(r, 2 * i, LANE_U32(a, i));
+        SET_LANE_U32(r, 2 * i + 1, LANE_U32(b, i));
+      }
+      setVRBytes(vrt, r); break;
+    case 268:  // vmrglb
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U8(r, 2 * i, LANE_U8(a, 8 + i));
+        SET_LANE_U8(r, 2 * i + 1, LANE_U8(b, 8 + i));
+      }
+      setVRBytes(vrt, r); break;
+    case 332:  // vmrglh
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U16(r, 2 * i, LANE_U16(a, 4 + i));
+        SET_LANE_U16(r, 2 * i + 1, LANE_U16(b, 4 + i));
+      }
+      setVRBytes(vrt, r); break;
+    case 396:  // vmrglw
+      for (int i = 0; i < 2; i++) {
+        SET_LANE_U32(r, 2 * i, LANE_U32(a, 2 + i));
+        SET_LANE_U32(r, 2 * i + 1, LANE_U32(b, 2 + i));
+      }
+      setVRBytes(vrt, r); break;
+
+    // === vsldoi: VRT = (VRA || VRB) shifted left by SH bytes (SH at bits 22..25) ===
+    case 44: case 45: case 46: case 47: {
+      // SH is at bits 22..25 (PPC) → LSB bits 6..9 of the instruction →
+      // (instructionBits >> 6) & 0xF. Our XO mask already bottoms-out at
+      // bit 0, so extract from the raw instruction.
+      uint32_t sh = (instr->instructionBits() >> 6) & 0xF;
+      uint8_t cat[32];
+      memcpy(cat, a, 16);
+      memcpy(cat + 16, b, 16);
+      for (int i = 0; i < 16; i++) {
+        r[i] = cat[sh + i];
+      }
+      setVRBytes(vrt, r); break;
+    }
+
+    // === vperm: r[i] = (b[i].lo nibble selects from concat(VRA,VRB))[0..31] ===
+    case 43: {
+      uint8_t c[16];
+      getVRBytes(vrt, c);  // VRC (from rcValue, i.e. bits 6..10) — but VA-form's VRC is at bits 21..25, NOT VRT. Special: vperm is VA-form.
+      // VA-form: VRT(6..10), VRA(11..15), VRB(16..20), VRC(21..25).
+      // The XO is at bits 26..31 (6 bits) — but we matched on the 11-bit XO
+      // mask, which collapses to xo in {43, 47}. Re-extract VRC properly:
+      uint32_t vrc = (instr->instructionBits() >> 6) & 0x1F;
+      uint8_t cv[16];
+      getVRBytes(vrc, cv);
+      uint8_t cat[32];
+      memcpy(cat, a, 16);
+      memcpy(cat + 16, b, 16);
+      for (int i = 0; i < 16; i++) {
+        r[i] = cat[cv[i] & 0x1F];
+      }
+      setVRBytes(vrt, r); break;
+    }
+
+    default:
+      MOZ_CRASH_UNSAFE_PRINTF(
+          "decodeVMX: unimplemented XO=%u (instruction 0x%08x)", xo,
+          instr->instructionBits());
+  }
+
+  #undef LANE_U8
+  #undef LANE_S8
+  #undef LANE_U16
+  #undef LANE_S16
+  #undef LANE_U32
+  #undef LANE_S32
+  #undef LANE_U64
+  #undef LANE_S64
+  #undef SET_LANE_U8
+  #undef SET_LANE_U16
+  #undef SET_LANE_U32
+  #undef SET_LANE_U64
+}
+
+// -----------------------------------------------------------------------------
 // decodeVSX: Major opcode 60 (XX1-form, XX2-form)
 // mfvsrd, mtvsrd, mtvsrwz, mtvsrws, xscvdpsp, xscvdpspn, xscvspdp,
 // xscvspdpn, xxbrd
@@ -4772,6 +5274,13 @@ void Simulator::instructionDecode(SimInstruction* instr) {
     case 23:  // rlwnm
     case 30:  // rldicl, rldicr, rldic, rldimi, rldcl, rldcr
       decodeRotateMask(instr);
+      break;
+
+    // VMX (AltiVec) — primary opcode 4. Vector arithmetic / compare / shift /
+    // splat / merge / pack / unpack on VR0-VR31. The wasm SIMD lowering
+    // emits these directly post-Phase-2 (Simd128 lives in the VR namespace).
+    case 4:
+      decodeVMX(instr);
       break;
 
     // X-form / XO-form

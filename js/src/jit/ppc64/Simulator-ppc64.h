@@ -383,6 +383,7 @@ class Simulator {
   void decodeBranch(SimInstruction* instr);
   void decodeFP(SimInstruction* instr);
   void decodeVSX(SimInstruction* instr);
+  void decodeVMX(SimInstruction* instr);
 
   void softwareInterrupt(SimInstruction* instr);
 
