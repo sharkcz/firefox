@@ -5411,6 +5411,113 @@ void Simulator::decodeVSX(SimInstruction* instr) {
       break;
     }
 
+    // === XX3-form vector float arithmetic ===
+    // Encoding: bits 6-10=XT, 11-15=XA, 16-20=XB, 21-28=XO (8 bits), 29=AX,
+    // 30=BX, 31=TX. We dispatched above using `bits(10, 2)` which is bits
+    // 21-29 (9 bits) — that includes the AX register-extension bit, which
+    // changes for every XA in {0..31} vs {32..63}. To match all 4
+    // (AX,BX) combinations of an XX3 op we use `case xo3 | 0|1|2|3` where
+    // xo3 = (8-bit XO) << 1 (because XO occupies bits 1..8 of our 9-bit
+    // extraction). Helper macro: each case covers four labels.
+    #define XX3_CASE_BASE(name) \
+      case ((name) | 0): case ((name) | 1):
+    case 128:  case 129:  // xvaddsp: 4 × f32 add (XO=64 → bits 1..8 = 128)
+    case 192:  case 193:  // xvadddp
+    case 144:  case 145:  // xvsubsp
+    case 208:  case 209:  // xvsubdp
+    case 160:  case 161:  // xvmulsp
+    case 224:  case 225:  // xvmuldp
+    case 176:  case 177:  // xvdivsp
+    case 240:  case 241:  // xvdivdp
+    case 384:  case 385:  // xvmaxsp
+    case 448:  case 449:  // xvmaxdp
+    case 400:  case 401:  // xvminsp
+    case 464:  case 465:  // xvmindp
+    case 153:             // xvsqrtsp (XX2-form, no AX)
+    case 217:             // xvsqrtdp
+    case 441:             // xvnegsp
+    case 505:             // xvnegdp
+    {
+      // Re-extract the canonical 8-bit XX3 XO.
+      uint32_t xo3 = (xo >> 1);
+      (void)xo3;
+      int xt = int(rt | (instr->bit(0) << 5));
+      uint32_t ra = instr->raValue();
+      int xa = int(ra | ((instr->instructionBits() >> 2) & 1) << 5);
+      int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
+      uint8_t ab[16], bb[16], rb_bytes[16];
+      getVSR128(xa, ab);
+      getVSR128(xb, bb);
+
+      auto getF32 = [](uint8_t* buf, int i) -> float {
+        uint32_t bits = (uint32_t)buf[i * 4] |
+                        ((uint32_t)buf[i * 4 + 1] << 8) |
+                        ((uint32_t)buf[i * 4 + 2] << 16) |
+                        ((uint32_t)buf[i * 4 + 3] << 24);
+        float f;
+        memcpy(&f, &bits, sizeof(f));
+        return f;
+      };
+      auto setF32 = [](uint8_t* buf, int i, float f) {
+        uint32_t bits;
+        memcpy(&bits, &f, sizeof(bits));
+        buf[i * 4]     = (uint8_t)(bits & 0xFF);
+        buf[i * 4 + 1] = (uint8_t)((bits >> 8) & 0xFF);
+        buf[i * 4 + 2] = (uint8_t)((bits >> 16) & 0xFF);
+        buf[i * 4 + 3] = (uint8_t)((bits >> 24) & 0xFF);
+      };
+      auto getF64 = [](uint8_t* buf, int i) -> double {
+        uint64_t bits = 0;
+        for (int k = 0; k < 8; k++) bits |= ((uint64_t)buf[i * 8 + k]) << (k * 8);
+        double d;
+        memcpy(&d, &bits, sizeof(d));
+        return d;
+      };
+      auto setF64 = [](uint8_t* buf, int i, double d) {
+        uint64_t bits;
+        memcpy(&bits, &d, sizeof(bits));
+        for (int k = 0; k < 8; k++) buf[i * 8 + k] = (uint8_t)((bits >> (k * 8)) & 0xFF);
+      };
+
+      // Dispatch on the canonical 8-bit XX3 XO (bits 21..28 PPC = xo>>1).
+      switch (xo3) {
+        case 64:  for (int i = 0; i < 4; i++) setF32(rb_bytes, i, getF32(ab, i) + getF32(bb, i)); break;  // xvaddsp
+        case 96:  for (int i = 0; i < 2; i++) setF64(rb_bytes, i, getF64(ab, i) + getF64(bb, i)); break;  // xvadddp
+        case 72:  for (int i = 0; i < 4; i++) setF32(rb_bytes, i, getF32(ab, i) - getF32(bb, i)); break;  // xvsubsp
+        case 104: for (int i = 0; i < 2; i++) setF64(rb_bytes, i, getF64(ab, i) - getF64(bb, i)); break;  // xvsubdp
+        case 80:  for (int i = 0; i < 4; i++) setF32(rb_bytes, i, getF32(ab, i) * getF32(bb, i)); break;  // xvmulsp
+        case 112: for (int i = 0; i < 2; i++) setF64(rb_bytes, i, getF64(ab, i) * getF64(bb, i)); break;  // xvmuldp
+        case 88:  for (int i = 0; i < 4; i++) setF32(rb_bytes, i, getF32(ab, i) / getF32(bb, i)); break;  // xvdivsp
+        case 120: for (int i = 0; i < 2; i++) setF64(rb_bytes, i, getF64(ab, i) / getF64(bb, i)); break;  // xvdivdp
+        case 192: for (int i = 0; i < 4; i++) {  // xvmaxsp
+          float a = getF32(ab, i), b = getF32(bb, i);
+          setF32(rb_bytes, i, std::isnan(a) ? a : (std::isnan(b) ? b : std::max(a, b)));
+        } break;
+        case 224: for (int i = 0; i < 2; i++) {  // xvmaxdp
+          double a = getF64(ab, i), b = getF64(bb, i);
+          setF64(rb_bytes, i, std::isnan(a) ? a : (std::isnan(b) ? b : std::max(a, b)));
+        } break;
+        case 200: for (int i = 0; i < 4; i++) {  // xvminsp
+          float a = getF32(ab, i), b = getF32(bb, i);
+          setF32(rb_bytes, i, std::isnan(a) ? a : (std::isnan(b) ? b : std::min(a, b)));
+        } break;
+        case 232: for (int i = 0; i < 2; i++) {  // xvmindp
+          double a = getF64(ab, i), b = getF64(bb, i);
+          setF64(rb_bytes, i, std::isnan(a) ? a : (std::isnan(b) ? b : std::min(a, b)));
+        } break;
+        case 76:  for (int i = 0; i < 4; i++) setF32(rb_bytes, i, std::sqrt(getF32(bb, i))); break;  // xvsqrtsp
+        case 108: for (int i = 0; i < 2; i++) setF64(rb_bytes, i, std::sqrt(getF64(bb, i))); break;  // xvsqrtdp
+        case 220: for (int i = 0; i < 4; i++) setF32(rb_bytes, i, -getF32(bb, i)); break;  // xvnegsp
+        case 252: for (int i = 0; i < 2; i++) setF64(rb_bytes, i, -getF64(bb, i)); break;  // xvnegdp
+        default:
+          MOZ_CRASH_UNSAFE_PRINTF(
+              "xv float dispatch missing 8-bit XO=%u (instr 0x%08x)",
+              xo3, instr->instructionBits());
+      }
+      setVSR128(xt, rb_bytes);
+      break;
+    }
+
     default:
       MOZ_CRASH_UNSAFE_PRINTF(
           "decodeVSX: unimplemented XO=%u (instruction 0x%08x)", xo,
