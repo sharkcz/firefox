@@ -644,9 +644,9 @@ enum PPCOpcodes {
   PPC_vcmpgtuh = 0x10000246,
   PPC_vcmpgtuw = 0x10000286,
   PPC_vcmpgtud = 0x100002C7,
-  PPC_vcmpneb = 0x10000007,   // POWER9 (ISA 3.0)
-  PPC_vcmpneh = 0x10000047,   // POWER9
-  PPC_vcmpnew = 0x10000087,   // POWER9
+  PPC_vcmpneb = 0x10000007,  // POWER9 (ISA 3.0)
+  PPC_vcmpneh = 0x10000047,  // POWER9
+  PPC_vcmpnew = 0x10000087,  // POWER9
   PPC_vadduhm = 0x10000040,
   PPC_vadduwm = 0x10000080,
   PPC_vaddudm = 0x100000C0,
@@ -1105,8 +1105,8 @@ class PPCBufferWithExecutableCopy : public PPCBuffer {
                               size_t instBufferAlign, size_t poolMaxOffset,
                               unsigned pcBias, uint32_t alignFillInst,
                               uint32_t nopFillInst, unsigned nopFill = 0)
-      : PPCBuffer(guardSize, headerSize, instBufferAlign, poolMaxOffset,
-                  pcBias, alignFillInst, nopFillInst, nopFill) {}
+      : PPCBuffer(guardSize, headerSize, instBufferAlign, poolMaxOffset, pcBias,
+                  alignFillInst, nopFillInst, nopFill) {}
 };
 
 class Assembler : public AssemblerShared {
@@ -1125,10 +1125,10 @@ class Assembler : public AssemblerShared {
   // Pool load types encoded in bits 21-22 of pool hint words.
   // Used by InsertIndexIntoTag / PatchConstantPoolLoad.
   enum PoolLoadType {
-    PoolLoadGPR64 = 0,   // ld rD, offset(rBase)
-    PoolLoadFPR64 = 1,   // lfd fD, offset(rBase)
-    PoolLoadSimd128 = 2, // addi rBase, rBase, offset; lxvx vsD, 0, rBase
-    PoolLoadFPR32 = 3    // lfs fD, offset(rBase) — auto-expands to double
+    PoolLoadGPR64 = 0,    // ld rD, offset(rBase)
+    PoolLoadFPR64 = 1,    // lfd fD, offset(rBase)
+    PoolLoadSimd128 = 2,  // addi rBase, rBase, offset; lxvx vsD, 0, rBase
+    PoolLoadFPR32 = 3     // lfs fD, offset(rBase) — auto-expands to double
   };
 
   enum BranchBits {
@@ -1282,8 +1282,7 @@ class Assembler : public AssemblerShared {
   static bool PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr);
   static void WritePoolGuard(BufferOffset branch, Instruction* inst,
                              BufferOffset dest);
-  static void WritePoolHeader(uint8_t* start,
-                              js::jit::Pool* p, bool isNatural);
+  static void WritePoolHeader(uint8_t* start, js::jit::Pool* p, bool isNatural);
   static void PatchShortRangeBranchToVeneer(PPCBuffer*, unsigned rangeIdx,
                                             BufferOffset deadline,
                                             BufferOffset veneer);
@@ -1804,14 +1803,6 @@ class Assembler : public AssemblerShared {
 
   // VSX SIMD register operations (XX3-form / XX1-form / XX2-form).
   BufferOffset as_xxlor(FloatRegister xt, FloatRegister xa, FloatRegister xb);
-  // VSX bitwise ops with full 6-bit VSR numbers (0-63). Used to operate
-  // directly on VR-space scratch (VSR32-63) without staging through an
-  // FPR-space register first. The neg / cmp inline-VR-staging helpers
-  // need _vsr forms of xxlxor / xxlnor for the same reason xxlor
-  // needed one.
-  BufferOffset as_xxlor_vsr(uint8_t xt, uint8_t xa, uint8_t xb);
-  BufferOffset as_xxlxor_vsr(uint8_t xt, uint8_t xa, uint8_t xb);
-  BufferOffset as_xxlnor_vsr(uint8_t xt, uint8_t xa, uint8_t xb);
 
   // VSX bitwise operations (XX3-form).
   BufferOffset as_xxland(FloatRegister xt, FloatRegister xa, FloatRegister xb);
@@ -1862,10 +1853,6 @@ class Assembler : public AssemblerShared {
   // D is a 16-bit signed immediate; DX-form splits D across three instruction
   // fields (d0[16..25] ∥ d1[11..15] ∥ d2[31]).  No LR clobber, no RAS hazard.
   BufferOffset as_addpcis(Register rt, int16_t d);
-  // xxpermdi taking raw VSR numbers (0-63) — lets callers emit the combining
-  // step of a multi-VMX helper directly from VR-space staging slots into an
-  // FPR destination without an intermediate xxlor round-trip.
-  BufferOffset as_xxpermdi_vsr(uint8_t xt, uint8_t xa, uint8_t xb, uint8_t dm);
   BufferOffset as_vavgub(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vavguh(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmuluwm(uint8_t vrt, uint8_t vra, uint8_t vrb);
@@ -1927,33 +1914,33 @@ class Assembler : public AssemblerShared {
   // VSX float arithmetic (XX3-form binary, XX2-form unary).
 #define DECL_VSX_BIN(op) \
   BufferOffset as_##op(FloatRegister xt, FloatRegister xa, FloatRegister xb);
-  DECL_VSX_BIN(xvaddsp) DECL_VSX_BIN(xvadddp)
-  DECL_VSX_BIN(xvsubsp) DECL_VSX_BIN(xvsubdp)
-  DECL_VSX_BIN(xvmulsp) DECL_VSX_BIN(xvmuldp)
-  DECL_VSX_BIN(xvdivsp) DECL_VSX_BIN(xvdivdp)
-  DECL_VSX_BIN(xvminsp) DECL_VSX_BIN(xvmindp)
-  DECL_VSX_BIN(xvmaxsp) DECL_VSX_BIN(xvmaxdp)
-  DECL_VSX_BIN(xvmaddasp) DECL_VSX_BIN(xvmaddadp)
-  DECL_VSX_BIN(xvnmsubasp) DECL_VSX_BIN(xvnmsubadp)
+  DECL_VSX_BIN(xvaddsp)
+  DECL_VSX_BIN(xvadddp) DECL_VSX_BIN(xvsubsp) DECL_VSX_BIN(
+      xvsubdp) DECL_VSX_BIN(xvmulsp) DECL_VSX_BIN(xvmuldp) DECL_VSX_BIN(xvdivsp)
+      DECL_VSX_BIN(xvdivdp) DECL_VSX_BIN(xvminsp) DECL_VSX_BIN(
+          xvmindp) DECL_VSX_BIN(xvmaxsp) DECL_VSX_BIN(xvmaxdp)
+          DECL_VSX_BIN(xvmaddasp) DECL_VSX_BIN(xvmaddadp) DECL_VSX_BIN(
+              xvnmsubasp) DECL_VSX_BIN(xvnmsubadp)
 #undef DECL_VSX_BIN
 #define DECL_VSX_UN(op) \
   BufferOffset as_##op(FloatRegister xt, FloatRegister xb);
-  DECL_VSX_UN(xvabssp) DECL_VSX_UN(xvabsdp)
-  DECL_VSX_UN(xvnegsp) DECL_VSX_UN(xvnegdp)
-  DECL_VSX_UN(xvsqrtsp) DECL_VSX_UN(xvsqrtdp)
-  DECL_VSX_UN(xvrspip) DECL_VSX_UN(xvrdpip)
-  DECL_VSX_UN(xvrspim) DECL_VSX_UN(xvrdpim)
-  DECL_VSX_UN(xvrspiz) DECL_VSX_UN(xvrdpiz)
-  DECL_VSX_UN(xvrspic) DECL_VSX_UN(xvrdpic)
-  DECL_VSX_UN(xvcvsxwsp) DECL_VSX_UN(xvcvuxwsp)
-  DECL_VSX_UN(xvcvsxwdp) DECL_VSX_UN(xvcvuxwdp)
-  DECL_VSX_UN(xvcvspsxws) DECL_VSX_UN(xvcvspuxws)
-  DECL_VSX_UN(xvcvdpsxws) DECL_VSX_UN(xvcvdpuxws)
-  DECL_VSX_UN(xvcvdpsp) DECL_VSX_UN(xvcvspdp)
+              DECL_VSX_UN(xvabssp) DECL_VSX_UN(xvabsdp) DECL_VSX_UN(xvnegsp)
+                  DECL_VSX_UN(xvnegdp) DECL_VSX_UN(xvsqrtsp) DECL_VSX_UN(
+                      xvsqrtdp) DECL_VSX_UN(xvrspip) DECL_VSX_UN(xvrdpip)
+                      DECL_VSX_UN(xvrspim) DECL_VSX_UN(xvrdpim) DECL_VSX_UN(
+                          xvrspiz) DECL_VSX_UN(xvrdpiz) DECL_VSX_UN(xvrspic)
+                          DECL_VSX_UN(xvrdpic) DECL_VSX_UN(xvcvsxwsp)
+                              DECL_VSX_UN(xvcvuxwsp) DECL_VSX_UN(xvcvsxwdp)
+                                  DECL_VSX_UN(xvcvuxwdp) DECL_VSX_UN(xvcvspsxws)
+                                      DECL_VSX_UN(xvcvspuxws)
+                                          DECL_VSX_UN(xvcvdpsxws)
+                                              DECL_VSX_UN(xvcvdpuxws)
+                                                  DECL_VSX_UN(xvcvdpsp)
+                                                      DECL_VSX_UN(xvcvspdp)
 #undef DECL_VSX_UN
 
-  // VMX widen/narrow/merge/pack (VR0-31 only).
-  BufferOffset as_vupkhsb(uint8_t vrt, uint8_t vrb);
+      // VMX widen/narrow/merge/pack (VR0-31 only).
+      BufferOffset as_vupkhsb(uint8_t vrt, uint8_t vrb);
   BufferOffset as_vupklsb(uint8_t vrt, uint8_t vrb);
   BufferOffset as_vupkhsh(uint8_t vrt, uint8_t vrb);
   BufferOffset as_vupklsh(uint8_t vrt, uint8_t vrb);
@@ -1972,7 +1959,6 @@ class Assembler : public AssemblerShared {
   BufferOffset as_vmrglh(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmrglw(uint8_t vrt, uint8_t vra, uint8_t vrb);
 
-
   // VMX extended multiply (VR0-31 only).
   BufferOffset as_vmulesb(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmulosb(uint8_t vrt, uint8_t vra, uint8_t vrb);
@@ -1990,12 +1976,11 @@ class Assembler : public AssemblerShared {
   BufferOffset as_vperm(uint8_t vrt, uint8_t vra, uint8_t vrb, uint8_t vrc);
 
   // VA-form ternary VMX instructions.
-  BufferOffset as_vmladduhm(uint8_t vrt, uint8_t vra, uint8_t vrb,
-                            uint8_t vrc);
+  BufferOffset as_vmladduhm(uint8_t vrt, uint8_t vra, uint8_t vrb, uint8_t vrc);
   BufferOffset as_vmhraddshs(uint8_t vrt, uint8_t vra, uint8_t vrb,
                              uint8_t vrc);
-  BufferOffset as_xxpermdi(FloatRegister xt, FloatRegister xa,
-                           FloatRegister xb, uint8_t dm);
+  BufferOffset as_xxpermdi(FloatRegister xt, FloatRegister xa, FloatRegister xb,
+                           uint8_t dm);
   BufferOffset as_xxspltw(FloatRegister xt, FloatRegister xb, uint8_t uim);
   // POWER9 (ISA 3.0). Splat 8-bit immediate to all 16 bytes of an FPR-encoded
   // VSR (TX bit forced 0). XX1-form, no Rc.

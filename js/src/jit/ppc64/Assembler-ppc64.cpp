@@ -447,8 +447,8 @@ uint16_t Assembler::computeConditionCode(Condition op, CRegisterID cr) {
       // XER layout in GPR low 32 bits (IBM): bit 0=SO, 1=OV, 2=CA.
       // Target: GT position = IBM bit 4*cr+1.
       xs_mfxer(r0);
-      int gtBit = 4 * (int)cr + 1;  // GT position in CR field
-      int sh = (1 - gtBit) & 31;    // rotate OV from bit 1 to gtBit
+      int gtBit = 4 * (int)cr + 1;          // GT position in CR field
+      int sh = (1 - gtBit) & 31;            // rotate OV from bit 1 to gtBit
       as_rlwinm(r0, r0, sh, gtBit, gtBit);  // isolate OV at GT only
       as_mtcrf(1 << (7 - (int)cr), r0);
     }
@@ -515,8 +515,7 @@ BufferOffset Assembler::as_mfcr(Register rd) {
 BufferOffset Assembler::as_mfocrf(Register rd, CRegisterID crfs) {
   spew("mfocrf\t%3s,cr%d", rd.name(), crfs);
   // FXM is a one-hot 8-bit mask at bits 12-19. Bit (7-crfs) selects the CR.
-  return writeInst(PPC_mfocrf | rd.code() << 21 |
-                   (1 << (7 - crfs)) << 12);
+  return writeInst(PPC_mfocrf | rd.code() << 21 | (1 << (7 - crfs)) << 12);
 }
 
 BufferOffset Assembler::as_mcrxrx(CRegisterID cr) {
@@ -664,8 +663,7 @@ static uint32_t XX1Form(uint32_t op, uint32_t xt, uint32_t ra, uint32_t rb) {
 // bit 0; the X spec calls this SX since the source register is the VSR.
 // Used by mfvsrd, mfvsrld.
 static uint32_t XX1FormMfvsr(uint32_t op, uint32_t rt, uint32_t xs) {
-  return op | (xs & 31) << 21 | (rt & 31) << 16 |
-         ((xs >> 5) & 1);
+  return op | (xs & 31) << 21 | (rt & 31) << 16 | ((xs >> 5) & 1);
 }
 
 // XX2-form: T + B (no A field; bits 16-20 unused or hold a UIM). BX bit
@@ -678,8 +676,8 @@ static uint32_t XX1FormMfvsr(uint32_t op, uint32_t rt, uint32_t xs) {
 // DEF_VSX_UN.
 static uint32_t XX2Form(uint32_t op, uint32_t xt, uint32_t xb,
                         uint32_t bits16to20 = 0) {
-  return op | (xt & 31) << 21 | (bits16to20 & 31) << 16 |
-         (xb & 31) << 11 | ((xb >> 5) & 1) << 1 | ((xt >> 5) & 1);
+  return op | (xt & 31) << 21 | (bits16to20 & 31) << 16 | (xb & 31) << 11 |
+         ((xb >> 5) & 1) << 1 | ((xt >> 5) & 1);
 }
 
 // XX3-form: T + A + B. AX/BX/TX bits at instruction bits 2/1/0.
@@ -704,12 +702,6 @@ static uint32_t XX3Form(uint32_t op, FloatRegister xt, FloatRegister xa,
                         FloatRegister xb) {
   return XX3Form(op, uint32_t(xt.encoding()), uint32_t(xa.encoding()),
                  uint32_t(xb.encoding()));
-}
-
-// Compatibility shim: VR-staging callers work in raw VSR numbers (0-63).
-// Kept named-distinct to make the intent explicit at the call site.
-static uint32_t XX3FormVSR(uint32_t op, uint8_t xt, uint8_t xa, uint8_t xb) {
-  return XX3Form(op, uint32_t(xt), uint32_t(xa), uint32_t(xb));
 }
 
 // --- Macro-defined instruction emitters ---
@@ -827,12 +819,12 @@ static uint32_t XX3FormVSR(uint32_t op, uint8_t xt, uint8_t xa, uint8_t xb) {
   }
 
 // MDS-form: rotate with register + mb (64-bit).
-#define DEF_MDSFORM(op)                                                  \
-  BufferOffset Assembler::as_##op(Register ra, Register rs, Register rb, \
-                                  uint8_t mb) {                          \
-    spew(#op "\t%3s,%3s,%3s,%d", ra.name(), rs.name(), rb.name(), mb);   \
-    MOZ_ASSERT(mb < 64);                                                 \
-    return writeInst(PPC_##op | rs.code() << 21 | ra.code() << 16 |      \
+#define DEF_MDSFORM(op)                                                   \
+  BufferOffset Assembler::as_##op(Register ra, Register rs, Register rb,  \
+                                  uint8_t mb) {                           \
+    spew(#op "\t%3s,%3s,%3s,%d", ra.name(), rs.name(), rb.name(), mb);    \
+    MOZ_ASSERT(mb < 64);                                                  \
+    return writeInst(PPC_##op | rs.code() << 21 | ra.code() << 16 |       \
                      rb.code() << 11 | ((mb & 0x1f) << 6) | (mb & 0x20)); \
   }
 
@@ -1010,10 +1002,10 @@ DEF_ALU2(eqv)
 // is part of the 16-bit immediate). The only valid record-form variant
 // in this group is `addic.`, which is a separate primary opcode (13)
 // hand-written below; subfic and mulli have no record form at all.
-#define DEF_ALUI(op)                                                           \
-  BufferOffset Assembler::as_##op(Register rd, Register ra, int16_t im) {      \
-    spew(#op "\t%3s,%3s,%d", rd.name(), ra.name(), im);                        \
-    return writeInst(InstImm(PPC_##op, rd, ra, im).encode());                  \
+#define DEF_ALUI(op)                                                      \
+  BufferOffset Assembler::as_##op(Register rd, Register ra, int16_t im) { \
+    spew(#op "\t%3s,%3s,%d", rd.name(), ra.name(), im);                   \
+    return writeInst(InstImm(PPC_##op, rd, ra, im).encode());             \
   }
 
 BufferOffset Assembler::as_addi(Register rd, Register ra, int16_t im,
@@ -1192,16 +1184,15 @@ DEF_MEMx(lbzx) DEF_MEMx(lhax) DEF_MEMx(lhzx) DEF_MEMx(lhbrx) DEF_MEMx(lwzx)
     DEF_MEMx(lwbrx) DEF_MEMx(lwarx) DEF_MEMx(lbarx) DEF_MEMx(lharx)
         DEF_MEMx(ldx) DEF_MEMx(ldarx) DEF_MEMx(stbx) DEF_MEMx(stbcx)
             DEF_MEMx(stwx) DEF_MEMx(stwbrx) DEF_MEMx(sthx) DEF_MEMx(sthcx)
-                DEF_MEMx(sthbrx) DEF_MEMx(stdx) DEF_MEMx(stdcx)
-                    DEF_MEMx(stwcx)
+                DEF_MEMx(sthbrx) DEF_MEMx(stdx) DEF_MEMx(stdcx) DEF_MEMx(stwcx)
 #undef DEF_MEMx
 
-// X-form "with update" indexed stores. Per ISA v3.0B "Store Word with
-// Update Indexed": RA = 0 makes the instruction form invalid (the
-// instruction writes EA back to RA after the store, and RA = 0 would
-// mean writing to literal-zero, which has no register backing).
-// Rather than emit an invalid encoding silently, assert.
-BufferOffset Assembler::as_stwux(Register rd, Register ra, Register rb) {
+    // X-form "with update" indexed stores. Per ISA v3.0B "Store Word with
+    // Update Indexed": RA = 0 makes the instruction form invalid (the
+    // instruction writes EA back to RA after the store, and RA = 0 would
+    // mean writing to literal-zero, which has no register backing).
+    // Rather than emit an invalid encoding silently, assert.
+    BufferOffset Assembler::as_stwux(Register rd, Register ra, Register rb) {
   MOZ_ASSERT(ra != r0);
   spew("stwux\t%3s,%3s,%3s", rd.name(), ra.name(), rb.name());
   return writeInst(InstReg(PPC_stwux, rd, ra, rb).encode());
@@ -1213,10 +1204,10 @@ BufferOffset Assembler::as_stdux(Register rd, Register ra, Register rb) {
   return writeInst(InstReg(PPC_stdux, rd, ra, rb).encode());
 }
 
-    // --- Integer select ---
+// --- Integer select ---
 
-    BufferOffset Assembler::as_isel(Register rt, Register ra, Register rb,
-                                    uint16_t bc, CRegisterID cr) {
+BufferOffset Assembler::as_isel(Register rt, Register ra, Register rb,
+                                uint16_t bc, CRegisterID cr) {
   MOZ_ASSERT(ra != r0);
   return as_isel0(rt, ra, rb, bc, cr);
 }
@@ -1460,8 +1451,7 @@ BufferOffset Assembler::as_lxvd2x(FloatRegister xt, Register ra, Register rb) {
   return writeInst(XX1Form(PPC_lxvd2x, xt.encoding(), ra.code(), rb.code()));
 }
 
-BufferOffset Assembler::as_stxvd2x(FloatRegister xs, Register ra,
-                                    Register rb) {
+BufferOffset Assembler::as_stxvd2x(FloatRegister xs, Register ra, Register rb) {
   spew("stxvd2x\t%3s,%3s,%3s", xs.name(), ra.name(), rb.name());
   return writeInst(XX1Form(PPC_stxvd2x, xs.encoding(), ra.code(), rb.code()));
 }
@@ -1485,30 +1475,12 @@ BufferOffset Assembler::as_stvx(uint8_t vrs, Register ra, Register rb) {
 
 // --- VSX SIMD register operations ---
 
-// XX3-form helper: opcode | T[0:4]<<21 | A[0:4]<<16 | B[0:4]<<11 | xo | AX | BX | TX
-// For VSR0-31, AX=BX=TX=0 so bits 0-2 are all 0.
+// XX3-form helper: opcode | T[0:4]<<21 | A[0:4]<<16 | B[0:4]<<11 | xo | AX | BX
+// | TX For VSR0-31, AX=BX=TX=0 so bits 0-2 are all 0.
 BufferOffset Assembler::as_xxlor(FloatRegister xt, FloatRegister xa,
                                  FloatRegister xb) {
   spew("xxlor\t%3s,%3s,%3s", xt.name(), xa.name(), xb.name());
   return writeInst(XX3Form(PPC_xxlor, xt, xa, xb));
-}
-
-BufferOffset Assembler::as_xxlor_vsr(uint8_t xt, uint8_t xa, uint8_t xb) {
-  MOZ_ASSERT(xt < 64 && xa < 64 && xb < 64);
-  spew("xxlor\tvsr%d,vsr%d,vsr%d", xt, xa, xb);
-  return writeInst(XX3FormVSR(PPC_xxlor, xt, xa, xb));
-}
-
-BufferOffset Assembler::as_xxlxor_vsr(uint8_t xt, uint8_t xa, uint8_t xb) {
-  MOZ_ASSERT(xt < 64 && xa < 64 && xb < 64);
-  spew("xxlxor\tvsr%d,vsr%d,vsr%d", xt, xa, xb);
-  return writeInst(XX3FormVSR(PPC_xxlxor, xt, xa, xb));
-}
-
-BufferOffset Assembler::as_xxlnor_vsr(uint8_t xt, uint8_t xa, uint8_t xb) {
-  MOZ_ASSERT(xt < 64 && xa < 64 && xb < 64);
-  spew("xxlnor\tvsr%d,vsr%d,vsr%d", xt, xa, xb);
-  return writeInst(XX3FormVSR(PPC_xxlnor, xt, xa, xb));
 }
 
 BufferOffset Assembler::as_xxland(FloatRegister xt, FloatRegister xa,
@@ -1546,19 +1518,7 @@ BufferOffset Assembler::as_xxpermdi(FloatRegister xt, FloatRegister xa,
                                     FloatRegister xb, uint8_t dm) {
   MOZ_ASSERT(dm < 4);
   spew("xxpermdi\t%3s,%3s,%3s,%d", xt.name(), xa.name(), xb.name(), dm);
-  return writeInst(XX3Form(PPC_xxpermdi | (uint32_t(dm) << 8),
-                           xt, xa, xb));
-}
-
-// xxpermdi with raw VSR numbers (0-63). Used by multi-VMX helpers to combine
-// results held in VR-space staging slots (VSR 32-63) directly into an FPR
-// (VSR 0-31) destination without an intermediate xxlor round-trip.
-BufferOffset Assembler::as_xxpermdi_vsr(uint8_t xt, uint8_t xa, uint8_t xb,
-                                        uint8_t dm) {
-  MOZ_ASSERT(xt < 64 && xa < 64 && xb < 64 && dm < 4);
-  spew("xxpermdi\tvsr%d,vsr%d,vsr%d,%d", xt, xa, xb, dm);
-  return writeInst(
-      XX3FormVSR(PPC_xxpermdi | (uint32_t(dm) << 8), xt, xa, xb));
+  return writeInst(XX3Form(PPC_xxpermdi | (uint32_t(dm) << 8), xt, xa, xb));
 }
 
 // POWER9 (ISA 3.0). XX1-form with two GPR sources.
@@ -1606,8 +1566,8 @@ BufferOffset Assembler::as_xxextractuw(FloatRegister xt, FloatRegister xb,
 BufferOffset Assembler::as_xxspltib(FloatRegister xt, uint8_t imm8) {
   spew("xxspltib\t%3s,%u", xt.name(), imm8);
   uint32_t enc = uint32_t(xt.encoding());
-  return writeInst(PPC_xxspltib | (enc & 31) << 21 |
-                   (uint32_t)imm8 << 11 | ((enc >> 5) & 1));
+  return writeInst(PPC_xxspltib | (enc & 31) << 21 | (uint32_t)imm8 << 11 |
+                   ((enc >> 5) & 1));
 }
 
 // --- VMX instructions ---
@@ -1637,19 +1597,19 @@ BufferOffset Assembler::as_vsldoi(FloatRegister vrt, FloatRegister vra,
   MOZ_ASSERT(shb < 16);
   spew("vsldoi\t%3s,%3s,%3s,%d", vrt.name(), vra.name(), vrb.name(), shb);
   return writeInst(PPC_vsldoi | (vrt.encoding() & 31) << 21 |
-                   (vra.encoding() & 31) << 16 |
-                   (vrb.encoding() & 31) << 11 | (uint32_t)shb << 6);
+                   (vra.encoding() & 31) << 16 | (vrb.encoding() & 31) << 11 |
+                   (uint32_t)shb << 6);
 }
 
 // --- VMX integer arithmetic (VR registers only) ---
 
 // VX-form: (4<<26) | VRT<<21 | VRA<<16 | VRB<<11 | XO
 // The macro takes raw VR numbers (0-31).
-#define DEF_VMX_VVV(op)                                                   \
-  BufferOffset Assembler::as_##op(uint8_t vrt, uint8_t vra, uint8_t vrb) {\
-    MOZ_ASSERT(vrt < 32 && vra < 32 && vrb < 32);                        \
-    spew(#op "\tvr%d,vr%d,vr%d", vrt, vra, vrb);                         \
-    return writeInst(PPC_##op | vrt << 21 | vra << 16 | vrb << 11);      \
+#define DEF_VMX_VVV(op)                                                    \
+  BufferOffset Assembler::as_##op(uint8_t vrt, uint8_t vra, uint8_t vrb) { \
+    MOZ_ASSERT(vrt < 32 && vra < 32 && vrb < 32);                          \
+    spew(#op "\tvr%d,vr%d,vr%d", vrt, vra, vrb);                           \
+    return writeInst(PPC_##op | vrt << 21 | vra << 16 | vrb << 11);        \
   }
 
 DEF_VMX_VVV(vaddubm)
@@ -1725,11 +1685,12 @@ DEF_VMX_VVV(vcmpnew)
 
 // VC-form record forms: same as VX-form above with Rc bit (bit 10 LSB) set.
 // vcmpXXX. sets CR6: LT = all-true, EQ = none-true.
-#define DEF_VMX_VVV_RC(op)                                                    \
-  BufferOffset Assembler::as_##op##_rc(uint8_t vrt, uint8_t vra, uint8_t vrb) {\
-    MOZ_ASSERT(vrt < 32 && vra < 32 && vrb < 32);                             \
-    spew(#op ".\tvr%d,vr%d,vr%d", vrt, vra, vrb);                             \
-    return writeInst(PPC_##op | vrt << 21 | vra << 16 | vrb << 11 | 0x400);   \
+#define DEF_VMX_VVV_RC(op)                                                  \
+  BufferOffset Assembler::as_##op##_rc(uint8_t vrt, uint8_t vra,            \
+                                       uint8_t vrb) {                       \
+    MOZ_ASSERT(vrt < 32 && vra < 32 && vrb < 32);                           \
+    spew(#op ".\tvr%d,vr%d,vr%d", vrt, vra, vrb);                           \
+    return writeInst(PPC_##op | vrt << 21 | vra << 16 | vrb << 11 | 0x400); \
   }
 
 DEF_VMX_VVV_RC(vcmpequb)
@@ -1740,11 +1701,11 @@ DEF_VMX_VVV_RC(vcmpequd)
 #undef DEF_VMX_VVV_RC
 
 // VSX float compare (XX3-form).
-#define DEF_VSX_CMP(op) \
+#define DEF_VSX_CMP(op)                                               \
   BufferOffset Assembler::as_##op(FloatRegister xt, FloatRegister xa, \
-                                  FloatRegister xb) { \
-    spew(#op "\t%3s,%3s,%3s", xt.name(), xa.name(), xb.name()); \
-    return writeInst(XX3Form(PPC_##op, xt, xa, xb)); \
+                                  FloatRegister xb) {                 \
+    spew(#op "\t%3s,%3s,%3s", xt.name(), xa.name(), xb.name());       \
+    return writeInst(XX3Form(PPC_##op, xt, xa, xb));                  \
   }
 
 DEF_VSX_CMP(xvcmpeqsp)
@@ -1757,66 +1718,64 @@ DEF_VSX_CMP(xvcmpgedp)
 #undef DEF_VSX_CMP
 
 // VSX float arithmetic (XX3-form binary).
-#define DEF_VSX_BIN(op) \
+#define DEF_VSX_BIN(op)                                               \
   BufferOffset Assembler::as_##op(FloatRegister xt, FloatRegister xa, \
-                                  FloatRegister xb) { \
-    spew(#op "\t%3s,%3s,%3s", xt.name(), xa.name(), xb.name()); \
-    return writeInst(XX3Form(PPC_##op, xt, xa, xb)); \
+                                  FloatRegister xb) {                 \
+    spew(#op "\t%3s,%3s,%3s", xt.name(), xa.name(), xb.name());       \
+    return writeInst(XX3Form(PPC_##op, xt, xa, xb));                  \
   }
-DEF_VSX_BIN(xvaddsp) DEF_VSX_BIN(xvadddp)
-DEF_VSX_BIN(xvsubsp) DEF_VSX_BIN(xvsubdp)
-DEF_VSX_BIN(xvmulsp) DEF_VSX_BIN(xvmuldp)
-DEF_VSX_BIN(xvdivsp) DEF_VSX_BIN(xvdivdp)
-DEF_VSX_BIN(xvminsp) DEF_VSX_BIN(xvmindp)
-DEF_VSX_BIN(xvmaxsp) DEF_VSX_BIN(xvmaxdp)
-DEF_VSX_BIN(xvmaddasp) DEF_VSX_BIN(xvmaddadp)
-DEF_VSX_BIN(xvnmsubasp) DEF_VSX_BIN(xvnmsubadp)
+DEF_VSX_BIN(xvaddsp)
+DEF_VSX_BIN(xvadddp) DEF_VSX_BIN(xvsubsp) DEF_VSX_BIN(xvsubdp) DEF_VSX_BIN(
+    xvmulsp) DEF_VSX_BIN(xvmuldp) DEF_VSX_BIN(xvdivsp) DEF_VSX_BIN(xvdivdp)
+    DEF_VSX_BIN(xvminsp) DEF_VSX_BIN(xvmindp) DEF_VSX_BIN(xvmaxsp) DEF_VSX_BIN(
+        xvmaxdp) DEF_VSX_BIN(xvmaddasp) DEF_VSX_BIN(xvmaddadp)
+        DEF_VSX_BIN(xvnmsubasp) DEF_VSX_BIN(xvnmsubadp)
 #undef DEF_VSX_BIN
 
 // VSX unary (XX2-form): op | xt<<21 | xb<<11 | XO<<2
 // XX2-form unary VSX op: T + B, no UIM. Uses XX2Form helper for TX/BX bits.
-#define DEF_VSX_UN(op) \
+#define DEF_VSX_UN(op)                                                  \
   BufferOffset Assembler::as_##op(FloatRegister xt, FloatRegister xb) { \
-    spew(#op "\t%3s,%3s", xt.name(), xb.name()); \
-    return writeInst(XX2Form(PPC_##op, xt.encoding(), xb.encoding())); \
+    spew(#op "\t%3s,%3s", xt.name(), xb.name());                        \
+    return writeInst(XX2Form(PPC_##op, xt.encoding(), xb.encoding()));  \
   }
-DEF_VSX_UN(xvabssp) DEF_VSX_UN(xvabsdp)
-DEF_VSX_UN(xvnegsp) DEF_VSX_UN(xvnegdp)
-DEF_VSX_UN(xvsqrtsp) DEF_VSX_UN(xvsqrtdp)
-DEF_VSX_UN(xvrspip) DEF_VSX_UN(xvrdpip)
-DEF_VSX_UN(xvrspim) DEF_VSX_UN(xvrdpim)
-DEF_VSX_UN(xvrspiz) DEF_VSX_UN(xvrdpiz)
-DEF_VSX_UN(xvrspic) DEF_VSX_UN(xvrdpic)
-DEF_VSX_UN(xvcvsxwsp) DEF_VSX_UN(xvcvuxwsp)
-DEF_VSX_UN(xvcvsxwdp) DEF_VSX_UN(xvcvuxwdp)
-DEF_VSX_UN(xvcvspsxws) DEF_VSX_UN(xvcvspuxws)
-DEF_VSX_UN(xvcvdpsxws) DEF_VSX_UN(xvcvdpuxws)
-DEF_VSX_UN(xvcvdpsp) DEF_VSX_UN(xvcvspdp)
+            DEF_VSX_UN(xvabssp) DEF_VSX_UN(xvabsdp) DEF_VSX_UN(
+                xvnegsp) DEF_VSX_UN(xvnegdp) DEF_VSX_UN(xvsqrtsp)
+                DEF_VSX_UN(xvsqrtdp) DEF_VSX_UN(xvrspip) DEF_VSX_UN(
+                    xvrdpip) DEF_VSX_UN(xvrspim) DEF_VSX_UN(xvrdpim)
+                    DEF_VSX_UN(xvrspiz) DEF_VSX_UN(xvrdpiz) DEF_VSX_UN(
+                        xvrspic) DEF_VSX_UN(xvrdpic) DEF_VSX_UN(xvcvsxwsp)
+                        DEF_VSX_UN(xvcvuxwsp) DEF_VSX_UN(xvcvsxwdp) DEF_VSX_UN(
+                            xvcvuxwdp) DEF_VSX_UN(xvcvspsxws)
+                            DEF_VSX_UN(xvcvspuxws) DEF_VSX_UN(xvcvdpsxws)
+                                DEF_VSX_UN(xvcvdpuxws) DEF_VSX_UN(xvcvdpsp)
+                                    DEF_VSX_UN(xvcvspdp)
 #undef DEF_VSX_UN
 
 // VMX unary VX-form: (4<<26) | VRT<<21 | 0<<16 | VRB<<11 | XO
-#define DEF_VMX_UNARY(op) \
+#define DEF_VMX_UNARY(op)                                     \
   BufferOffset Assembler::as_##op(uint8_t vrt, uint8_t vrb) { \
-    MOZ_ASSERT(vrt < 32 && vrb < 32); \
-    spew(#op "\tvr%d,vr%d", vrt, vrb); \
-    return writeInst(PPC_##op | vrt << 21 | vrb << 11); \
+    MOZ_ASSERT(vrt < 32 && vrb < 32);                         \
+    spew(#op "\tvr%d,vr%d", vrt, vrb);                        \
+    return writeInst(PPC_##op | vrt << 21 | vrb << 11);       \
   }
-DEF_VMX_UNARY(vupkhsb) DEF_VMX_UNARY(vupklsb)
-DEF_VMX_UNARY(vupkhsh) DEF_VMX_UNARY(vupklsh)
-DEF_VMX_UNARY(vupkhsw) DEF_VMX_UNARY(vupklsw)
-// POWER9 per-lane integer negate. The VRA field holds the subop code
-// (6 for vnegw, 7 for vnegd) which is already baked into PPC_vneg{w,d}.
-DEF_VMX_UNARY(vnegw) DEF_VMX_UNARY(vnegd)
-DEF_VMX_UNARY(vpopcntb)
+                                        DEF_VMX_UNARY(vupkhsb) DEF_VMX_UNARY(
+                                            vupklsb) DEF_VMX_UNARY(vupkhsh)
+                                            DEF_VMX_UNARY(vupklsh)
+                                                DEF_VMX_UNARY(vupkhsw)
+                                                    DEF_VMX_UNARY(vupklsw)
+    // POWER9 per-lane integer negate. The VRA field holds the subop code
+    // (6 for vnegw, 7 for vnegd) which is already baked into PPC_vneg{w,d}.
+    DEF_VMX_UNARY(vnegw) DEF_VMX_UNARY(vnegd) DEF_VMX_UNARY(vpopcntb)
 #undef DEF_VMX_UNARY
 
-// POWER9 addpcis (DX-form). Computes rT = (CIA + 4) + (D << 16).
-// D is a 16-bit signed immediate, split across three instruction fields:
-//   d0 = bits 16..25 (10 bits, D[15:6])
-//   d1 = bits 11..15 (5 bits,  D[5:1])
-//   d2 = bit 31      (1 bit,   D[0])
-// Primary opcode 19, DX subop 2.
-BufferOffset Assembler::as_addpcis(Register rt, int16_t d) {
+    // POWER9 addpcis (DX-form). Computes rT = (CIA + 4) + (D << 16).
+    // D is a 16-bit signed immediate, split across three instruction fields:
+    //   d0 = bits 16..25 (10 bits, D[15:6])
+    //   d1 = bits 11..15 (5 bits,  D[5:1])
+    //   d2 = bit 31      (1 bit,   D[0])
+    // Primary opcode 19, DX subop 2.
+    BufferOffset Assembler::as_addpcis(Register rt, int16_t d) {
   spew("addpcis\t%s,%d", rt.name(), (int)d);
   uint32_t D = uint16_t(d);
   uint32_t inst = (19u << 26) | (uint32_t(rt.code()) << 21) |
@@ -1826,34 +1785,34 @@ BufferOffset Assembler::as_addpcis(Register rt, int16_t d) {
 }
 
 // VMX binary VX-form pack/merge (re-use DEF_VMX_VVV pattern).
-#define DEF_VMX_VVV(op) \
+#define DEF_VMX_VVV(op)                                                    \
   BufferOffset Assembler::as_##op(uint8_t vrt, uint8_t vra, uint8_t vrb) { \
-    MOZ_ASSERT(vrt < 32 && vra < 32 && vrb < 32); \
-    spew(#op "\tvr%d,vr%d,vr%d", vrt, vra, vrb); \
-    return writeInst(PPC_##op | vrt << 21 | vra << 16 | vrb << 11); \
+    MOZ_ASSERT(vrt < 32 && vra < 32 && vrb < 32);                          \
+    spew(#op "\tvr%d,vr%d,vr%d", vrt, vra, vrb);                           \
+    return writeInst(PPC_##op | vrt << 21 | vra << 16 | vrb << 11);        \
   }
-DEF_VMX_VVV(vpkshss) DEF_VMX_VVV(vpkswss)
-DEF_VMX_VVV(vpkshus) DEF_VMX_VVV(vpkswus)
-DEF_VMX_VVV(vpkuhum) DEF_VMX_VVV(vpkuwum)
-DEF_VMX_VVV(vmrghb) DEF_VMX_VVV(vmrghh) DEF_VMX_VVV(vmrghw)
-DEF_VMX_VVV(vmrglb) DEF_VMX_VVV(vmrglh) DEF_VMX_VVV(vmrglw)
-DEF_VMX_VVV(vmulesb) DEF_VMX_VVV(vmulosb)
-DEF_VMX_VVV(vmuleub) DEF_VMX_VVV(vmuloub)
-DEF_VMX_VVV(vmulesh) DEF_VMX_VVV(vmulosh)
-DEF_VMX_VVV(vmuleuh) DEF_VMX_VVV(vmulouh)
-DEF_VMX_VVV(vmulesw) DEF_VMX_VVV(vmulosw)
-DEF_VMX_VVV(vmuleuw) DEF_VMX_VVV(vmulouw)
+DEF_VMX_VVV(vpkshss)
+DEF_VMX_VVV(vpkswss) DEF_VMX_VVV(vpkshus) DEF_VMX_VVV(vpkswus)
+    DEF_VMX_VVV(vpkuhum) DEF_VMX_VVV(vpkuwum) DEF_VMX_VVV(vmrghb)
+        DEF_VMX_VVV(vmrghh) DEF_VMX_VVV(vmrghw) DEF_VMX_VVV(vmrglb)
+            DEF_VMX_VVV(vmrglh) DEF_VMX_VVV(vmrglw) DEF_VMX_VVV(vmulesb)
+                DEF_VMX_VVV(vmulosb) DEF_VMX_VVV(vmuleub) DEF_VMX_VVV(vmuloub)
+                    DEF_VMX_VVV(vmulesh) DEF_VMX_VVV(vmulosh)
+                        DEF_VMX_VVV(vmuleuh) DEF_VMX_VVV(vmulouh)
+                            DEF_VMX_VVV(vmulesw) DEF_VMX_VVV(vmulosw)
+                                DEF_VMX_VVV(vmuleuw) DEF_VMX_VVV(vmulouw)
 #undef DEF_VMX_VVV
 
-// vperm VA-form: (4<<26) | VRT<<21 | VRA<<16 | VRB<<11 | VRC<<6 | XO
-BufferOffset Assembler::as_vperm(uint8_t vrt, uint8_t vra, uint8_t vrb,
-                                 uint8_t vrc) {
+    // vperm VA-form: (4<<26) | VRT<<21 | VRA<<16 | VRB<<11 | VRC<<6 | XO
+    BufferOffset Assembler::as_vperm(uint8_t vrt, uint8_t vra, uint8_t vrb,
+                                     uint8_t vrc) {
   MOZ_ASSERT(vrt < 32 && vra < 32 && vrb < 32 && vrc < 32);
   spew("vperm\tvr%d,vr%d,vr%d,vr%d", vrt, vra, vrb, vrc);
   return writeInst(PPC_vperm | vrt << 21 | vra << 16 | vrb << 11 | vrc << 6);
 }
 
-// VA-form ternary VMX: (4<<26) | VRT<<21 | VRA<<16 | VRB<<11 | VRC<<6 | XO(6-bit)
+// VA-form ternary VMX: (4<<26) | VRT<<21 | VRA<<16 | VRB<<11 | VRC<<6 |
+// XO(6-bit)
 BufferOffset Assembler::as_vmladduhm(uint8_t vrt, uint8_t vra, uint8_t vrb,
                                      uint8_t vrc) {
   MOZ_ASSERT(vrt < 32 && vra < 32 && vrb < 32 && vrc < 32);
@@ -2250,8 +2209,8 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
   // bcl path, or relative to inst[0]+4 (addpcis target = CIA+4, which is the
   // address of inst[1]) for the addpcis path. Both conventions resolve to the
   // same value: (pool entry) − (loadAddr + 4).
-  int32_t displacement = (int32_t)((uint8_t*)constPoolAddr + index * 4 -
-                                   ((uint8_t*)loadAddr + 4));
+  int32_t displacement =
+      (int32_t)((uint8_t*)constPoolAddr + index * 4 - ((uint8_t*)loadAddr + 4));
 
   if (loadType == PoolLoadGPR64) {
     // DS-form ld requires 4-byte aligned offset and 16-bit signed range.
@@ -2262,8 +2221,8 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
     // [1] mflr rD
     inst[1] = PPC_mfspr | (destReg << 21) | PPC_SPR(spr_lr);
     // [2] ld rD, displacement(rD)
-    inst[2] = PPC_ld | (destReg << 21) | (destReg << 16) |
-              (displacement & 0xFFFC);
+    inst[2] =
+        PPC_ld | (destReg << 21) | (destReg << 16) | (displacement & 0xFFFC);
   } else if (loadType == PoolLoadFPR64 || loadType == PoolLoadFPR32) {
     // Two emission paths depending on micro-arch:
     //
@@ -2291,13 +2250,10 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
       MOZ_ASSERT(hi >= -32768 && hi <= 32767);
       // [0] addpcis r16, hi
       uint32_t Dhi = uint16_t(hi);
-      inst[0] = (19u << 26) | (baseReg << 21) |
-                ((Dhi >> 1) & 0x1F) << 16 |
-                ((Dhi >> 6) & 0x3FF) << 6 |
-                (2u << 1) | (Dhi & 1u);
+      inst[0] = (19u << 26) | (baseReg << 21) | ((Dhi >> 1) & 0x1F) << 16 |
+                ((Dhi >> 6) & 0x3FF) << 6 | (2u << 1) | (Dhi & 1u);
       // [1] lfd/lfs fD, lo(r16)
-      inst[1] = loadOp | (destReg << 21) | (baseReg << 16) |
-                (uint16_t(lo));
+      inst[1] = loadOp | (destReg << 21) | (baseReg << 16) | (uint16_t(lo));
       // [2] nop — reserves the third placeholder slot that the non-pool path
       // would have used. Keeps the emitted size identical to POWER8's stanza.
       inst[2] = NopInst;
@@ -2308,8 +2264,8 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
       // [1] mflr r16
       inst[1] = PPC_mfspr | (baseReg << 21) | PPC_SPR(spr_lr);
       // [2] lfd/lfs fD, displacement(r16)
-      inst[2] = loadOp | (destReg << 21) | (baseReg << 16) |
-                (displacement & 0xFFFF);
+      inst[2] =
+          loadOp | (destReg << 21) | (baseReg << 16) | (displacement & 0xFFFF);
     }
   } else if (loadType == PoolLoadSimd128) {
     // X-form lxvx/lxvd2x needs base register with pool entry address.
@@ -2325,8 +2281,8 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
     // [0] bcl 20,31,$+4
     inst[0] = PPC_bcl_always_plus4;
     inst[1] = PPC_mfspr | (baseReg << 21) | PPC_SPR(spr_lr);
-    inst[2] = PPC_addi | (baseReg << 21) | (baseReg << 16) |
-              (displacement & 0xFFFF);
+    inst[2] =
+        PPC_addi | (baseReg << 21) | (baseReg << 16) | (displacement & 0xFFFF);
     // Simd128 dest is in VR-namespace (encoding 32-63). Hint stores only
     // the low 5 bits (loadFromPoolSimd128 masks); we set TX unconditionally
     // since PoolLoadSimd128 always targets a Simd128.
@@ -2403,9 +2359,9 @@ void Assembler::WriteLoad64Instructions(Instruction* inst0, Register reg,
 
   // [6..7] .quad VALUE (store as two 32-bit words, little-endian order)
   Instruction* i6 = i5->next();
-  i6->setData((uint32_t)(value & 0xFFFFFFFF));       // low 32 at lower addr
+  i6->setData((uint32_t)(value & 0xFFFFFFFF));  // low 32 at lower addr
   Instruction* i7 = i6->next();
-  i7->setData((uint32_t)(value >> 32));               // high 32 at higher addr
+  i7->setData((uint32_t)(value >> 32));  // high 32 at higher addr
 }
 
 /* static */
@@ -2414,8 +2370,8 @@ uint64_t Assembler::ExtractLoad64Value(Instruction* inst0) {
   Instruction* i6 = inst0 + 6;
   Instruction* i7 = inst0 + 7;
 
-  uint64_t lo = (uint64_t)i6->encode();   // low 32 at lower addr
-  uint64_t hi = (uint64_t)i7->encode();   // high 32 at higher addr
+  uint64_t lo = (uint64_t)i6->encode();  // low 32 at lower addr
+  uint64_t hi = (uint64_t)i7->encode();  // high 32 at higher addr
   return (hi << 32) | lo;
 }
 
@@ -2431,8 +2387,8 @@ void Assembler::UpdateLoad64Value(Instruction* inst0, uint64_t value) {
   Instruction* i6 = inst0 + 6;
   Instruction* i7 = inst0 + 7;
 
-  i6->setData((uint32_t)(value & 0xFFFFFFFF));       // low 32 at lower addr
-  i7->setData((uint32_t)(value >> 32));               // high 32 at higher addr
+  i6->setData((uint32_t)(value & 0xFFFFFFFF));  // low 32 at lower addr
+  i7->setData((uint32_t)(value >> 32));         // high 32 at higher addr
 }
 
 // ========================================================================

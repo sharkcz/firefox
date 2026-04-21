@@ -3196,12 +3196,12 @@ FaultingCodeOffset MacroAssembler::storeUnalignedSimd128(
 //    helper. Safe to pass to any VMX/VSX instruction; the allocator never
 //    places a live v128 in VR0.
 //
-// 2. **Do NOT** hand-code `as_xxlor_vsr(33+, ...)` or otherwise write to
-//    VR1..VR31 without a Lowering temp. VR1..VR31 are allocatable; a live
-//    wasm v128 may be sitting in any of them. Phase 2.1 fixed ~94 sites
-//    that violated this; audit 2026-04-19 found 9 more stragglers
-//    (negInt*x*, extAddPairwise*, unsignedWidenHighInt32x4) that are now
-//    also fixed. Don't add new violations.
+// 2. **Do NOT** write to VR1..VR31 (= VSR33..VSR63) without a Lowering
+//    temp. VR1..VR31 are allocatable; a live wasm v128 may be sitting in
+//    any of them. Phase 2.1 fixed ~94 sites that violated this; audit
+//    2026-04-19 found 9 more stragglers (negInt*x*, extAddPairwise*,
+//    unsignedWidenHighInt32x4) that are now also fixed. Don't add new
+//    violations.
 //
 // 3. **Red-zone stash** (`storeUnalignedSimd128(reg, Address(SP, -16))` +
 //    `loadUnalignedSimd128(...)`) is the right tool when a helper genuinely
@@ -3242,7 +3242,7 @@ static void EmitVmxBinaryNot(MacroAssembler& masm, VmxBinaryFnT vmxOp,
                              FloatRegister dest) {
   vmxOp(static_cast<Assembler&>(masm), dest.encoding() & 31,
         lhs.encoding() & 31, rhs.encoding() & 31);
-  masm.as_xxlnor_vsr(dest.encoding(), dest.encoding(), dest.encoding());
+  masm.as_xxlnor(dest, dest, dest);
 }
 
 // Integer SIMD compare helper. VMX compare instructions produce all-ones
@@ -5195,10 +5195,7 @@ void MacroAssembler::rotateRightSimd128(FloatRegister src, FloatRegister dest,
   }
   // vsldoi VRT,VRA,VRB,SH: concatenate VRA||VRB, take bytes [SH..SH+15].
   // Rotate right by N = vsldoi(src, src, 16-N).
-  FloatRegister vr0 = ScratchSimd128Reg;
-  as_xxlor_vsr(32, src.encoding(), src.encoding());
-  as_vsldoi(vr0, vr0, vr0, 16 - shift);
-  as_xxlor_vsr(dest.encoding(), 32, 32);
+  as_vsldoi(dest, src, src, 16 - shift);
 }
 
 void MacroAssembler::mulInt64x2(FloatRegister lhs, FloatRegister rhs,
