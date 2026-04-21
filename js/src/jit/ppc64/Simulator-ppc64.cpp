@@ -3315,13 +3315,19 @@ void Simulator::decodeXForm(SimInstruction* instr) {
     // not forced-aligned (hardware may handle misaligned via sub-access
     // or alignment interrupt per impl).
     //
-    // Byte-order note: on real PPC64 LE hardware, lxvd2x/stxvd2x differ
-    // from lxvx/stxvx in per-DW byte ordering. The JIT brackets each
-    // stxvd2x with an xxpermdi-DM=2 to pre-swap halves so the net memory
-    // image matches natural LE element order. We implement all four as
-    // plain 16-byte memcpy because (a) our host is LE and (b) the JIT's
-    // xxpermdi compensates for any semantic mismatch — round-trips
-    // remain bit-identical.
+    // Byte-order note: lxvx/stxvx perform a natural 16-byte LE
+    // memcpy. lxvd2x/stxvd2x on real PPC64 LE hardware load/store
+    // doublewords in BE-pair order — i.e. lxvd2x places memory bytes
+    // 0-7 in the register's BE-DW0 (= LE bytes 8-15) and bytes 8-15
+    // in BE-DW1 (= LE bytes 0-7). The JIT brackets every wasm SIMD
+    // load/store with a compensating xxpermdi DM=2 so the net effect
+    // is a natural LE byte order. The constant pool emits the same
+    // lxvd2x + xxpermdi sequence (per PatchConstantPoolLoad) but
+    // assumes the hardware semantics, not a plain memcpy. So the sim
+    // must match real-hardware lxvd2x/stxvd2x semantics including the
+    // BE-DW byte order — otherwise the post-load xxpermdi unswaps
+    // bytes that were never swapped, and constant-pool Simd128 loads
+    // (e.g. shuffle masks) come out with halves transposed.
     case 268: {
       // lxvx: XT = MEM((RA|0)+RB, 16)
       uint64_t ea = XFormEA(this, instr);
@@ -3341,23 +3347,29 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       break;
     }
     case 844: {
-      // lxvd2x: XT = MEM((RA|0)+RB, 16). LE byte-order handled by
-      // the JIT's xxpermdi post-shuffle.
+      // lxvd2x: XT = MEM((RA|0)+RB, 16) with BE-DW byte ordering.
+      // Memory bytes 0-7 land in BE-DW0 (= LE bytes 8-15); memory
+      // bytes 8-15 land in BE-DW1 (= LE bytes 0-7).
       uint64_t ea = XFormEA(this, instr);
       int xt = int(instr->rtValue() | (instr->bit(0) << 5));
-      uint8_t buf[16];
-      memcpy(buf, reinterpret_cast<const void*>(ea), 16);
+      uint8_t mem[16], buf[16];
+      memcpy(mem, reinterpret_cast<const void*>(ea), 16);
+      memcpy(buf, mem + 8, 8);
+      memcpy(buf + 8, mem, 8);
       setVSR128(xt, buf);
       break;
     }
     case 972: {
-      // stxvd2x: MEM((RA|0)+RB, 16) = XS. LE byte-order handled by
-      // the JIT's xxpermdi pre-shuffle.
+      // stxvd2x: MEM((RA|0)+RB, 16) = XS with BE-DW byte ordering.
+      // Inverse of lxvd2x: register LE bytes 0-7 → memory bytes 8-15;
+      // LE bytes 8-15 → memory bytes 0-7.
       uint64_t ea = XFormEA(this, instr);
       int xs = int(instr->rtValue() | (instr->bit(0) << 5));
-      uint8_t buf[16];
+      uint8_t buf[16], mem[16];
       getVSR128(xs, buf);
-      memcpy(reinterpret_cast<void*>(ea), buf, 16);
+      memcpy(mem, buf + 8, 8);
+      memcpy(mem + 8, buf, 8);
+      memcpy(reinterpret_cast<void*>(ea), mem, 16);
       break;
     }
 
@@ -4562,6 +4574,46 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       (buf)[(i) * 8 + 7] = (uint8_t)(((uint64_t)(v) >> 56) & 0xFF);         \
     } while (0)
 
+  // --- VA-form pre-dispatch ---
+  //
+  // Power ISA v3.0B VA-form has a 6-bit XO at bits 26-31 and a 5-bit
+  // VRC at bits 21-25. decodeVMX's 11-bit XO mask conflates VRC with
+  // XO, so a plain `switch (xo)` over 11-bit values only matches when
+  // VRC == 0. Peel off the three VA-form ops actually used by the JIT
+  // (vmladduhm, vsel, vperm) before the main switch so any VRC value
+  // works. vsldoi (XO=44) is VX-form with SH at bits 22-25, not VA —
+  // handled in the switch below.
+  {
+    uint32_t va_xo = xo & 0x3Fu;
+    if (va_xo == 34 || va_xo == 42 || va_xo == 43) {
+      uint32_t vrc = (instr->instructionBits() >> 6) & 0x1F;
+      uint8_t cv[16];
+      getVRBytes(vrc, cv);
+      if (va_xo == 34) {
+        // vmladduhm VT,VA,VB,VC : VT = low16(VA*VB + VC)
+        for (int i = 0; i < 8; i++) {
+          uint16_t prod = LANE_U16(a, i) * LANE_U16(b, i);
+          SET_LANE_U16(r, i, prod + LANE_U16(cv, i));
+        }
+      } else if (va_xo == 42) {
+        // vsel VT,VA,VB,VC : VT[i] = (VC[i] & VB[i]) | (~VC[i] & VA[i])
+        for (int i = 0; i < 16; i++) {
+          r[i] = (uint8_t)((cv[i] & b[i]) | (~cv[i] & a[i]));
+        }
+      } else {
+        // vperm VT,VA,VB,VC per Power ISA v3.0B §6.8.2; empirical LE:
+        //   r[LE_i] = (VC[LE_i] < 16) ? VA[LE_(15-VC[i])]
+        //                             : VB[LE_(31-VC[i])]
+        for (int i = 0; i < 16; i++) {
+          uint8_t idx = cv[i] & 0x1F;
+          r[i] = (idx < 16) ? a[15 - idx] : b[31 - idx];
+        }
+      }
+      setVRBytes(vrt, r);
+      goto vmx_done;
+    }
+  }
+
   switch (xo) {
     // === Integer add (modulo) ===
     case 0:    // vaddubm
@@ -5085,40 +5137,59 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       setVRBytes(vrt, r); break;
 
     // === Merge (interleave) ===
-    case 12:   // vmrghb: take HI bytes (BE numbering) of A and B and zip
+    //
+    // Power ISA §6.9.3 defines vmrgh* / vmrgl* in BE numbering; the
+    // empirical LE storage behaviour (verified with inline asm on
+    // real PPC64LE hardware) is:
+    //   vmrgh* VT,VA,VB: for i in 0..N/2-1,
+    //     VT.lane_LE[2i]   = VB.lane_LE[(N/2) + i]
+    //     VT.lane_LE[2i+1] = VA.lane_LE[(N/2) + i]
+    //   vmrgl* VT,VA,VB: for i in 0..N/2-1,
+    //     VT.lane_LE[2i]   = VB.lane_LE[i]
+    //     VT.lane_LE[2i+1] = VA.lane_LE[i]
+    // i.e. the VB operand goes to the even result positions (reversed
+    // from what a naïve BE reading would suggest) and the "high" form
+    // selects the upper-half of LE storage.
+    //
+    // Previous implementation had both the operand order swapped AND
+    // the high/low halves swapped (consistent with each other, so
+    // JIT-only-visible ops that round-tripped through vmrg* happened
+    // to produce the right answer, but wasm-visible extmul exposed
+    // the bug).
+    case 12:   // vmrghb
       for (int i = 0; i < 8; i++) {
-        SET_LANE_U8(r, 2 * i, LANE_U8(a, i));
-        SET_LANE_U8(r, 2 * i + 1, LANE_U8(b, i));
+        SET_LANE_U8(r, 2 * i, LANE_U8(b, 8 + i));
+        SET_LANE_U8(r, 2 * i + 1, LANE_U8(a, 8 + i));
       }
       setVRBytes(vrt, r); break;
     case 76:   // vmrghh
       for (int i = 0; i < 4; i++) {
-        SET_LANE_U16(r, 2 * i, LANE_U16(a, i));
-        SET_LANE_U16(r, 2 * i + 1, LANE_U16(b, i));
+        SET_LANE_U16(r, 2 * i, LANE_U16(b, 4 + i));
+        SET_LANE_U16(r, 2 * i + 1, LANE_U16(a, 4 + i));
       }
       setVRBytes(vrt, r); break;
     case 140:  // vmrghw
       for (int i = 0; i < 2; i++) {
-        SET_LANE_U32(r, 2 * i, LANE_U32(a, i));
-        SET_LANE_U32(r, 2 * i + 1, LANE_U32(b, i));
+        SET_LANE_U32(r, 2 * i, LANE_U32(b, 2 + i));
+        SET_LANE_U32(r, 2 * i + 1, LANE_U32(a, 2 + i));
       }
       setVRBytes(vrt, r); break;
     case 268:  // vmrglb
       for (int i = 0; i < 8; i++) {
-        SET_LANE_U8(r, 2 * i, LANE_U8(a, 8 + i));
-        SET_LANE_U8(r, 2 * i + 1, LANE_U8(b, 8 + i));
+        SET_LANE_U8(r, 2 * i, LANE_U8(b, i));
+        SET_LANE_U8(r, 2 * i + 1, LANE_U8(a, i));
       }
       setVRBytes(vrt, r); break;
     case 332:  // vmrglh
       for (int i = 0; i < 4; i++) {
-        SET_LANE_U16(r, 2 * i, LANE_U16(a, 4 + i));
-        SET_LANE_U16(r, 2 * i + 1, LANE_U16(b, 4 + i));
+        SET_LANE_U16(r, 2 * i, LANE_U16(b, i));
+        SET_LANE_U16(r, 2 * i + 1, LANE_U16(a, i));
       }
       setVRBytes(vrt, r); break;
     case 396:  // vmrglw
       for (int i = 0; i < 2; i++) {
-        SET_LANE_U32(r, 2 * i, LANE_U32(a, 2 + i));
-        SET_LANE_U32(r, 2 * i + 1, LANE_U32(b, 2 + i));
+        SET_LANE_U32(r, 2 * i, LANE_U32(b, i));
+        SET_LANE_U32(r, 2 * i + 1, LANE_U32(a, i));
       }
       setVRBytes(vrt, r); break;
 
@@ -5209,28 +5280,10 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       }
       setVRBytes(vrt, r); break;
 
-    // === vmladduhm (VA-form, 4-arg): VRT = (VRA*VRB + VRC) low halfword ===
-    case 34: {
-      uint32_t vrc = (instr->instructionBits() >> 6) & 0x1F;
-      uint8_t cv[16];
-      getVRBytes(vrc, cv);
-      for (int i = 0; i < 8; i++) {
-        uint16_t prod = LANE_U16(a, i) * LANE_U16(b, i);
-        SET_LANE_U16(r, i, prod + LANE_U16(cv, i));
-      }
-      setVRBytes(vrt, r); break;
-    }
-
-    // === vsel (VA-form): VRT[i] = (VRC[i] & VRB[i]) | (~VRC[i] & VRA[i]) ===
-    case 42: {
-      uint32_t vrc = (instr->instructionBits() >> 6) & 0x1F;
-      uint8_t cv[16];
-      getVRBytes(vrc, cv);
-      for (int i = 0; i < 16; i++) {
-        r[i] = (uint8_t)((cv[i] & b[i]) | (~cv[i] & a[i]));
-      }
-      setVRBytes(vrt, r); break;
-    }
+    // VA-form ops vmladduhm (XO=34), vsel (XO=42), vperm (XO=43) are
+    // peeled off in the pre-dispatch above (see "VA-form pre-dispatch"
+    // comment near the top of this function), since the 11-bit XO
+    // mask conflates VRC into the case label.
 
     // === Unpack high signed (BE-numbering = LE indices 8..15) ===
     // vupkhsb: VRT[i] = sign_extend_to_16(VRA[i+0..7]). On LE storage with
@@ -5397,24 +5450,6 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       setVRBytes(vrt, r); break;
     }
 
-    // === vperm: r[i] = (b[i].lo nibble selects from concat(VRA,VRB))[0..31] ===
-    case 43: {
-      uint8_t c[16];
-      getVRBytes(vrt, c);  // VRC (from rcValue, i.e. bits 6..10) — but VA-form's VRC is at bits 21..25, NOT VRT. Special: vperm is VA-form.
-      // VA-form: VRT(6..10), VRA(11..15), VRB(16..20), VRC(21..25).
-      // The XO is at bits 26..31 (6 bits) — but we matched on the 11-bit XO
-      // mask, which collapses to xo in {43, 47}. Re-extract VRC properly:
-      uint32_t vrc = (instr->instructionBits() >> 6) & 0x1F;
-      uint8_t cv[16];
-      getVRBytes(vrc, cv);
-      uint8_t cat[32];
-      memcpy(cat, a, 16);
-      memcpy(cat + 16, b, 16);
-      for (int i = 0; i < 16; i++) {
-        r[i] = cat[cv[i] & 0x1F];
-      }
-      setVRBytes(vrt, r); break;
-    }
 
     default:
       MOZ_CRASH_UNSAFE_PRINTF(
@@ -5422,6 +5457,7 @@ void Simulator::decodeVMX(SimInstruction* instr) {
           instr->instructionBits());
   }
 
+vmx_done:
   #undef LANE_U8
   #undef LANE_S8
   #undef LANE_U16
@@ -5434,6 +5470,7 @@ void Simulator::decodeVMX(SimInstruction* instr) {
   #undef SET_LANE_U16
   #undef SET_LANE_U32
   #undef SET_LANE_U64
+  ;  // empty stmt for label
 }
 
 // -----------------------------------------------------------------------------
