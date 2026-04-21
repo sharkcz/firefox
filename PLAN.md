@@ -61,9 +61,8 @@ Not real gaps.
 5. **`movePtr(ImmWord)` constant-pool routing** — would save ~2 insns/call on P9; payoff smaller than FP constants.
 6. **POWER10 stubs** — `HasPOWER10()` detection, `paddi`/`pld`/`plxv` fast paths. Hardware-gated.
 7. **POWER8 hardware acquisition** (or QEMU-power8 CI lane) — closes the test gap `MOZ_PPC64_FORCE_POWER8=1` doesn't cover.
-8. **Phase 2.2 cleanup** — delete the now-unused `as_xxlor_vsr` / `as_xxpermdi_vsr` / `as_xxlxor_vsr` helpers.
-9. **Upstream submission** — squash commits into reviewable patch series.
-10. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
+8. **Upstream submission** — squash commits into reviewable patch series.
+9. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
 
 ---
 
@@ -156,6 +155,7 @@ assembler-helper algebra it's inverting.
 
 ## Recent work (2026-04-21)
 
+- **Phase 2.2 SIMD helper cleanup**. Deleted the four `_vsr` assembler wrappers (`as_xxlor_vsr`, `as_xxlxor_vsr`, `as_xxlnor_vsr`, `as_xxpermdi_vsr`) and the `XX3FormVSR` shim — introduced 2026-04-14 as VSR-addressing workarounds back when Simd128 lived in FPR namespace, made obsolete when Phase 2 moved Simd128 into VR namespace. Last 3 callers also cleaned up: `rotateRightSimd128` collapses a 3-instruction VR0-staging sequence into a single `as_vsldoi(dest, src, src, 16-shift)`; `EmitVmxBinaryNot` uses the plain `as_xxlnor`. Closes PLAN.md deferred item #8. P9 + P8-forced wasm/ 6080/6080; jstests 54,398/54,419 (21 pre-existing JSPI failures, unchanged).
 - **MED audit item #4 fixed — `branchAdd32`/`Sub32`/`Mul32` Overflow scratch usage**. The three Overflow paths were reading/writing `SecondScratchReg` (r12) directly while the caller may also have acquired it via `UseScratchRegisterScope`. Converted all three to acquire scratches through the scope; `branchMul32` now acquires two. No miscompile in the wild — the MED was a brittleness concern — but the fix is the right hygiene. P9 + P8-forced `wasm/` suite clean (6080/6080 each).
 - **MED audit item #5 evaluated — NOT a real hazard, left unchanged**. Initially attempted a 16-byte-aligned rewrite of `pushReturnAddress`/`popReturnAddress` and `EmitPreBarrier`; this broke `wasm::Frame` FP-chain unwinding (assertion `PushedRetAddr == masm.currentOffset() - *entry` at `WasmFrameIter.cpp:758`). Root cause: `wasm::Frame` is exactly 16 bytes (callerFP + returnAddress) and `GenerateCallablePrologue` *requires* `pushReturnAddress` to decrement SP by exactly 8 — the second 8-byte push of `FramePointer` completes the 16-byte frame. Any padding here detaches the FP chain. The 8-byte intermediate misalignment between the two pushes is identical to the pattern ARM64/LoongArch use for their equivalents and is never observed by a C call. Reverted; added an explanatory comment at the top of `pushReturnAddress`.
 
@@ -209,7 +209,7 @@ Full detail in git log; short version for future pool work:
 
 **Phase 2.0a revert lesson (commit `f87bb89e7a`):** attempted to land the `PushRegsInMask` refactor (single `stxvx` vs `stfd + xxpermdi + stfd`) as a NOOP precursor. Broke 4 bailout tests. Root cause: old layout has a hidden invariant — for any FP-encoded register K, the first 8 bytes of its 16-byte Push-frame slot are interpretable as a scalar Double (= what `stfd` would write). `BailoutStack` relies on this cross-kind read. `stxvx` puts LE element 0 at offset 0, which is the wrong half for the cross-kind read. The refactor HAS to land atomically with the encoding switch so Simd128 lives in physically-distinct registers. 2.0a in isolation is unsafe.
 
-**What's left (Phase 2.2):** delete `as_xxlor_vsr`, `as_xxpermdi_vsr`, `as_xxlxor_vsr` — no longer called. Low priority.
+**Phase 2.2 shipped 2026-04-21:** deleted `as_xxlor_vsr`, `as_xxlxor_vsr`, `as_xxlnor_vsr`, `as_xxpermdi_vsr` and the `XX3FormVSR` shim. `rotateRightSimd128` no longer stages through VR0 (replaced 3 instructions with a single `as_vsldoi`); `EmitVmxBinaryNot` uses `as_xxlnor` directly. P9 + P8-forced wasm/ jit-tests 6080/6080; full jstests 54,398/54,419 (the 21 failures are all `wasm/jsapi/jspi/*` — JSPI is feature-gated, unrelated to this cleanup).
 
 ---
 
