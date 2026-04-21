@@ -92,9 +92,55 @@ the simulator modeled only 32 FPRs (no VR namespace) and had no decoder
 for the VMX/VSX vector memory ops. Every single JIT entry crashed on the
 very first prologue instruction.
 
-**Current state: 98.31 % (13,363 / 13,593).** Surpassed the remembered
-peak by ~1,000 tests through 8 incremental commits, each ISA-cross-checked
-against Power ISA v3.0B and the assembler's encoder helpers.
+**Current state after Phase B: 98.31 % (13,363 / 13,593).** Surpassed the
+remembered peak by ~1,000 tests through 8 incremental commits, each
+ISA-cross-checked against Power ISA v3.0B and the assembler's encoder
+helpers.
+
+**Current state after Phase C (2026-04-21 evening): 99.6 % on the
+expanded `--jitflags=ion` matrix (22,542 / 22,627 = 22,542 passes,
+85 failures).** Closed an additional 229 failures with five more
+empirically-driven fixes:
+- frim/frip XO label swap (every wasm f32.floor/f64.floor was actually
+  computing ceil and vice versa).
+- ELFv2 single-precision register layout: getFpuRegisterFloat /
+  setFpuRegisterFloat used raw 4-byte reinterpret instead of the
+  ABI-required double-promoted form, so every libm callout taking or
+  returning a float saw garbage.
+- mtfsb0/mtfsb1 case labels swapped (38 ↔ 70) AND the FPSCR layout
+  was inconsistent between mtfsb0 (high half) and mcrfs/mtfsfi/mffs
+  (low half). Standardised on the low-half layout that mffs/mcrfs
+  expect.
+- VXCVI exception bit was never set by fctid* / fctiw* on out-of-range
+  or NaN inputs, so the wasm out-of-range trap sequence
+  `mtfsb0 23; fctidz; mfvsrd; mcrfs cr0,5; bt SO,trap` never fired.
+- NaN-payload preservation across f32↔f64 conversions
+  (lfs/stfs/lfsx/stfsx/xscvspdp/xscvdpsp + the call-redirect helpers).
+  Plain `(double)f` casts on the ARM64 host quieted sNaN, breaking
+  every wasm test that loads a constant sNaN bit pattern. Explicit
+  bit-pattern transformation preserves payloads; `xscvdpsp` and `frsp`
+  additionally force the f32 quiet bit per Power ISA v3.0B and the
+  wasm spec for f32.demote_f64.
+- ELFv2 FP-arg shadow GPR slot was missing from the call-redirect
+  dispatch generator, so e.g. `NumberBigIntCompare(double, BigInt*)`
+  read its BigInt* arg from r3 (which holds the double's bit pattern
+  shadow) instead of r4 — segfaulting in the C callee. Verified
+  empirically by disassembling the C function on real PPC64.
+
+The remaining 85 failures break down:
+- 18 `wasm/ppc64-extmul-alias` + `wasm/ppc64-argon2-tiering` — these
+  use wasm SIMD types but the simulator build has `ENABLE_WASM_SIMD=0`.
+  Fix requires enabling SIMD in the simulator (separate effort).
+- 8 `wasm/atomicity.js` — the test setup itself requires functional
+  wasm threads, which the simulator can't provide.
+- 9 `wasm/profiling.js` + 9 `wasm/ion-error-throw.js` + 9
+  `wasm/ion-error-ool.js` + 9 `wasm/ion-lazy-tables.js` + 7
+  `wasm/regress/ion-callerfp-tag.js` + 6
+  `wasm/ref-types/externref-global-postbarrier.js` — all SIGSEGV
+  without an unimplemented-instruction message (state corruption from
+  a semantic bug in an existing handler). Need per-instruction tracing
+  to localise.
+- ~10 misc smaller categories.
 
 ### Phase A — unblock JIT entry (restored to 90.0 %)
 
@@ -130,14 +176,15 @@ against Power ISA v3.0B and the assembler's encoder helpers.
 fixes (mtvsrd GPR-field, sradi XO constants, sub-word atomics) were
 simulator bugs that predated Phase 2, not new-op additions.
 
-### Remaining 230 failures
+### Phase C — bigger-payoff per fix (to 22,542 / 22,627)
 
-| Count | Category | Needs |
+| Step | Commit | What |
 |---|---|---|
-| 53 | SIGSEGV without MOZ_Crash — state corruption from a semantic bug | Instruction-level tracing (each sample runs fine; the bug is in an existing handler producing subtly wrong state that surfaces later as a bad-addr memory access) |
-| 42 | wasm spec-harness assertion (`got true` mismatches) | Wasm runtime semantic debugging, not simulator |
-| 16 | `CompileError: bad type` in ppc64-extmul-alias / ppc64-argon2-tiering | Side effect of `ENABLE_WASM_SIMD=0` on the simulator build — the test wasm uses SIMD types the runtime rejects |
-| ~120 | Various wasm tests with wrong-value assertions | Wasm semantic debugging |
+| 1 | `23f83f21c3` | frim/frip swap + getFpuRegisterFloat ELFv2 layout. +125 tests. |
+| 2 | `bf3abf554f` | mtfsb0/mtfsb1 swap + FPSCR low-half layout + VXCVI on fctid*/fctiw*. +16 tests. |
+| 3 | `2eb0c61746` | Refine VXCVI rule for unsigned trunc (negative-but-rounds-to-zero is valid). |
+| 4 | `d0f0555ed0` | NaN-preserving f32↔f64 throughout (lfs/stfs/xscvspdp/xscvdpsp/frsp + call-redirect helpers). xscvdpsp/frsp additionally force the quiet bit per Power ISA. Tighter trunc range checks (round/trunc the value first, then range-check; closes a precision gap at the INT32 boundary). |
+| 5 | `9366ea425b` | ELFv2 FP-arg shadow GPR slot in the call-redirect dispatch. Verified by disassembling NumberBigIntCompare on real PPC64. +7 tests. |
 
 ### Methodology
 
