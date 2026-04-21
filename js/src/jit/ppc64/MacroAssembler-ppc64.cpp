@@ -217,8 +217,8 @@ CodeOffset MacroAssemblerPPC64Compat::toggledCall(JitCode* target,
   Register scratch = temps.Acquire();
   // stanza(8) + mtctr/bctrl(2) = 10 instructions.
   m_buffer.enterNoPool(10);
-  BufferOffset boLoad = emitLoad64Stanza(scratch,
-                                         (uint64_t)uintptr_t(target->raw()));
+  BufferOffset boLoad =
+      emitLoad64Stanza(scratch, (uint64_t)uintptr_t(target->raw()));
   CodeOffset offset(boLoad.getOffset());
   addPendingJump(boLoad, ImmPtr(target->raw()), RelocationKind::JITCODE);
   if (enabled) {
@@ -562,8 +562,8 @@ CodeOffset MacroAssembler::call(Label* label) {
     }
     // Long call to bound label: stanza(8) + mtctr + bctrl = 10 instructions.
     m_buffer.enterNoPool(10);
-    BufferOffset bo = emitLoad64Stanza(SecondScratchReg,
-                                       LabelBase::INVALID_OFFSET);
+    BufferOffset bo =
+        emitLoad64Stanza(SecondScratchReg, LabelBase::INVALID_OFFSET);
     xs_mtctr(SecondScratchReg);
     as_bctr(LinkB);
     m_buffer.leaveNoPool();
@@ -789,6 +789,15 @@ void MacroAssembler::patchNearAddressMove(CodeLocationLabel loc,
 }
 
 // Return address operations (link register architectures).
+//
+// Note: these MUST decrement SP by exactly 8 bytes. wasm::Frame is 16 bytes
+// (callerFP_ + returnAddress_) and GenerateCallablePrologue pairs this with
+// push(FramePointer) to match that layout exactly — a 16-byte decrement here
+// would insert 8 bytes of padding and break FP-chain unwinding. The 8-byte
+// intermediate misalignment between this save and the following push(FP) is
+// never observed by a C call (no intervening transition), and any caller that
+// does make a C call after pushReturnAddress routes through
+// setupUnalignedABICall which re-aligns.
 void MacroAssembler::pushReturnAddress() {
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
@@ -2223,11 +2232,13 @@ static void CompareExchange(MacroAssembler& masm,
     return;
   }
 
-  // Sub-word (1 or 2 byte) compare-exchange via native lbarx/lharx + stbcx./sthcx.
-  // POWER7+ (well below our POWER8 baseline). Replaces the prior round-down-to-word
-  // + mask + RMW dance. lXarx zero-extends the loaded byte/half; stXcx. stores only
-  // the low 8/16 bits of RS, so no pre-masking is needed on the store side.
-  // offsetTemp / maskTemp are still allocated by the lowering but unused here.
+  // Sub-word (1 or 2 byte) compare-exchange via native lbarx/lharx +
+  // stbcx./sthcx. POWER7+ (well below our POWER8 baseline). Replaces the prior
+  // round-down-to-word
+  // + mask + RMW dance. lXarx zero-extends the loaded byte/half; stXcx. stores
+  // only the low 8/16 bits of RS, so no pre-masking is needed on the store
+  // side. offsetTemp / maskTemp are still allocated by the lowering but unused
+  // here.
   (void)offsetTemp;
   (void)maskTemp;
 
