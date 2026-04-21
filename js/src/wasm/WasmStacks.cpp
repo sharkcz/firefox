@@ -444,8 +444,12 @@ void ContStackSize::compute() {
                          ContStackMinJitStackSize, ContStackMaxJitStackSize),
               pageSize);
   headerSize = RoundUp(sizeof(ContStack), pageSize);
-  totalSize = topGuardSize + ContStackRedZoneSize + jitStackSize +
-              bottomGuardSize + headerSize;
+  // Round the red zone up to a page multiple so that the start of the jit
+  // stack (and hence the bottom guard page) lands on a page boundary. On
+  // 4K-page platforms ContStackRedZoneSize (32K) is already aligned; on
+  // PPC64LE where pages are 64K this rounds 32K up to 64K.
+  totalSize = topGuardSize + RoundUp(ContStackRedZoneSize, pageSize) +
+              jitStackSize + bottomGuardSize + headerSize;
 
   // Assert we can't overflow when multiplying our size by capacity. Assume
   // 32-bit integers to be conservative.
@@ -467,7 +471,8 @@ void ContStack::init(ContStackArena* arena, uintptr_t allocationBase,
   uintptr_t topGuardPagePhysicalStart = allocationBase;
   uintptr_t topGuardPagePhysicalEnd = allocationBase + topGuardPageSize;
   uintptr_t redZonePhysicalStart = topGuardPagePhysicalEnd;
-  uintptr_t jitStackPhysicalStart = redZonePhysicalStart + ContStackRedZoneSize;
+  uintptr_t jitStackPhysicalStart =
+      redZonePhysicalStart + RoundUp(ContStackRedZoneSize, pageSize);
   uintptr_t jitStackPhysicalEnd = jitStackPhysicalStart + jitStackSize;
   uintptr_t bottomGuardPagePhysicalStart = jitStackPhysicalEnd;
   uintptr_t headerPhysicalStart =

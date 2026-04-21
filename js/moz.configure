@@ -744,6 +744,7 @@ def default_wasm_jspi(
         "arm",
         "loongarch64",
         "mips64",
+        "ppc64",
         "riscv64",
     ):
         return True
@@ -788,12 +789,13 @@ def wasm_jspi(value, jit_enabled, simulator, no_experimental, target):
         "arm",
         "loongarch64",
         "mips64",
+        "ppc64",
         "riscv64",
     ):
         return True
 
     die(
-        "--enable-wasm-jspi only possible when targeting the x86_64/x86/arm64/arm/loongarch64/mips64/riscv64 jits"
+        "--enable-wasm-jspi only possible when targeting the x86_64/x86/arm64/arm/loongarch64/mips64/ppc64/riscv64 jits"
     )
 
 
