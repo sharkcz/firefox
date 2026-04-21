@@ -4054,23 +4054,34 @@ void Simulator::decodeFP(SimInstruction* instr) {
         break;
       }
       case 942: {
-        // fctidu: convert double to uint64 (current rounding)
+        // fctidu: convert double to uint64 (current rounding).
+        // Per Power ISA v3.0B §4.6.7.4: VXCVI is signaled when source is
+        // NaN, ±Inf, or the rounded value is outside [0, 2^64-1]. Notably,
+        // a negative source whose rounded value is 0 (e.g. -0.4 in RN, or
+        // any value in (-1, 0) in RZ) is NOT invalid.
         double frb = getFpuRegisterDouble(rb);
         uint64_t result;
         bool invalid = false;
-        if (std::isnan(frb) || frb < 0.0) {
+        if (std::isnan(frb)) {
           result = 0;
           invalid = true;
         } else if (frb >= -2.0 * (double)INT64_MIN /* 2^64 */) {
           result = UINT64_MAX;
           invalid = true;
         } else {
+          double rounded;
           switch (FPSCR_ & kFPSCRRNMask) {
-            case RN: result = (uint64_t)llrint(frb); break;
-            case RZ: result = (uint64_t)frb; break;
-            case RP: result = (uint64_t)ceil(frb); break;
-            case RM: result = (uint64_t)floor(frb); break;
-            default: result = (uint64_t)frb; break;
+            case RN: rounded = nearbyint(frb); break;
+            case RZ: rounded = trunc(frb); break;
+            case RP: rounded = ceil(frb); break;
+            case RM: rounded = floor(frb); break;
+            default: rounded = trunc(frb); break;
+          }
+          if (rounded < 0.0) {
+            result = 0;
+            invalid = true;
+          } else {
+            result = (uint64_t)rounded;
           }
         }
         if (invalid) FPSCR_ |= (1ULL << 8);  /* VXCVI: PPC bit 23 in low-half layout */
@@ -4078,18 +4089,26 @@ void Simulator::decodeFP(SimInstruction* instr) {
         break;
       }
       case 943: {
-        // fctiduz: convert double to uint64 (round toward zero)
+        // fctiduz: convert double to uint64 (round toward zero).
+        // Same VXCVI rule as fctidu but rounding is fixed to truncate
+        // toward zero. Source in (-1, 0) truncates to 0 — VALID.
         double frb = getFpuRegisterDouble(rb);
         uint64_t result;
         bool invalid = false;
-        if (std::isnan(frb) || frb < 0.0) {
+        if (std::isnan(frb)) {
           result = 0;
           invalid = true;
         } else if (frb >= -2.0 * (double)INT64_MIN /* 2^64 */) {
           result = UINT64_MAX;
           invalid = true;
+        } else if (frb <= -1.0) {
+          // Truncated value is negative — invalid for unsigned.
+          result = 0;
+          invalid = true;
         } else {
-          result = (uint64_t)frb;
+          // Source is in (-1, 2^64); truncation toward zero yields a value
+          // in [0, 2^64).
+          result = (uint64_t)trunc(frb);
         }
         if (invalid) FPSCR_ |= (1ULL << 8);  /* VXCVI: PPC bit 23 in low-half layout */
         setFpuRegister(rt, I64(result));
@@ -4142,23 +4161,32 @@ void Simulator::decodeFP(SimInstruction* instr) {
         break;
       }
       case 142: {
-        // fctiwu: convert double to uint32 (current rounding)
+        // fctiwu: convert double to uint32 (current rounding). See fctidu
+        // (XO=942) for the VXCVI rule — a negative source whose rounded
+        // value is 0 is NOT invalid.
         double frb = getFpuRegisterDouble(rb);
         uint32_t result;
         bool invalid = false;
-        if (std::isnan(frb) || frb < 0.0) {
+        if (std::isnan(frb)) {
           result = 0;
           invalid = true;
         } else if (frb >= (double)UINT32_MAX + 1.0) {
           result = UINT32_MAX;
           invalid = true;
         } else {
+          double rounded;
           switch (FPSCR_ & kFPSCRRNMask) {
-            case RN: result = (uint32_t)lrint(frb); break;
-            case RZ: result = (uint32_t)frb; break;
-            case RP: result = (uint32_t)ceil(frb); break;
-            case RM: result = (uint32_t)floor(frb); break;
-            default: result = (uint32_t)frb; break;
+            case RN: rounded = nearbyint(frb); break;
+            case RZ: rounded = trunc(frb); break;
+            case RP: rounded = ceil(frb); break;
+            case RM: rounded = floor(frb); break;
+            default: rounded = trunc(frb); break;
+          }
+          if (rounded < 0.0) {
+            result = 0;
+            invalid = true;
+          } else {
+            result = (uint32_t)rounded;
           }
         }
         if (invalid) FPSCR_ |= (1ULL << 8);  /* VXCVI: PPC bit 23 in low-half layout */
@@ -4166,18 +4194,22 @@ void Simulator::decodeFP(SimInstruction* instr) {
         break;
       }
       case 143: {
-        // fctiwuz: convert double to uint32 (round toward zero)
+        // fctiwuz: convert double to uint32 (round toward zero).
+        // Source in (-1, 0) truncates to 0 — VALID.
         double frb = getFpuRegisterDouble(rb);
         uint32_t result;
         bool invalid = false;
-        if (std::isnan(frb) || frb < 0.0) {
+        if (std::isnan(frb)) {
           result = 0;
           invalid = true;
         } else if (frb >= (double)UINT32_MAX + 1.0) {
           result = UINT32_MAX;
           invalid = true;
+        } else if (frb <= -1.0) {
+          result = 0;
+          invalid = true;
         } else {
-          result = (uint32_t)frb;
+          result = (uint32_t)trunc(frb);
         }
         if (invalid) FPSCR_ |= (1ULL << 8);  /* VXCVI: PPC bit 23 in low-half layout */
         setFpuRegister(rt, (int64_t)(uint64_t)result);
