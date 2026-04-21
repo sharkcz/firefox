@@ -4712,6 +4712,139 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       setVRBytes(vrt, r); break;
     }
 
+    // === vmule/vmulo* (multiply even/odd lanes, widening) ===
+    // Per ISA: vmule* takes the even-numbered (BE) lanes, multiplies, and
+    // produces 2x-wide results. On LE storage, "even BE lane i" of an
+    // N-byte element corresponds to LE lane (N_lanes/2 + i) for some
+    // mappings. The wasm SIMD lowering has been verified empirically on
+    // real PPC64; here we implement per ISA.
+    case 264: { // vmulesb: signed even byte → halfword (8 results)
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U16(r, i,
+                     (int16_t)LANE_S8(a, 2 * i + 1) *
+                     (int16_t)LANE_S8(b, 2 * i + 1));
+      }
+      setVRBytes(vrt, r); break;
+    }
+    case 200: { // vmuleub: unsigned even byte → halfword
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U16(r, i,
+                     (uint16_t)LANE_U8(a, 2 * i + 1) *
+                     (uint16_t)LANE_U8(b, 2 * i + 1));
+      }
+      setVRBytes(vrt, r); break;
+    }
+    case 328: { // vmulesh: signed even halfword → word
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U32(r, i,
+                     (int32_t)LANE_S16(a, 2 * i + 1) *
+                     (int32_t)LANE_S16(b, 2 * i + 1));
+      }
+      setVRBytes(vrt, r); break;
+    }
+    case 72: { // vmuleuh: unsigned even halfword → word
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U32(r, i,
+                     (uint32_t)LANE_U16(a, 2 * i + 1) *
+                     (uint32_t)LANE_U16(b, 2 * i + 1));
+      }
+      setVRBytes(vrt, r); break;
+    }
+    case 392: { // vmulesw: signed even word → dword (POWER8)
+      for (int i = 0; i < 2; i++) {
+        SET_LANE_U64(r, i,
+                     (int64_t)LANE_S32(a, 2 * i + 1) *
+                     (int64_t)LANE_S32(b, 2 * i + 1));
+      }
+      setVRBytes(vrt, r); break;
+    }
+    case 136: { // vmuleuw: unsigned even word → dword (POWER8)
+      for (int i = 0; i < 2; i++) {
+        SET_LANE_U64(r, i,
+                     (uint64_t)LANE_U32(a, 2 * i + 1) *
+                     (uint64_t)LANE_U32(b, 2 * i + 1));
+      }
+      setVRBytes(vrt, r); break;
+    }
+    case 776: { // vmulosb: signed odd byte
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U16(r, i,
+                     (int16_t)LANE_S8(a, 2 * i) *
+                     (int16_t)LANE_S8(b, 2 * i));
+      }
+      setVRBytes(vrt, r); break;
+    }
+    case 712: { // vmuloub: unsigned odd byte (XO=0x2C8 = 712)
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U16(r, i,
+                     (uint16_t)LANE_U8(a, 2 * i) *
+                     (uint16_t)LANE_U8(b, 2 * i));
+      }
+      setVRBytes(vrt, r); break;
+    }
+    case 840: { // vmulosh: signed odd halfword (XO=0x348)
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U32(r, i,
+                     (int32_t)LANE_S16(a, 2 * i) *
+                     (int32_t)LANE_S16(b, 2 * i));
+      }
+      setVRBytes(vrt, r); break;
+    }
+    case 584: { // vmulouh: unsigned odd halfword
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U32(r, i,
+                     (uint32_t)LANE_U16(a, 2 * i) *
+                     (uint32_t)LANE_U16(b, 2 * i));
+      }
+      setVRBytes(vrt, r); break;
+    }
+    case 904: { // vmulosw: signed odd word
+      for (int i = 0; i < 2; i++) {
+        SET_LANE_U64(r, i,
+                     (int64_t)LANE_S32(a, 2 * i) *
+                     (int64_t)LANE_S32(b, 2 * i));
+      }
+      setVRBytes(vrt, r); break;
+    }
+    case 648: { // vmulouw: unsigned odd word
+      for (int i = 0; i < 2; i++) {
+        SET_LANE_U64(r, i,
+                     (uint64_t)LANE_U32(a, 2 * i) *
+                     (uint64_t)LANE_U32(b, 2 * i));
+      }
+      setVRBytes(vrt, r); break;
+    }
+
+    // === Per-lane rotate left (vrl{b,h,w,d}) ===
+    case 4:    // vrlb
+      for (int i = 0; i < 16; i++) {
+        uint8_t v = LANE_U8(a, i);
+        uint32_t s = LANE_U8(b, i) & 7;
+        SET_LANE_U8(r, i, (uint8_t)((v << s) | (v >> ((8 - s) & 7))));
+      }
+      setVRBytes(vrt, r); break;
+    case 68:   // vrlh
+      for (int i = 0; i < 8; i++) {
+        uint16_t v = LANE_U16(a, i);
+        uint32_t s = LANE_U16(b, i) & 15;
+        SET_LANE_U16(r, i, (uint16_t)((v << s) | (v >> ((16 - s) & 15))));
+      }
+      setVRBytes(vrt, r); break;
+    case 132:  // vrlw
+      for (int i = 0; i < 4; i++) {
+        uint32_t v = LANE_U32(a, i);
+        uint32_t s = LANE_U32(b, i) & 31;
+        SET_LANE_U32(r, i, (v << s) | (v >> ((32 - s) & 31)));
+      }
+      setVRBytes(vrt, r); break;
+    case 196:  // vrld
+      for (int i = 0; i < 2; i++) {
+        uint64_t v = LANE_U64(a, i);
+        uint32_t s = LANE_U64(b, i) & 63;
+        SET_LANE_U64(r, i, (v << s) | (v >> ((64 - s) & 63)));
+      }
+      setVRBytes(vrt, r); break;
+
     // === Min / Max signed ===
     case 258:  // vmaxsb
       for (int i = 0; i < 16; i++) {
@@ -5405,6 +5538,135 @@ void Simulator::decodeVSX(SimInstruction* instr) {
           case 170: result[i] = a | (uint8_t)~b;    break;  // xxlorc
           case 178: result[i] = (uint8_t)~(a & b);  break;  // xxlnand
           case 186: result[i] = (uint8_t)~(a ^ b);  break;  // xxleqv
+        }
+      }
+      setVSR128(xt, result);
+      break;
+    }
+
+    // === XX2-form: xxspltw (splat word from VRB[UIM] to all 4 lanes) ===
+    case 164: case 165: {  // xxspltw, with TX bit
+      int xt = int(rt | (instr->bit(0) << 5));
+      int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
+      uint32_t uim = (instr->instructionBits() >> 16) & 0x3;
+      uint8_t bb[16], result[16];
+      getVSR128(xb, bb);
+      uint32_t word = (uint32_t)bb[uim * 4] |
+                      ((uint32_t)bb[uim * 4 + 1] << 8) |
+                      ((uint32_t)bb[uim * 4 + 2] << 16) |
+                      ((uint32_t)bb[uim * 4 + 3] << 24);
+      for (int i = 0; i < 4; i++) {
+        result[i * 4]     = (uint8_t)(word & 0xFF);
+        result[i * 4 + 1] = (uint8_t)((word >> 8) & 0xFF);
+        result[i * 4 + 2] = (uint8_t)((word >> 16) & 0xFF);
+        result[i * 4 + 3] = (uint8_t)((word >> 24) & 0xFF);
+      }
+      setVSR128(xt, result);
+      break;
+    }
+
+    // === XX2-form: xvabssp / xvabsdp (vector absolute value) ===
+    case 408: case 409: case 410: case 411: {  // xvabssp + AX/BX bits
+      int xt = int(rt | (instr->bit(0) << 5));
+      int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
+      uint8_t bb[16], result[16];
+      getVSR128(xb, bb);
+      for (int i = 0; i < 4; i++) {
+        uint32_t bits = (uint32_t)bb[i * 4] |
+                        ((uint32_t)bb[i * 4 + 1] << 8) |
+                        ((uint32_t)bb[i * 4 + 2] << 16) |
+                        ((uint32_t)bb[i * 4 + 3] << 24);
+        bits &= 0x7FFFFFFFu;  // clear sign bit
+        result[i * 4]     = (uint8_t)(bits & 0xFF);
+        result[i * 4 + 1] = (uint8_t)((bits >> 8) & 0xFF);
+        result[i * 4 + 2] = (uint8_t)((bits >> 16) & 0xFF);
+        result[i * 4 + 3] = (uint8_t)((bits >> 24) & 0xFF);
+      }
+      setVSR128(xt, result);
+      break;
+    }
+    case 472: case 473: case 474: {            // xvabsdp (475 used by xxbrd)
+      int xt = int(rt | (instr->bit(0) << 5));
+      int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
+      uint8_t bb[16], result[16];
+      getVSR128(xb, bb);
+      for (int i = 0; i < 2; i++) {
+        uint64_t bits = 0;
+        for (int k = 0; k < 8; k++) bits |= ((uint64_t)bb[i * 8 + k]) << (k * 8);
+        bits &= 0x7FFFFFFFFFFFFFFFULL;
+        for (int k = 0; k < 8; k++) result[i * 8 + k] = (uint8_t)((bits >> (k * 8)) & 0xFF);
+      }
+      setVSR128(xt, result);
+      break;
+    }
+
+    // === XX3-form vector float compare (eq, gt, ge) ===
+    // The wasm SIMD compares emit these and use the result as a bitmask.
+    // Per Power ISA: result is all-1s for true lanes, all-0s for false
+    // (for the non-recording form; bit 0 of XO selects record form which
+    // we don't model — wasm doesn't read CR6 here).
+    case 134: case 135: case 136: case 137:    // xvcmpeqsp (XO=67 + AX/BX/Rc)
+    case 198: case 199: case 200: case 201:    // xvcmpeqdp (XO=99)
+    case 166: case 167: case 168: case 169:    // xvcmpgtsp (XO=83)
+    case 230: case 231: case 232: case 233:    // xvcmpgtdp (XO=115)
+    case 150: case 151: case 152:              // xvcmpgesp (XO=75) — 153 used by xvsqrtsp, omit; xvcmpgesp with TX bit set won't reach here
+    case 214: case 215: case 216: {            // xvcmpgedp (XO=107) — 217 omitted (xvsqrtdp)
+      // Note: 153 / 217 conflict with xvsqrtsp / xvsqrtdp above (those are
+      // already handled in the prior switch arm). Falling here means the
+      // op is one of the compares.
+      int xt = int(rt | (instr->bit(0) << 5));
+      uint32_t ra = instr->raValue();
+      int xa = int(ra | ((instr->instructionBits() >> 2) & 1) << 5);
+      int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
+      uint8_t ab[16], bb[16], result[16];
+      getVSR128(xa, ab);
+      getVSR128(xb, bb);
+      uint32_t op8 = xo >> 1;  // canonical 8-bit XO
+      bool isF32 = (op8 == 67 || op8 == 83 || op8 == 75);
+      bool isEq  = (op8 == 67 || op8 == 99);
+      bool isGt  = (op8 == 83 || op8 == 115);
+      bool isGe  = (op8 == 75 || op8 == 107);
+      (void)isGe;
+      auto cmpF32 = [&](int i) -> bool {
+        uint32_t aBits = (uint32_t)ab[i * 4] |
+                         ((uint32_t)ab[i * 4 + 1] << 8) |
+                         ((uint32_t)ab[i * 4 + 2] << 16) |
+                         ((uint32_t)ab[i * 4 + 3] << 24);
+        uint32_t bBits = (uint32_t)bb[i * 4] |
+                         ((uint32_t)bb[i * 4 + 1] << 8) |
+                         ((uint32_t)bb[i * 4 + 2] << 16) |
+                         ((uint32_t)bb[i * 4 + 3] << 24);
+        float fa, fb;
+        memcpy(&fa, &aBits, sizeof(fa));
+        memcpy(&fb, &bBits, sizeof(fb));
+        if (isEq) return fa == fb;
+        if (isGt) return fa > fb;
+        return fa >= fb;
+      };
+      auto cmpF64 = [&](int i) -> bool {
+        uint64_t aBits = 0, bBits = 0;
+        for (int k = 0; k < 8; k++) aBits |= ((uint64_t)ab[i * 8 + k]) << (k * 8);
+        for (int k = 0; k < 8; k++) bBits |= ((uint64_t)bb[i * 8 + k]) << (k * 8);
+        double fa, fb;
+        memcpy(&fa, &aBits, sizeof(fa));
+        memcpy(&fb, &bBits, sizeof(fb));
+        if (isEq) return fa == fb;
+        if (isGt) return fa > fb;
+        return fa >= fb;
+      };
+      if (isF32) {
+        for (int i = 0; i < 4; i++) {
+          uint32_t mask = cmpF32(i) ? 0xFFFFFFFFu : 0;
+          for (int k = 0; k < 4; k++) {
+            result[i * 4 + k] = (uint8_t)((mask >> (k * 8)) & 0xFF);
+          }
+        }
+      } else {
+        for (int i = 0; i < 2; i++) {
+          uint64_t mask = cmpF64(i) ? UINT64_MAX : 0;
+          for (int k = 0; k < 8; k++) {
+            result[i * 8 + k] = (uint8_t)((mask >> (k * 8)) & 0xFF);
+          }
         }
       }
       setVSR128(xt, result);
