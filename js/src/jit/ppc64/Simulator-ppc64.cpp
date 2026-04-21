@@ -1092,6 +1092,51 @@ void Simulator::setFpuRegisterWord(int fpureg, int32_t value) {
   *pword = value;
 }
 
+// Promote f32 → f64 preserving NaN payload, like PPC64's `lfs` and
+// `xscvspdpn`. The plain C cast `(double)f32_nan` is permitted by the
+// standard to quiet a signaling NaN, which on x86/ARM hosts visibly
+// transforms 0x7FA00000 (sNaN) into a qNaN such as 0x7FE00000 — breaking
+// every wasm test that loads a constant sNaN bit pattern. Manually
+// reconstruct the f64 NaN with the same sign + payload (payload shifted
+// left by 29 to fill the wider mantissa).
+static double promoteFloatPreservingNaN(float f) {
+  uint32_t bits;
+  memcpy(&bits, &f, sizeof(bits));
+  if ((bits & 0x7F800000u) == 0x7F800000u && (bits & 0x007FFFFFu) != 0u) {
+    uint64_t sign = uint64_t(bits >> 31) & 1u;
+    uint64_t payload = uint64_t(bits & 0x007FFFFFu);
+    uint64_t dbits = (sign << 63) | (uint64_t(0x7FFu) << 52) | (payload << 29);
+    double d;
+    memcpy(&d, &dbits, sizeof(d));
+    return d;
+  }
+  return (double)f;
+}
+
+// Demote f64 → f32 preserving NaN payload (non-signaling: matches PPC64
+// `stfs` / `xscvdpspn`, and wasm `lfs`-equivalent stores). Truncates the
+// lower 29 bits of the f64 payload (those bits cannot be represented in
+// the narrower f32 mantissa); if the truncation would yield a payload of
+// zero (which would degrade the NaN to an Infinity), force the LSB so
+// the result is still a NaN. This intentionally does NOT set the quiet
+// bit — that's the job of the explicit-quieting op `xscvdpsp` and
+// f32.demote_f64's wasm-level lowering.
+static float demoteDoublePreservingNaN(double d) {
+  uint64_t bits;
+  memcpy(&bits, &d, sizeof(bits));
+  if ((bits & 0x7FF0000000000000ULL) == 0x7FF0000000000000ULL &&
+      (bits & 0x000FFFFFFFFFFFFFULL) != 0) {
+    uint32_t sign = uint32_t(bits >> 63) & 1u;
+    uint32_t payload = uint32_t((bits >> 29) & 0x007FFFFFu);
+    if (payload == 0) payload = 1;
+    uint32_t fbits = (sign << 31) | 0x7F800000u | payload;
+    float f;
+    memcpy(&f, &fbits, sizeof(f));
+    return f;
+  }
+  return (float)d;
+}
+
 void Simulator::setFpuRegisterFloat(int fpureg, float value) {
   MOZ_ASSERT((fpureg >= 0) &&
              (fpureg < Simulator::FPURegister::kNumFPURegisters));
@@ -1099,8 +1144,9 @@ void Simulator::setFpuRegisterFloat(int fpureg, float value) {
   // double-precision representation. Promote and store the full 8 bytes,
   // not just the low 4. (Otherwise the upper 4 bytes are stale, matching
   // the layout that fctid/fcfid/lfd would read but NOT what the JIT and
-  // the C ABI expect for a 'float' parameter.)
-  double promoted = (double)value;
+  // the C ABI expect for a 'float' parameter.) Use the NaN-preserving
+  // helper so a signaling-NaN return value isn't quieted into a qNaN.
+  double promoted = promoteFloatPreservingNaN(value);
   memcpy(&FPUregisters_[fpureg], &promoted, sizeof(promoted));
 }
 
@@ -1134,10 +1180,11 @@ float Simulator::getFpuRegisterFloat(int fpureg) const {
   // ELFv2 ABI: single-precision values are passed/returned in FPRs as their
   // double-precision representation. Read the full 8 bytes as double, then
   // narrow to float — matching the `frsp` the C callee would do, and matching
-  // what real PPC64 hardware sees when the FPR was loaded via `lfs`.
+  // what real PPC64 hardware sees when the FPR was loaded via `lfs`. Use the
+  // NaN-preserving helper so a signaling-NaN parameter isn't quieted.
   double promoted;
   memcpy(&promoted, &FPUregisters_[fpureg], sizeof(promoted));
-  return (float)promoted;
+  return demoteDoublePreservingNaN(promoted);
 }
 
 double Simulator::getFpuRegisterDouble(int fpureg) const {
@@ -1991,17 +2038,18 @@ void Simulator::decodeDFormLoad(SimInstruction* instr) {
       break;
     }
     case 48: {
-      // lfs: load float single, widen to double in FPR
+      // lfs: load float single, widen to double in FPR (NaN-preserving;
+      // matches Power ISA `lfs` which uses xscvspdpn semantics)
       if (handleWasmSegFault(ea, 4)) break;
       float val = *reinterpret_cast<float*>(ea);
-      setFpuRegisterDouble(rt, (double)val);
+      setFpuRegisterDouble(rt, promoteFloatPreservingNaN(val));
       break;
     }
     case 49: {
       // lfsu
       if (handleWasmSegFault(ea, 4)) break;
       float val = *reinterpret_cast<float*>(ea);
-      setFpuRegisterDouble(rt, (double)val);
+      setFpuRegisterDouble(rt, promoteFloatPreservingNaN(val));
       setRegister(instr->raValue(), ea);
       break;
     }
@@ -2078,9 +2126,10 @@ void Simulator::decodeDFormStore(SimInstruction* instr) {
       setRegister(instr->raValue(), ea);
       break;
     case 52: {
-      // stfs: convert double in FPR to single and store
+      // stfs: convert double in FPR to single and store (NaN-preserving;
+      // matches Power ISA `stfs` which uses xscvdpspn semantics)
       double dval = getFpuRegisterDouble(rs);
-      float fval = (float)dval;
+      float fval = demoteDoublePreservingNaN(dval);
       if (handleWasmSegFault(ea, 4)) break;
       *reinterpret_cast<float*>(ea) = fval;
       LLBit_ = false;
@@ -2089,7 +2138,7 @@ void Simulator::decodeDFormStore(SimInstruction* instr) {
     case 53: {
       // stfsu
       double dval = getFpuRegisterDouble(rs);
-      float fval = (float)dval;
+      float fval = demoteDoublePreservingNaN(dval);
       if (handleWasmSegFault(ea, 4)) break;
       *reinterpret_cast<float*>(ea) = fval;
       LLBit_ = false;
@@ -2926,11 +2975,11 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       break;
     }
     case 535: {
-      // lfsx: load float single indexed, widen to double
+      // lfsx: load float single indexed, widen to double (NaN-preserving)
       uint64_t ea = XFormEA(this, instr);
       if (!handleWasmSegFault(ea, 4)) {
         float val = *reinterpret_cast<float*>(ea);
-        setFpuRegisterDouble(rt, (double)val);
+        setFpuRegisterDouble(rt, promoteFloatPreservingNaN(val));
       }
       break;
     }
@@ -3013,10 +3062,10 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       break;
     }
     case 663: {
-      // stfsx: store float single indexed
+      // stfsx: store float single indexed (NaN-preserving)
       uint64_t ea = XFormEA(this, instr);
       if (!handleWasmSegFault(ea, 4)) {
-        float fval = (float)getFpuRegisterDouble(rt);
+        float fval = demoteDoublePreservingNaN(getFpuRegisterDouble(rt));
         *reinterpret_cast<float*>(ea) = fval;
         LLBit_ = false;
       }
@@ -4115,24 +4164,34 @@ void Simulator::decodeFP(SimInstruction* instr) {
         break;
       }
       case 14: {
-        // fctiw: convert double to int32 (current rounding)
+        // fctiw: convert double to int32 (current rounding).
+        // Invalid range: rounded value < INT32_MIN or > INT32_MAX. The
+        // double-precision boundary on the negative side is INT32_MIN-1 =
+        // -2^31-1 = -2147483649.0 (exactly representable; doubles in
+        // (-2^31-1, -2^31) all round-to-nearest to -2^31 which is valid).
         double frb = getFpuRegisterDouble(rb);
         int32_t result;
         bool invalid = false;
         if (std::isnan(frb)) {
           result = INT32_MIN;
           invalid = true;
-        } else if (frb >= (double)INT32_MAX + 1.0 ||
-                   frb < (double)INT32_MIN) {
-          result = (frb < 0) ? INT32_MIN : INT32_MAX;
-          invalid = true;
         } else {
+          double rounded;
           switch (FPSCR_ & kFPSCRRNMask) {
-            case RN: result = (int32_t)lrint(frb); break;
-            case RZ: result = (int32_t)frb; break;
-            case RP: result = (int32_t)ceil(frb); break;
-            case RM: result = (int32_t)floor(frb); break;
-            default: result = (int32_t)frb; break;
+            case RN: rounded = nearbyint(frb); break;
+            case RZ: rounded = trunc(frb); break;
+            case RP: rounded = ceil(frb); break;
+            case RM: rounded = floor(frb); break;
+            default: rounded = trunc(frb); break;
+          }
+          if (rounded > (double)INT32_MAX) {
+            result = INT32_MAX;
+            invalid = true;
+          } else if (rounded < (double)INT32_MIN) {
+            result = INT32_MIN;
+            invalid = true;
+          } else {
+            result = (int32_t)rounded;
           }
         }
         if (invalid) FPSCR_ |= (1ULL << 8);  /* VXCVI: PPC bit 23 in low-half layout */
@@ -4140,38 +4199,41 @@ void Simulator::decodeFP(SimInstruction* instr) {
         break;
       }
       case 15: {
-        // fctiwz: convert double to int32 (round toward zero)
+        // fctiwz: convert double to int32 (round toward zero).
+        // Truncation of a value in (-2^31-1, INT32_MIN) toward zero gives
+        // INT32_MIN — valid. Only `frb <= -2^31-1` (i.e. `frb < INT32_MIN-1+1`
+        // = `frb < -2147483648` ... wait, simplest: check truncated value in
+        // range AFTER truncation.)
         double frb = getFpuRegisterDouble(rb);
         int32_t result;
         bool invalid = false;
         if (std::isnan(frb)) {
           result = INT32_MIN;
           invalid = true;
-        } else if (frb >= (double)INT32_MAX + 1.0) {
-          result = INT32_MAX;
-          invalid = true;
-        } else if (frb < (double)INT32_MIN) {
-          result = INT32_MIN;
-          invalid = true;
         } else {
-          result = (int32_t)frb;
+          double truncated = trunc(frb);
+          if (truncated > (double)INT32_MAX) {
+            result = INT32_MAX;
+            invalid = true;
+          } else if (truncated < (double)INT32_MIN) {
+            result = INT32_MIN;
+            invalid = true;
+          } else {
+            result = (int32_t)truncated;
+          }
         }
         if (invalid) FPSCR_ |= (1ULL << 8);  /* VXCVI: PPC bit 23 in low-half layout */
         setFpuRegister(rt, (int64_t)result);
         break;
       }
       case 142: {
-        // fctiwu: convert double to uint32 (current rounding). See fctidu
-        // (XO=942) for the VXCVI rule — a negative source whose rounded
-        // value is 0 is NOT invalid.
+        // fctiwu: convert double to uint32 (current rounding). The check is
+        // on the ROUNDED value: VXCVI iff rounded < 0 or rounded > UINT32_MAX.
         double frb = getFpuRegisterDouble(rb);
         uint32_t result;
         bool invalid = false;
         if (std::isnan(frb)) {
           result = 0;
-          invalid = true;
-        } else if (frb >= (double)UINT32_MAX + 1.0) {
-          result = UINT32_MAX;
           invalid = true;
         } else {
           double rounded;
@@ -4184,6 +4246,9 @@ void Simulator::decodeFP(SimInstruction* instr) {
           }
           if (rounded < 0.0) {
             result = 0;
+            invalid = true;
+          } else if (rounded > (double)UINT32_MAX) {
+            result = UINT32_MAX;
             invalid = true;
           } else {
             result = (uint32_t)rounded;
@@ -4202,14 +4267,17 @@ void Simulator::decodeFP(SimInstruction* instr) {
         if (std::isnan(frb)) {
           result = 0;
           invalid = true;
-        } else if (frb >= (double)UINT32_MAX + 1.0) {
-          result = UINT32_MAX;
-          invalid = true;
-        } else if (frb <= -1.0) {
-          result = 0;
-          invalid = true;
         } else {
-          result = (uint32_t)trunc(frb);
+          double truncated = trunc(frb);
+          if (truncated > (double)UINT32_MAX) {
+            result = UINT32_MAX;
+            invalid = true;
+          } else if (truncated < 0.0) {
+            result = 0;
+            invalid = true;
+          } else {
+            result = (uint32_t)truncated;
+          }
         }
         if (invalid) FPSCR_ |= (1ULL << 8);  /* VXCVI: PPC bit 23 in low-half layout */
         setFpuRegister(rt, (int64_t)(uint64_t)result);
@@ -4228,10 +4296,20 @@ void Simulator::decodeFP(SimInstruction* instr) {
         break;
       }
       case 12: {
-        // frsp: round double to single precision
+        // frsp: round double to single precision (then re-extend in FPR).
+        // Per Power ISA v3.0B §4.6.5: sNaN inputs are quieted (the result
+        // payload MSB is set). wasm f32.demote_f64 lowers to this op when
+        // not using xscvdpsp directly.
         double frb = getFpuRegisterDouble(rb);
-        float result = (float)frb;
-        setFpuRegisterDouble(rt, (double)result);
+        float result = demoteDoublePreservingNaN(frb);
+        uint32_t fbits;
+        memcpy(&fbits, &result, sizeof(fbits));
+        if ((fbits & 0x7F800000u) == 0x7F800000u &&
+            (fbits & 0x007FFFFFu) != 0) {
+          fbits |= 0x00400000u;
+          memcpy(&result, &fbits, sizeof(result));
+        }
+        setFpuRegisterDouble(rt, promoteFloatPreservingNaN(result));
         break;
       }
       case 392: {
@@ -4425,16 +4503,28 @@ void Simulator::decodeVSX(SimInstruction* instr) {
 
   switch (xo) {
     case 265: {
-      // xscvdpsp: convert double to single (result in high word)
+      // xscvdpsp: convert double to single (result in high word).
+      // Per Power ISA v3.0B: this is the "signaling" form — sNaN inputs
+      // are quieted by setting the MSB of the result's payload (and would
+      // signal VXSNAN). Wasm `f32.demote_f64` lowers to this op; the
+      // wasm spec also requires the result NaN to have the quiet bit set.
       double frb = getFpuRegisterDouble(rb);
-      float result = (float)frb;
-      setFpuRegisterDouble(rt, (double)result);
+      float result = demoteDoublePreservingNaN(frb);
+      // Force quiet bit (MSB of f32 payload) on any NaN result.
+      uint32_t fbits;
+      memcpy(&fbits, &result, sizeof(fbits));
+      if ((fbits & 0x7F800000u) == 0x7F800000u && (fbits & 0x007FFFFFu) != 0) {
+        fbits |= 0x00400000u;
+        memcpy(&result, &fbits, sizeof(result));
+      }
+      setFpuRegisterDouble(rt, promoteFloatPreservingNaN(result));
       break;
     }
     case 267: {
-      // xscvdpspn: same as xscvdpsp but non-signaling
+      // xscvdpspn: same as xscvdpsp but non-signaling. Stores raw single
+      // bits in the high word of the destination VSR.
       double frb = getFpuRegisterDouble(rb);
-      float result = (float)frb;
+      float result = demoteDoublePreservingNaN(frb);
       uint32_t fbits;
       memcpy(&fbits, &result, sizeof(fbits));
       uint64_t val = ((uint64_t)fbits << 32);
@@ -4442,21 +4532,21 @@ void Simulator::decodeVSX(SimInstruction* instr) {
       break;
     }
     case 329: {
-      // xscvspdp: convert single to double
+      // xscvspdp: convert single to double. NaN-preserving.
       uint64_t raw = U64(getFpuRegister(rb));
       uint32_t fbits = (uint32_t)(raw >> 32);
       float fval;
       memcpy(&fval, &fbits, sizeof(fval));
-      setFpuRegisterDouble(rt, (double)fval);
+      setFpuRegisterDouble(rt, promoteFloatPreservingNaN(fval));
       break;
     }
     case 331: {
-      // xscvspdpn: same but non-signaling
+      // xscvspdpn: same but non-signaling. NaN-preserving.
       uint64_t raw = U64(getFpuRegister(rb));
       uint32_t fbits = (uint32_t)(raw >> 32);
       float fval;
       memcpy(&fval, &fbits, sizeof(fval));
-      setFpuRegisterDouble(rt, (double)fval);
+      setFpuRegisterDouble(rt, promoteFloatPreservingNaN(fval));
       break;
     }
     case 475: {
