@@ -3285,24 +3285,28 @@ void Simulator::decodeXForm(SimInstruction* instr) {
     case 103: {
       // lvx: VRT = MEM(EA & ~0xF, 16 bytes)
       uint64_t ea = XFormEA(this, instr) & ~uint64_t(0xF);
+      if (handleWasmSegFault(ea, 16)) break;
       memcpy(VRregisters_[rt], reinterpret_cast<const void*>(ea), 16);
       break;
     }
     case 231: {
       // stvx: MEM(EA & ~0xF, 16 bytes) = VRS
       uint64_t ea = XFormEA(this, instr) & ~uint64_t(0xF);
+      if (handleWasmSegFault(ea, 16)) break;
       memcpy(reinterpret_cast<void*>(ea), VRregisters_[rt], 16);
       break;
     }
     case 359: {
       // lvxl: semantically identical to lvx
       uint64_t ea = XFormEA(this, instr) & ~uint64_t(0xF);
+      if (handleWasmSegFault(ea, 16)) break;
       memcpy(VRregisters_[rt], reinterpret_cast<const void*>(ea), 16);
       break;
     }
     case 487: {
       // stvxl: semantically identical to stvx
       uint64_t ea = XFormEA(this, instr) & ~uint64_t(0xF);
+      if (handleWasmSegFault(ea, 16)) break;
       memcpy(reinterpret_cast<void*>(ea), VRregisters_[rt], 16);
       break;
     }
@@ -3331,6 +3335,7 @@ void Simulator::decodeXForm(SimInstruction* instr) {
     case 268: {
       // lxvx: XT = MEM((RA|0)+RB, 16)
       uint64_t ea = XFormEA(this, instr);
+      if (handleWasmSegFault(ea, 16)) break;
       int xt = int(instr->rtValue() | (instr->bit(0) << 5));
       uint8_t buf[16];
       memcpy(buf, reinterpret_cast<const void*>(ea), 16);
@@ -3340,6 +3345,7 @@ void Simulator::decodeXForm(SimInstruction* instr) {
     case 396: {
       // stxvx: MEM((RA|0)+RB, 16) = XS
       uint64_t ea = XFormEA(this, instr);
+      if (handleWasmSegFault(ea, 16)) break;
       int xs = int(instr->rtValue() | (instr->bit(0) << 5));
       uint8_t buf[16];
       getVSR128(xs, buf);
@@ -3351,6 +3357,7 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       // Memory bytes 0-7 land in BE-DW0 (= LE bytes 8-15); memory
       // bytes 8-15 land in BE-DW1 (= LE bytes 0-7).
       uint64_t ea = XFormEA(this, instr);
+      if (handleWasmSegFault(ea, 16)) break;
       int xt = int(instr->rtValue() | (instr->bit(0) << 5));
       uint8_t mem[16], buf[16];
       memcpy(mem, reinterpret_cast<const void*>(ea), 16);
@@ -3364,6 +3371,7 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       // Inverse of lxvd2x: register LE bytes 0-7 → memory bytes 8-15;
       // LE bytes 8-15 → memory bytes 0-7.
       uint64_t ea = XFormEA(this, instr);
+      if (handleWasmSegFault(ea, 16)) break;
       int xs = int(instr->rtValue() | (instr->bit(0) << 5));
       uint8_t buf[16], mem[16];
       getVSR128(xs, buf);
