@@ -1095,7 +1095,13 @@ void Simulator::setFpuRegisterWord(int fpureg, int32_t value) {
 void Simulator::setFpuRegisterFloat(int fpureg, float value) {
   MOZ_ASSERT((fpureg >= 0) &&
              (fpureg < Simulator::FPURegister::kNumFPURegisters));
-  *mozilla::BitwiseCast<float*>(&FPUregisters_[fpureg]) = value;
+  // ELFv2 ABI: single-precision values in FPRs are stored as their
+  // double-precision representation. Promote and store the full 8 bytes,
+  // not just the low 4. (Otherwise the upper 4 bytes are stale, matching
+  // the layout that fctid/fcfid/lfd would read but NOT what the JIT and
+  // the C ABI expect for a 'float' parameter.)
+  double promoted = (double)value;
+  memcpy(&FPUregisters_[fpureg], &promoted, sizeof(promoted));
 }
 
 void Simulator::setFpuRegisterDouble(int fpureg, double value) {
@@ -1125,7 +1131,13 @@ int32_t Simulator::getFpuRegisterSignedWord(int fpureg) const {
 float Simulator::getFpuRegisterFloat(int fpureg) const {
   MOZ_ASSERT((fpureg >= 0) &&
              (fpureg < Simulator::FPURegister::kNumFPURegisters));
-  return *mozilla::BitwiseCast<float*>(&FPUregisters_[fpureg]);
+  // ELFv2 ABI: single-precision values are passed/returned in FPRs as their
+  // double-precision representation. Read the full 8 bytes as double, then
+  // narrow to float — matching the `frsp` the C callee would do, and matching
+  // what real PPC64 hardware sees when the FPR was loaded via `lfs`.
+  double promoted;
+  memcpy(&promoted, &FPUregisters_[fpureg], sizeof(promoted));
+  return (float)promoted;
 }
 
 double Simulator::getFpuRegisterDouble(int fpureg) const {
@@ -4153,15 +4165,17 @@ void Simulator::decodeFP(SimInstruction* instr) {
         break;
       }
       case 456: {
-        // frim: round toward -infinity
+        // frip: round toward +infinity (ceil).
+        // Power ISA v3.0B §4.6.7: Floating Round to Integer, XO=456.
         double frb = getFpuRegisterDouble(rb);
-        setFpuRegisterDouble(rt, floor(frb));
+        setFpuRegisterDouble(rt, ceil(frb));
         break;
       }
       case 488: {
-        // frip: round toward +infinity
+        // frim: round toward -infinity (floor).
+        // Power ISA v3.0B §4.6.7: Floating Round to Integer, XO=488.
         double frb = getFpuRegisterDouble(rb);
-        setFpuRegisterDouble(rt, ceil(frb));
+        setFpuRegisterDouble(rt, floor(frb));
         break;
       }
       case 583: {
