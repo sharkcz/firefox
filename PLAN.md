@@ -202,6 +202,25 @@ assembler-helper algebra it's inverting.
 
 ---
 
+## Recent work (2026-04-22)
+
+- **Simulator Phase D — wasm/simd jit-tests on the ARM64 host** (commits `4a7128b6c1`, `0926551047`, `e15034d1e2`).
+  Baseline once SIMD was enabled in the sim: **136 / 191 wasm/simd configs passing** (55 fail). Closed 35 of the 55, ending at **171 / 191 (20 fail)**.
+  Each fix encoding-verified against Power ISA v3.0B AND empirically against real PPC64LE hardware via `as -mppc64 -mlittle` + `objdump -Mpower9` and inline-asm test programs on `tle@192.168.1.247`.
+  Bugs found in the existing decodeVMX/decodeVSX (mostly pre-existing simulator gaps, exposed once `ENABLE_WASM_SIMD=1` made these handlers reachable):
+    1. `xvcmpgt*` and `xvcmpge*` outer case labels AND `isGt`/`isGe` inner booleans were swapped (the JIT emits XO8=75 for `xvcmpgtsp` and XO8=83 for `xvcmpgesp`; sim had it reversed). Every SIMD gt/ge comparison was computing the wrong relation.
+    2. `xvsqrt{sp,dp}` outer cases used XO9 153/217 (which are actually `xvrspiz`/`xvrdpiz`); real `xvsqrtsp/dp` XO9 = 139/203. Sqrt was unreachable; the trunc-toward-zero slot ran sqrt semantics.
+    3. `xv{min,max}{sp,dp}` returned the NaN operand when either input was NaN; Power ISA says return the non-NaN operand. Closes `bug1946618.js`.
+    4. `xxsel` (XX4-form) had no handler at all. Peeled off before the 9-bit XO switch since XC varies freely; verified `bits(5,4)==3` has no collision with any XX2/XX3 op the JIT emits.
+    5. XX2-form ops missing entirely: `xvneg{sp,dp}`, `xvrspi{p,z,m,c}`, `xvrdpi{p,z,m,c}`, `xvcvspsxws/uxws`, `xvcvsxwsp/uxwsp`. Added.
+    6. XX3-form FMA ops missing entirely: `xvmadda{sp,dp}`, `xvnmsuba{sp,dp}`. Use `std::fma` for IEEE-correct single rounding.
+    7. `vcmp*.` (record form) didn't write CR6 (LT iff all lanes true, EQ iff none). The `i{N}xM.all_true` lowering reads CR6.EQ via `mfocrf cr6 + rlwinm`, so all_true was always 0 — broke `select.js` and `cmp-bitselect.js`.
+    8. `vmule*` and `vmulo*` outer case labels were all swapped — every wasm extmul produced lane-pair-swapped halfwords.
+    9. `vmrgh*`/`vmrgl*` had operand order REVERSED and high/low half SWAPPED relative to PPC64LE hardware. (Old loops used LE-naive interleaving; real HW puts VB at even result positions and selects the upper-half of LE storage for vmrgh.)
+   10. `vperm` only matched VRC=0 (the 11-bit XO mask conflated VA-form's VRC field), and the byte indexing was a plain `cat[idx]` whereas hardware does a BE-byte select that maps to LE-byte (15-idx) of A or (31-idx) of B. Peeled VA-form ops (`vmladduhm`, `vsel`, `vperm`) into a pre-dispatch above the main switch.
+   11. `lxvd2x`/`stxvd2x` did a plain 16-byte memcpy. Real PPC64LE hardware loads memory bytes 0-7 into BE-DW0 (= LE bytes 8-15) and bytes 8-15 into BE-DW1 (= LE bytes 0-7). Round-trips through `xxpermdi DM=2` happened to cancel, but constant-pool Simd128 loads (e.g. shuffle masks) came out with halves transposed because the post-load xxpermdi unswapped bytes that were never swapped. Fixed by performing the BE-DW swap inside lxvd2x/stxvd2x to match real-hardware semantics.
+  Remaining 20 failures = ad-hack-extra + relaxed-fma (a handful of value-mismatch edges still under investigation), ad-hack + simd-partial-oob-store (SIGSEGV; sim has no signal handler for wasm OOB traps — orthogonal effort, not in this round).
+
 ## Recent work (2026-04-21)
 
 - **JSPI enabled** (commit `456f8cf17b`). Two-file change: `js/moz.configure` adds `ppc64` to the `wasm_jspi` whitelists; `WasmStacks.cpp::ContStack::allocate` rounds `ContRedZoneSize` (32 KiB) up to a page-size multiple so the bottom guard page lands on a page boundary under PPC64LE's 64 KiB pages. Without the round-up, `gc::ProtectPages` trips `MOZ_RELEASE_ASSERT(length % pageSize == 0)` at `Memory.cpp:548`. On 4 KiB-page arches this is a no-op. No arch-specific stack-switch code needed — the two `JS_CODEGEN_ARM64` blocks in `EmitSwitchStack` / `EmitCallContUnwind` are PSP/real-SP sync quirks with no PPC64 analog, and `ClobberWasmRegsForLongJmp` is arch-neutral. Results: `wasm/js-promise-integration` 42/42 both configs; full `wasm/` 6080/6080 both configs; full jstests with the pref on **54,398/54,398** both configs (21 previously-failing `wasm/jsapi/jspi/*` now pass).
