@@ -4713,12 +4713,35 @@ void Simulator::decodeVMX(SimInstruction* instr) {
     }
 
     // === vmule/vmulo* (multiply even/odd lanes, widening) ===
-    // Per ISA: vmule* takes the even-numbered (BE) lanes, multiplies, and
-    // produces 2x-wide results. On LE storage, "even BE lane i" of an
-    // N-byte element corresponds to LE lane (N_lanes/2 + i) for some
-    // mappings. The wasm SIMD lowering has been verified empirically on
-    // real PPC64; here we implement per ISA.
-    case 264: { // vmulesb: signed even byte → halfword (8 results)
+    //
+    // All XO values below were verified by disassembling the
+    // PPC_vmule*/PPC_vmulo* constants from Assembler-ppc64.h with
+    // `as -mppc64 -mlittle` + `objdump -Mpower9 -d`. The previous
+    // version had all 12 XO labels swapped with each other's semantic
+    // pair (so the JIT's vmulesb was decoded as vmulosb and vice
+    // versa), causing i8x16→i16x8 extmul to produce wrong halfwords.
+    //
+    //   PPC_vmuloub = 0x10000008 → XO=8     vmuloub (LE even-byte pairs)
+    //   PPC_vmulouh = 0x10000048 → XO=72    vmulouh
+    //   PPC_vmulouw = 0x10000088 → XO=136   vmulouw
+    //   PPC_vmulosb = 0x10000108 → XO=264   vmulosb
+    //   PPC_vmulosh = 0x10000148 → XO=328   vmulosh
+    //   PPC_vmulosw = 0x10000188 → XO=392   vmulosw
+    //   PPC_vmuleub = 0x10000208 → XO=520   vmuleub (LE odd-byte pairs)
+    //   PPC_vmuleuh = 0x10000248 → XO=584   vmuleuh
+    //   PPC_vmuleuw = 0x10000288 → XO=648   vmuleuw
+    //   PPC_vmulesb = 0x10000308 → XO=776   vmulesb
+    //   PPC_vmulesh = 0x10000348 → XO=840   vmulesh
+    //   PPC_vmulesw = 0x10000388 → XO=904   vmulesw
+    //
+    // Lane indexing on LE storage: "BE-even byte i" is stored at LE
+    // byte index (15 - 2i); since our LANE_S8 uses LE byte index, the
+    // "BE-even" = "LE-odd" mapping gives `2*i + 1` for vmule, `2*i`
+    // for vmulo. The JIT's extmul helpers emit `vmulesb + vmulosb +
+    // vmrglh` to pack both halves; getting the semantics swapped here
+    // produces the right result register but with the halves in the
+    // wrong merge order, breaking extmul.
+    case 776: { // vmulesb: signed BE-even byte → halfword (8 results)
       for (int i = 0; i < 8; i++) {
         SET_LANE_U16(r, i,
                      (int16_t)LANE_S8(a, 2 * i + 1) *
@@ -4726,7 +4749,7 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       }
       setVRBytes(vrt, r); break;
     }
-    case 200: { // vmuleub: unsigned even byte → halfword
+    case 520: { // vmuleub: unsigned BE-even byte → halfword
       for (int i = 0; i < 8; i++) {
         SET_LANE_U16(r, i,
                      (uint16_t)LANE_U8(a, 2 * i + 1) *
@@ -4734,7 +4757,7 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       }
       setVRBytes(vrt, r); break;
     }
-    case 328: { // vmulesh: signed even halfword → word
+    case 840: { // vmulesh: signed BE-even halfword → word
       for (int i = 0; i < 4; i++) {
         SET_LANE_U32(r, i,
                      (int32_t)LANE_S16(a, 2 * i + 1) *
@@ -4742,7 +4765,7 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       }
       setVRBytes(vrt, r); break;
     }
-    case 72: { // vmuleuh: unsigned even halfword → word
+    case 584: { // vmuleuh: unsigned BE-even halfword → word
       for (int i = 0; i < 4; i++) {
         SET_LANE_U32(r, i,
                      (uint32_t)LANE_U16(a, 2 * i + 1) *
@@ -4750,7 +4773,7 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       }
       setVRBytes(vrt, r); break;
     }
-    case 392: { // vmulesw: signed even word → dword (POWER8)
+    case 904: { // vmulesw: signed BE-even word → dword (POWER8)
       for (int i = 0; i < 2; i++) {
         SET_LANE_U64(r, i,
                      (int64_t)LANE_S32(a, 2 * i + 1) *
@@ -4758,7 +4781,7 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       }
       setVRBytes(vrt, r); break;
     }
-    case 136: { // vmuleuw: unsigned even word → dword (POWER8)
+    case 648: { // vmuleuw: unsigned BE-even word → dword (POWER8)
       for (int i = 0; i < 2; i++) {
         SET_LANE_U64(r, i,
                      (uint64_t)LANE_U32(a, 2 * i + 1) *
@@ -4766,7 +4789,7 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       }
       setVRBytes(vrt, r); break;
     }
-    case 776: { // vmulosb: signed odd byte
+    case 264: { // vmulosb: signed BE-odd byte → halfword
       for (int i = 0; i < 8; i++) {
         SET_LANE_U16(r, i,
                      (int16_t)LANE_S8(a, 2 * i) *
@@ -4774,7 +4797,7 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       }
       setVRBytes(vrt, r); break;
     }
-    case 712: { // vmuloub: unsigned odd byte (XO=0x2C8 = 712)
+    case 8: { // vmuloub: unsigned BE-odd byte
       for (int i = 0; i < 8; i++) {
         SET_LANE_U16(r, i,
                      (uint16_t)LANE_U8(a, 2 * i) *
@@ -4782,7 +4805,7 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       }
       setVRBytes(vrt, r); break;
     }
-    case 840: { // vmulosh: signed odd halfword (XO=0x348)
+    case 328: { // vmulosh: signed BE-odd halfword → word
       for (int i = 0; i < 4; i++) {
         SET_LANE_U32(r, i,
                      (int32_t)LANE_S16(a, 2 * i) *
@@ -4790,7 +4813,7 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       }
       setVRBytes(vrt, r); break;
     }
-    case 584: { // vmulouh: unsigned odd halfword
+    case 72: { // vmulouh: unsigned BE-odd halfword → word
       for (int i = 0; i < 4; i++) {
         SET_LANE_U32(r, i,
                      (uint32_t)LANE_U16(a, 2 * i) *
@@ -4798,7 +4821,7 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       }
       setVRBytes(vrt, r); break;
     }
-    case 904: { // vmulosw: signed odd word
+    case 392: { // vmulosw: signed BE-odd word
       for (int i = 0; i < 2; i++) {
         SET_LANE_U64(r, i,
                      (int64_t)LANE_S32(a, 2 * i) *
@@ -4806,7 +4829,7 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       }
       setVRBytes(vrt, r); break;
     }
-    case 648: { // vmulouw: unsigned odd word
+    case 136: { // vmulouw: unsigned BE-odd word
       for (int i = 0; i < 2; i++) {
         SET_LANE_U64(r, i,
                      (uint64_t)LANE_U32(a, 2 * i) *
@@ -4929,26 +4952,55 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       }
       setVRBytes(vrt, r); break;
 
-    // === Compare equal (sets all-1s/all-0s per lane). ===
-    case 6:    // vcmpequb (Rc=0); also Rc=1 form below at xo|0x400
-    case 1030: // vcmpequb. (record form — same op for sim, CR6 ignored)
+    // === Vector compare (eq, gt signed, gt unsigned, ne POWER9) ===
+    //
+    // All vcmp* ops set per-lane all-1s on true, all-0s on false. The
+    // record form (Rc=1, XO MSB bit set; XO_rec = XO_base + 1024) must
+    // additionally write CR6 per Power ISA v3.0B §6.9.3.1:
+    //   CR6.LT = 1 iff ALL lanes are true;
+    //   CR6.GT = 0 (always);
+    //   CR6.EQ = 1 iff NO lane is true;
+    //   CR6.SO = 0 (always).
+    // `i8x16.all_true` etc. in wasm rely on CR6.EQ via `mfocrf cr6`; the
+    // previous simulator implementation left CR6 untouched, so the
+    // predicate was always wrong.
+    //
+    // Helper: count true lanes by looking at byte 0 of each lane (all
+    // bytes within a "true" lane are 0xFF so byte 0 is a sound proxy).
+    #define VCMP_DONE(lanes_, lane_bytes_)                                \
+      do {                                                                \
+        setVRBytes(vrt, r);                                                \
+        if (xo >= 1024) {                                                  \
+          int numTrue_ = 0;                                                \
+          for (int i_ = 0; i_ < (lanes_); i_++) {                          \
+            if (r[i_ * (lane_bytes_)] == 0xFF) numTrue_++;                 \
+          }                                                                \
+          uint8_t field_ = 0;                                              \
+          if (numTrue_ == (lanes_)) field_ |= kCRFieldLT;                  \
+          if (numTrue_ == 0) field_ |= kCRFieldEQ;                         \
+          setCRField(6, field_);                                           \
+        }                                                                  \
+      } while (0)
+
+    case 6:    // vcmpequb (Rc=0)
+    case 1030: // vcmpequb. (record, CR6 updated)
       for (int i = 0; i < 16; i++) {
         SET_LANE_U8(r, i, LANE_U8(a, i) == LANE_U8(b, i) ? 0xFF : 0);
       }
-      setVRBytes(vrt, r); break;
+      VCMP_DONE(16, 1); break;
     case 70:   // vcmpequh
     case 1094: // vcmpequh.
       for (int i = 0; i < 8; i++) {
         SET_LANE_U16(r, i, LANE_U16(a, i) == LANE_U16(b, i) ? 0xFFFF : 0);
       }
-      setVRBytes(vrt, r); break;
+      VCMP_DONE(8, 2); break;
     case 134:  // vcmpequw
     case 1158: // vcmpequw.
       for (int i = 0; i < 4; i++) {
         SET_LANE_U32(r, i,
                      LANE_U32(a, i) == LANE_U32(b, i) ? 0xFFFFFFFFu : 0);
       }
-      setVRBytes(vrt, r); break;
+      VCMP_DONE(4, 4); break;
     case 199:  // vcmpequd
     case 1223: // vcmpequd.
       for (int i = 0; i < 2; i++) {
@@ -4957,7 +5009,7 @@ void Simulator::decodeVMX(SimInstruction* instr) {
                          ? UINT64_MAX
                          : 0);
       }
-      setVRBytes(vrt, r); break;
+      VCMP_DONE(2, 8); break;
 
     // === Compare greater-than signed ===
     case 774:  // vcmpgtsb
@@ -4965,27 +5017,27 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       for (int i = 0; i < 16; i++) {
         SET_LANE_U8(r, i, LANE_S8(a, i) > LANE_S8(b, i) ? 0xFF : 0);
       }
-      setVRBytes(vrt, r); break;
+      VCMP_DONE(16, 1); break;
     case 838:  // vcmpgtsh
     case 1862: // vcmpgtsh.
       for (int i = 0; i < 8; i++) {
         SET_LANE_U16(r, i, LANE_S16(a, i) > LANE_S16(b, i) ? 0xFFFF : 0);
       }
-      setVRBytes(vrt, r); break;
+      VCMP_DONE(8, 2); break;
     case 902:  // vcmpgtsw
     case 1926: // vcmpgtsw.
       for (int i = 0; i < 4; i++) {
         SET_LANE_U32(r, i,
                      LANE_S32(a, i) > LANE_S32(b, i) ? 0xFFFFFFFFu : 0);
       }
-      setVRBytes(vrt, r); break;
+      VCMP_DONE(4, 4); break;
     case 967:  // vcmpgtsd
     case 1991: // vcmpgtsd.
       for (int i = 0; i < 2; i++) {
         SET_LANE_U64(r, i,
                      LANE_S64(a, i) > LANE_S64(b, i) ? UINT64_MAX : 0);
       }
-      setVRBytes(vrt, r); break;
+      VCMP_DONE(2, 8); break;
 
     // === Compare greater-than unsigned ===
     case 518:  // vcmpgtub
@@ -4993,27 +5045,27 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       for (int i = 0; i < 16; i++) {
         SET_LANE_U8(r, i, LANE_U8(a, i) > LANE_U8(b, i) ? 0xFF : 0);
       }
-      setVRBytes(vrt, r); break;
+      VCMP_DONE(16, 1); break;
     case 582:  // vcmpgtuh
     case 1606: // vcmpgtuh.
       for (int i = 0; i < 8; i++) {
         SET_LANE_U16(r, i, LANE_U16(a, i) > LANE_U16(b, i) ? 0xFFFF : 0);
       }
-      setVRBytes(vrt, r); break;
+      VCMP_DONE(8, 2); break;
     case 646:  // vcmpgtuw
     case 1670: // vcmpgtuw.
       for (int i = 0; i < 4; i++) {
         SET_LANE_U32(r, i,
                      LANE_U32(a, i) > LANE_U32(b, i) ? 0xFFFFFFFFu : 0);
       }
-      setVRBytes(vrt, r); break;
+      VCMP_DONE(4, 4); break;
     case 711:  // vcmpgtud
     case 1735: // vcmpgtud.
       for (int i = 0; i < 2; i++) {
         SET_LANE_U64(r, i,
                      LANE_U64(a, i) > LANE_U64(b, i) ? UINT64_MAX : 0);
       }
-      setVRBytes(vrt, r); break;
+      VCMP_DONE(2, 8); break;
 
     // === Splat from immediate (5-bit signed splat into all lanes) ===
     case 524:  // vspltb: VRT[i] = VRB[uimm5]; uimm5 from VRA field (bits 11..15)
@@ -5306,20 +5358,21 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       for (int i = 0; i < 16; i++) {
         SET_LANE_U8(r, i, LANE_U8(a, i) != LANE_U8(b, i) ? 0xFF : 0);
       }
-      setVRBytes(vrt, r); break;
+      VCMP_DONE(16, 1); break;
     case 71:   // vcmpneh
     case 1095: // vcmpneh.
       for (int i = 0; i < 8; i++) {
         SET_LANE_U16(r, i, LANE_U16(a, i) != LANE_U16(b, i) ? 0xFFFF : 0);
       }
-      setVRBytes(vrt, r); break;
+      VCMP_DONE(8, 2); break;
     case 135:  // vcmpnew
     case 1159: // vcmpnew.
       for (int i = 0; i < 4; i++) {
         SET_LANE_U32(r, i,
                      LANE_U32(a, i) != LANE_U32(b, i) ? 0xFFFFFFFFu : 0);
       }
-      setVRBytes(vrt, r); break;
+      VCMP_DONE(4, 4); break;
+    #undef VCMP_DONE
 
     // === Population count per byte (POWER8) ===
     case 1795: { // vpopcntb (XO 0x703 = 1795). VRA field unused.
