@@ -5389,8 +5389,37 @@ void Simulator::decodeVMX(SimInstruction* instr) {
 // xscvspdpn, xxbrd
 
 void Simulator::decodeVSX(SimInstruction* instr) {
-  // VSX instructions with major opcode 60 use XX2-form for conversions.
-  // XX2-form XO is in bits 2..10 (9 bits).
+  // VSX major opcode 60 covers XX1/XX2/XX3/XX4 forms. We dispatch XX4
+  // (xxsel) first because its XO is only 2 bits (at ISA 26-27 = sim
+  // bits 5-4), and the XC register field at ISA 21-25 would otherwise
+  // produce 32 different 9-bit XO values to enumerate in the switch.
+  // Peel off any instruction with XX4 XO=3 (xxsel) per Power ISA v3.0B
+  // §7.6.1. No XX2/XX3 op currently emitted by the JIT has sim bits
+  // (5,4) == 3 — verified against every PPC_xv*/xs*/xx* assembler
+  // constant.
+  if (instr->bits(5, 4) == 3) {
+    // xxsel XT,XA,XB,XC  (VA-like XX4-form).
+    //   XT[i] = (XA[i] & ~XC[i]) | (XB[i] & XC[i])
+    // Register fields: XA/XB/XT per-byte; XC at ISA bits 21-25 (sim
+    // bits 10-6) with CX extension at ISA bit 28 (sim bit 3).
+    int xa = int(instr->raValue() | (instr->bit(2) << 5));
+    int xb = int(instr->rbValue() | (instr->bit(1) << 5));
+    int xt = int(instr->rtValue() | (instr->bit(0) << 5));
+    int xc = int(instr->bits(10, 6) | (instr->bit(3) << 5));
+    uint8_t ab[16], bb[16], cb[16], result[16];
+    getVSR128(xa, ab);
+    getVSR128(xb, bb);
+    getVSR128(xc, cb);
+    for (int i = 0; i < 16; i++) {
+      result[i] = (uint8_t)((ab[i] & ~cb[i]) | (bb[i] & cb[i]));
+    }
+    setVSR128(xt, result);
+    return;
+  }
+
+  // The remaining forms (XX1/XX2/XX3) share a 9-bit XO at ISA bits
+  // 21-29 (sim bits 10-2). For XX3 this is (8-bit XO << 1) | AX; for
+  // XX2 the full 9 bits are the XO (no AX field).
   uint32_t xo = instr->bits(10, 2);
   uint32_t rt = instr->rtValue();
   uint32_t rb = instr->rbValue();
@@ -5600,20 +5629,160 @@ void Simulator::decodeVSX(SimInstruction* instr) {
       break;
     }
 
+    // === XX2-form unary vector float ops (single XB operand, no AX) ===
+    //
+    // Encoding: opcode 60, bits 6-10=XT, 11-15 reserved, 16-20=XB,
+    // 21-29 = 9-bit XO (full field), 30=BX, 31=TX. Extraction gives us
+    // xo = XO9 directly (no AX bit). Every op below has a unique XO9
+    // verified against the Assembler-ppc64.h PPC_xv* constant AND
+    // empirically via `as -mppc64 -mlittle` + `objdump -Mpower9`.
+    //
+    //   xvsqrtsp  XO9=139  PPC_xvsqrtsp=0xF000022C
+    //   xvsqrtdp  XO9=203  PPC_xvsqrtdp=0xF000032C
+    //   xvnegsp   XO9=441  PPC_xvnegsp=0xF00006E4
+    //   xvnegdp   XO9=505  PPC_xvnegdp=0xF00007E4
+    //   xvrspip   XO9=169  PPC_xvrspip=0xF00002A4   (round +inf = ceil)
+    //   xvrspiz   XO9=153  PPC_xvrspiz=0xF0000264   (round toward 0 = trunc)
+    //   xvrspim   XO9=185  PPC_xvrspim=0xF00002E4   (round -inf = floor)
+    //   xvrspic   XO9=171  PPC_xvrspic=0xF00002AC   (round per FPSCR)
+    //   xvrdpip   XO9=233  PPC_xvrdpip=0xF00003A4
+    //   xvrdpiz   XO9=217  PPC_xvrdpiz=0xF0000364
+    //   xvrdpim   XO9=249  PPC_xvrdpim=0xF00003E4
+    //   xvrdpic   XO9=235  PPC_xvrdpic=0xF00003AC
+    //   xvcvspsxws XO9=152 PPC_xvcvspsxws=0xF0000260  (f32 → s32, sat)
+    //   xvcvspuxws XO9=136 PPC_xvcvspuxws=0xF0000220  (f32 → u32, sat)
+    //   xvcvsxwsp XO9=184  PPC_xvcvsxwsp=0xF00002E0   (s32 → f32)
+    //   xvcvuxwsp XO9=168  PPC_xvcvuxwsp=0xF00002A0   (u32 → f32)
+    case 139: case 203:     // xvsqrtsp / xvsqrtdp
+    case 441: case 505:     // xvnegsp / xvnegdp
+    case 169: case 233:     // xvrspip / xvrdpip (ceil)
+    case 153: case 217:     // xvrspiz / xvrdpiz (trunc)
+    case 185: case 249:     // xvrspim / xvrdpim (floor)
+    case 171: case 235:     // xvrspic / xvrdpic (round-to-nearest)
+    case 136: case 152:     // xvcvspuxws / xvcvspsxws
+    case 168: case 184: {   // xvcvuxwsp / xvcvsxwsp
+      int xt = int(rt | (instr->bit(0) << 5));
+      int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
+      uint8_t bb[16], result[16];
+      getVSR128(xb, bb);
+      bool isSp = (xo == 139 || xo == 441 || xo == 169 || xo == 153 ||
+                   xo == 185 || xo == 171 || xo == 136 || xo == 152 ||
+                   xo == 168 || xo == 184);
+      auto getF32 = [](uint8_t* buf, int i) -> float {
+        uint32_t b = (uint32_t)buf[i * 4] |
+                     ((uint32_t)buf[i * 4 + 1] << 8) |
+                     ((uint32_t)buf[i * 4 + 2] << 16) |
+                     ((uint32_t)buf[i * 4 + 3] << 24);
+        float f; memcpy(&f, &b, sizeof(f)); return f;
+      };
+      auto setF32 = [](uint8_t* buf, int i, float f) {
+        uint32_t b; memcpy(&b, &f, sizeof(b));
+        buf[i*4]=(uint8_t)b; buf[i*4+1]=(uint8_t)(b>>8);
+        buf[i*4+2]=(uint8_t)(b>>16); buf[i*4+3]=(uint8_t)(b>>24);
+      };
+      auto getF64 = [](uint8_t* buf, int i) -> double {
+        uint64_t b = 0;
+        for (int k=0;k<8;k++) b |= ((uint64_t)buf[i*8+k])<<(k*8);
+        double d; memcpy(&d, &b, sizeof(d)); return d;
+      };
+      auto setF64 = [](uint8_t* buf, int i, double d) {
+        uint64_t b; memcpy(&b, &d, sizeof(b));
+        for (int k=0;k<8;k++) buf[i*8+k]=(uint8_t)(b>>(k*8));
+      };
+      // Integer lane read/write (used by conversion ops).
+      auto setU32 = [](uint8_t* buf, int i, uint32_t v) {
+        buf[i*4]=(uint8_t)v; buf[i*4+1]=(uint8_t)(v>>8);
+        buf[i*4+2]=(uint8_t)(v>>16); buf[i*4+3]=(uint8_t)(v>>24);
+      };
+      // Saturated float→int conversion per Power ISA v3.0B: input NaN maps
+      // to 0; out-of-range saturates to the extreme of the destination type.
+      auto fp2sxw = [](double f) -> uint32_t {
+        if (std::isnan(f)) return 0;
+        if (f >= (double)INT32_MAX) return (uint32_t)INT32_MAX;
+        if (f <= (double)INT32_MIN) return (uint32_t)INT32_MIN;
+        return (uint32_t)(int32_t)std::trunc(f);
+      };
+      auto fp2uxw = [](double f) -> uint32_t {
+        if (std::isnan(f)) return 0;
+        if (f >= (double)UINT32_MAX) return UINT32_MAX;
+        if (f <= 0.0) return 0;
+        return (uint32_t)std::trunc(f);
+      };
+
+      if (isSp) {
+        for (int i = 0; i < 4; i++) {
+          float v = getF32(bb, i);
+          float out = 0.0f;
+          uint32_t iout = 0;
+          bool isInt = false;
+          switch (xo) {
+            case 139: out = std::sqrt(v); break;                // xvsqrtsp
+            case 441: out = -v; break;                          // xvnegsp
+            case 169: out = std::ceil(v); break;                // xvrspip
+            case 153: out = std::trunc(v); break;               // xvrspiz
+            case 185: out = std::floor(v); break;               // xvrspim
+            case 171: out = std::nearbyint(v); break;           // xvrspic
+            case 152: iout = fp2sxw(v); isInt = true; break;    // xvcvspsxws
+            case 136: iout = fp2uxw(v); isInt = true; break;    // xvcvspuxws
+            case 184: {                                          // xvcvsxwsp
+              uint32_t bits = (uint32_t)bb[i*4] |
+                              ((uint32_t)bb[i*4+1]<<8) |
+                              ((uint32_t)bb[i*4+2]<<16) |
+                              ((uint32_t)bb[i*4+3]<<24);
+              out = (float)(int32_t)bits;
+              break;
+            }
+            case 168: {                                          // xvcvuxwsp
+              uint32_t bits = (uint32_t)bb[i*4] |
+                              ((uint32_t)bb[i*4+1]<<8) |
+                              ((uint32_t)bb[i*4+2]<<16) |
+                              ((uint32_t)bb[i*4+3]<<24);
+              out = (float)(uint32_t)bits;
+              break;
+            }
+          }
+          if (isInt) setU32(result, i, iout);
+          else setF32(result, i, out);
+        }
+      } else {
+        for (int i = 0; i < 2; i++) {
+          double v = getF64(bb, i);
+          double out = 0.0;
+          switch (xo) {
+            case 203: out = std::sqrt(v); break;                // xvsqrtdp
+            case 505: out = -v; break;                          // xvnegdp
+            case 233: out = std::ceil(v); break;                // xvrdpip
+            case 217: out = std::trunc(v); break;               // xvrdpiz
+            case 249: out = std::floor(v); break;               // xvrdpim
+            case 235: out = std::nearbyint(v); break;           // xvrdpic
+          }
+          setF64(result, i, out);
+        }
+      }
+      setVSR128(xt, result);
+      break;
+    }
+
     // === XX3-form vector float compare (eq, gt, ge) ===
     // The wasm SIMD compares emit these and use the result as a bitmask.
     // Per Power ISA: result is all-1s for true lanes, all-0s for false
     // (for the non-recording form; bit 0 of XO selects record form which
     // we don't model — wasm doesn't read CR6 here).
-    case 134: case 135: case 136: case 137:    // xvcmpeqsp (XO=67 + AX/BX/Rc)
-    case 198: case 199: case 200: case 201:    // xvcmpeqdp (XO=99)
-    case 166: case 167: case 168: case 169:    // xvcmpgtsp (XO=83)
-    case 230: case 231: case 232: case 233:    // xvcmpgtdp (XO=115)
-    case 150: case 151: case 152:              // xvcmpgesp (XO=75) — 153 used by xvsqrtsp, omit; xvcmpgesp with TX bit set won't reach here
-    case 214: case 215: case 216: {            // xvcmpgedp (XO=107) — 217 omitted (xvsqrtdp)
-      // Note: 153 / 217 conflict with xvsqrtsp / xvsqrtdp above (those are
-      // already handled in the prior switch arm). Falling here means the
-      // op is one of the compares.
+    // Encodings verified on real PPC64 via as -mppc64 -mlittle + objdump:
+    //   0xF0000218 xvcmpeqsp (XO8=67) → XO9 = 134/135 (+AX).
+    //   0xF0000258 xvcmpgtsp (XO8=75) → XO9 = 150/151.
+    //   0xF0000298 xvcmpgesp (XO8=83) → XO9 = 166/167.
+    //   0xF0000318 xvcmpeqdp (XO8=99) → XO9 = 198/199.
+    //   0xF0000358 xvcmpgtdp (XO8=107) → XO9 = 214/215.
+    //   0xF0000398 xvcmpgedp (XO8=115) → XO9 = 230/231.
+    // Rc=1 record form flips ISA bit 21 (sim bit 10), yielding XO9+256
+    // (not adjacent to the Rc=0 slot). wasm never emits the record form.
+    case 134: case 135:    // xvcmpeqsp (XO8=67)
+    case 198: case 199:    // xvcmpeqdp (XO8=99)
+    case 150: case 151:    // xvcmpgtsp (XO8=75)
+    case 214: case 215:    // xvcmpgtdp (XO8=107)
+    case 166: case 167:    // xvcmpgesp (XO8=83)
+    case 230: case 231: {  // xvcmpgedp (XO8=115)
       int xt = int(rt | (instr->bit(0) << 5));
       uint32_t ra = instr->raValue();
       int xa = int(ra | ((instr->instructionBits() >> 2) & 1) << 5);
@@ -5622,10 +5791,10 @@ void Simulator::decodeVSX(SimInstruction* instr) {
       getVSR128(xa, ab);
       getVSR128(xb, bb);
       uint32_t op8 = xo >> 1;  // canonical 8-bit XO
-      bool isF32 = (op8 == 67 || op8 == 83 || op8 == 75);
+      bool isF32 = (op8 == 67 || op8 == 75 || op8 == 83);
       bool isEq  = (op8 == 67 || op8 == 99);
-      bool isGt  = (op8 == 83 || op8 == 115);
-      bool isGe  = (op8 == 75 || op8 == 107);
+      bool isGt  = (op8 == 75 || op8 == 107);
+      bool isGe  = (op8 == 83 || op8 == 115);
       (void)isGe;
       auto cmpF32 = [&](int i) -> bool {
         uint32_t aBits = (uint32_t)ab[i * 4] |
@@ -5695,10 +5864,6 @@ void Simulator::decodeVSX(SimInstruction* instr) {
     case 448:  case 449:  // xvmaxdp
     case 400:  case 401:  // xvminsp
     case 464:  case 465:  // xvmindp
-    case 153:             // xvsqrtsp (XX2-form, no AX)
-    case 217:             // xvsqrtdp
-    case 441:             // xvnegsp
-    case 505:             // xvnegdp
     {
       // Re-extract the canonical 8-bit XX3 XO.
       uint32_t xo3 = (xo >> 1);
@@ -5751,32 +5916,109 @@ void Simulator::decodeVSX(SimInstruction* instr) {
         case 112: for (int i = 0; i < 2; i++) setF64(rb_bytes, i, getF64(ab, i) * getF64(bb, i)); break;  // xvmuldp
         case 88:  for (int i = 0; i < 4; i++) setF32(rb_bytes, i, getF32(ab, i) / getF32(bb, i)); break;  // xvdivsp
         case 120: for (int i = 0; i < 2; i++) setF64(rb_bytes, i, getF64(ab, i) / getF64(bb, i)); break;  // xvdivdp
+        // Per Power ISA v3.0B §7.6.1 xvmin{sp,dp} / xvmax{sp,dp}:
+        //   If both operands are NaN, result is the NaN from XA.
+        //   If exactly one operand is NaN, result is the NON-NaN operand.
+        //   Otherwise, result is IEEE min/max(a, b).
+        // This differs from IEEE 754 (which propagates NaN) and is relied
+        // upon by wasm relaxed_min/max on PPC64 (see bug1946618.js).
         case 192: for (int i = 0; i < 4; i++) {  // xvmaxsp
           float a = getF32(ab, i), b = getF32(bb, i);
-          setF32(rb_bytes, i, std::isnan(a) ? a : (std::isnan(b) ? b : std::max(a, b)));
+          bool an = std::isnan(a), bn = std::isnan(b);
+          setF32(rb_bytes, i, (an && bn) ? a : an ? b : bn ? a : std::max(a, b));
         } break;
         case 224: for (int i = 0; i < 2; i++) {  // xvmaxdp
           double a = getF64(ab, i), b = getF64(bb, i);
-          setF64(rb_bytes, i, std::isnan(a) ? a : (std::isnan(b) ? b : std::max(a, b)));
+          bool an = std::isnan(a), bn = std::isnan(b);
+          setF64(rb_bytes, i, (an && bn) ? a : an ? b : bn ? a : std::max(a, b));
         } break;
         case 200: for (int i = 0; i < 4; i++) {  // xvminsp
           float a = getF32(ab, i), b = getF32(bb, i);
-          setF32(rb_bytes, i, std::isnan(a) ? a : (std::isnan(b) ? b : std::min(a, b)));
+          bool an = std::isnan(a), bn = std::isnan(b);
+          setF32(rb_bytes, i, (an && bn) ? a : an ? b : bn ? a : std::min(a, b));
         } break;
         case 232: for (int i = 0; i < 2; i++) {  // xvmindp
           double a = getF64(ab, i), b = getF64(bb, i);
-          setF64(rb_bytes, i, std::isnan(a) ? a : (std::isnan(b) ? b : std::min(a, b)));
+          bool an = std::isnan(a), bn = std::isnan(b);
+          setF64(rb_bytes, i, (an && bn) ? a : an ? b : bn ? a : std::min(a, b));
         } break;
-        case 76:  for (int i = 0; i < 4; i++) setF32(rb_bytes, i, std::sqrt(getF32(bb, i))); break;  // xvsqrtsp
-        case 108: for (int i = 0; i < 2; i++) setF64(rb_bytes, i, std::sqrt(getF64(bb, i))); break;  // xvsqrtdp
-        case 220: for (int i = 0; i < 4; i++) setF32(rb_bytes, i, -getF32(bb, i)); break;  // xvnegsp
-        case 252: for (int i = 0; i < 2; i++) setF64(rb_bytes, i, -getF64(bb, i)); break;  // xvnegdp
         default:
           MOZ_CRASH_UNSAFE_PRINTF(
               "xv float dispatch missing 8-bit XO=%u (instr 0x%08x)",
               xo3, instr->instructionBits());
       }
       setVSR128(xt, rb_bytes);
+      break;
+    }
+
+    // === XX3-form fused multiply-add (3-source: XT is also input) ===
+    //
+    // Per Power ISA v3.0B §7.6.1:
+    //   xvmaddasp XT,XA,XB:  XT = (XA * XB) + XT       (fused madd)
+    //   xvmaddadp XT,XA,XB:  same for f64
+    //   xvnmsubasp XT,XA,XB: XT = -((XA * XB) - XT) = XT - (XA * XB)
+    //   xvnmsubadp XT,XA,XB: same for f64
+    //
+    // Encodings (each +AX): XO8 → XO9 pairs
+    //   xvmaddasp  PPC_xvmaddasp=0xF0000208   XO8=65  → XO9 130/131
+    //   xvmaddadp  PPC_xvmaddadp=0xF0000308   XO8=97  → XO9 194/195
+    //   xvnmsubasp PPC_xvnmsubasp=0xF0000688  XO8=209 → XO9 418/419
+    //   xvnmsubadp PPC_xvnmsubadp=0xF0000788  XO8=241 → XO9 482/483
+    // std::fma gives IEEE-correct single-rounding behaviour matching the
+    // Power ISA definition of these fused forms.
+    case 130: case 131:      // xvmaddasp
+    case 194: case 195:      // xvmaddadp
+    case 418: case 419:      // xvnmsubasp
+    case 482: case 483: {    // xvnmsubadp
+      int xt = int(rt | (instr->bit(0) << 5));
+      uint32_t ra = instr->raValue();
+      int xa = int(ra | ((instr->instructionBits() >> 2) & 1) << 5);
+      int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
+      uint8_t ab[16], bb[16], tb[16];
+      getVSR128(xa, ab);
+      getVSR128(xb, bb);
+      getVSR128(xt, tb);  // XT is also an input (accumulator).
+      bool isSp = (xo == 130 || xo == 131 || xo == 418 || xo == 419);
+      bool isNmsub = (xo == 418 || xo == 419 || xo == 482 || xo == 483);
+      auto rdF32 = [](uint8_t* buf, int i) -> float {
+        uint32_t b = (uint32_t)buf[i * 4] |
+                     ((uint32_t)buf[i * 4 + 1] << 8) |
+                     ((uint32_t)buf[i * 4 + 2] << 16) |
+                     ((uint32_t)buf[i * 4 + 3] << 24);
+        float f; memcpy(&f, &b, sizeof(f)); return f;
+      };
+      auto wrF32 = [](uint8_t* buf, int i, float f) {
+        uint32_t b; memcpy(&b, &f, sizeof(b));
+        buf[i*4]=(uint8_t)b; buf[i*4+1]=(uint8_t)(b>>8);
+        buf[i*4+2]=(uint8_t)(b>>16); buf[i*4+3]=(uint8_t)(b>>24);
+      };
+      auto rdF64 = [](uint8_t* buf, int i) -> double {
+        uint64_t b = 0;
+        for (int k=0;k<8;k++) b |= ((uint64_t)buf[i*8+k])<<(k*8);
+        double d; memcpy(&d, &b, sizeof(d)); return d;
+      };
+      auto wrF64 = [](uint8_t* buf, int i, double d) {
+        uint64_t b; memcpy(&b, &d, sizeof(b));
+        for (int k=0;k<8;k++) buf[i*8+k]=(uint8_t)(b>>(k*8));
+      };
+      uint8_t result[16];
+      if (isSp) {
+        for (int i = 0; i < 4; i++) {
+          float a = rdF32(ab, i), b = rdF32(bb, i), t = rdF32(tb, i);
+          // madd:  t + a*b ;  nmsub: -(a*b - t) = t - a*b = std::fma(a,b,-t) negated.
+          float out = isNmsub ? -std::fma(a, b, -t)
+                              :  std::fma(a, b, t);
+          wrF32(result, i, out);
+        }
+      } else {
+        for (int i = 0; i < 2; i++) {
+          double a = rdF64(ab, i), b = rdF64(bb, i), t = rdF64(tb, i);
+          double out = isNmsub ? -std::fma(a, b, -t)
+                               :  std::fma(a, b, t);
+          wrF64(result, i, out);
+        }
+      }
+      setVSR128(xt, result);
       break;
     }
 
