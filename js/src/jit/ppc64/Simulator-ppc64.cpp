@@ -4001,12 +4001,24 @@ void Simulator::decodeFP(SimInstruction* instr) {
         setCRField(bf, field);
         break;
       }
+      // For fctid* and fctiw* the ISA specifies that bit 23 of FPSCR (VXCVI,
+      // "invalid op for integer convert") is set when the source is NaN, +Inf,
+      // -Inf, or out of the destination's range. Wasm's out-of-range trap
+      // sequence is `mtfsb0 23; fctidz; mfvsrd; mcrfs cr0,5; bt SOBit,trap`,
+      // so the simulator MUST update VXCVI here for the trap to fire. With
+      // FPSCR_ in the low-half PPC layout (PPC bit N → int64 bit (31-N)),
+      // VXCVI lives at int64 bit (31-23) = 8.
       case 814: {
         // fctid: convert double to int64 (current rounding)
         double frb = getFpuRegisterDouble(rb);
         int64_t result;
+        bool invalid = false;
         if (std::isnan(frb)) {
           result = INT64_MIN;
+          invalid = true;
+        } else if (frb >= -(double)INT64_MIN || frb < (double)INT64_MIN) {
+          result = (frb < 0) ? INT64_MIN : INT64_MAX;
+          invalid = true;
         } else {
           switch (FPSCR_ & kFPSCRRNMask) {
             case RN: result = (int64_t)llrint(frb); break;
@@ -4016,6 +4028,7 @@ void Simulator::decodeFP(SimInstruction* instr) {
             default: result = (int64_t)frb; break;
           }
         }
+        if (invalid) FPSCR_ |= (1ULL << 8);  /* VXCVI: PPC bit 23 in low-half layout */
         setFpuRegister(rt, result);
         break;
       }
@@ -4023,15 +4036,20 @@ void Simulator::decodeFP(SimInstruction* instr) {
         // fctidz: convert double to int64 (round toward zero)
         double frb = getFpuRegisterDouble(rb);
         int64_t result;
+        bool invalid = false;
         if (std::isnan(frb)) {
           result = INT64_MIN;
-        } else if (frb >= (double)INT64_MAX) {
+          invalid = true;
+        } else if (frb >= -(double)INT64_MIN) {
           result = INT64_MAX;
-        } else if (frb <= (double)INT64_MIN) {
+          invalid = true;
+        } else if (frb < (double)INT64_MIN) {
           result = INT64_MIN;
+          invalid = true;
         } else {
           result = (int64_t)frb;
         }
+        if (invalid) FPSCR_ |= (1ULL << 8);  /* VXCVI: PPC bit 23 in low-half layout */
         setFpuRegister(rt, result);
         break;
       }
@@ -4039,8 +4057,13 @@ void Simulator::decodeFP(SimInstruction* instr) {
         // fctidu: convert double to uint64 (current rounding)
         double frb = getFpuRegisterDouble(rb);
         uint64_t result;
+        bool invalid = false;
         if (std::isnan(frb) || frb < 0.0) {
           result = 0;
+          invalid = true;
+        } else if (frb >= -2.0 * (double)INT64_MIN /* 2^64 */) {
+          result = UINT64_MAX;
+          invalid = true;
         } else {
           switch (FPSCR_ & kFPSCRRNMask) {
             case RN: result = (uint64_t)llrint(frb); break;
@@ -4050,6 +4073,7 @@ void Simulator::decodeFP(SimInstruction* instr) {
             default: result = (uint64_t)frb; break;
           }
         }
+        if (invalid) FPSCR_ |= (1ULL << 8);  /* VXCVI: PPC bit 23 in low-half layout */
         setFpuRegister(rt, I64(result));
         break;
       }
@@ -4057,13 +4081,17 @@ void Simulator::decodeFP(SimInstruction* instr) {
         // fctiduz: convert double to uint64 (round toward zero)
         double frb = getFpuRegisterDouble(rb);
         uint64_t result;
+        bool invalid = false;
         if (std::isnan(frb) || frb < 0.0) {
           result = 0;
-        } else if (frb >= (double)UINT64_MAX) {
+          invalid = true;
+        } else if (frb >= -2.0 * (double)INT64_MIN /* 2^64 */) {
           result = UINT64_MAX;
+          invalid = true;
         } else {
           result = (uint64_t)frb;
         }
+        if (invalid) FPSCR_ |= (1ULL << 8);  /* VXCVI: PPC bit 23 in low-half layout */
         setFpuRegister(rt, I64(result));
         break;
       }
@@ -4071,8 +4099,14 @@ void Simulator::decodeFP(SimInstruction* instr) {
         // fctiw: convert double to int32 (current rounding)
         double frb = getFpuRegisterDouble(rb);
         int32_t result;
+        bool invalid = false;
         if (std::isnan(frb)) {
           result = INT32_MIN;
+          invalid = true;
+        } else if (frb >= (double)INT32_MAX + 1.0 ||
+                   frb < (double)INT32_MIN) {
+          result = (frb < 0) ? INT32_MIN : INT32_MAX;
+          invalid = true;
         } else {
           switch (FPSCR_ & kFPSCRRNMask) {
             case RN: result = (int32_t)lrint(frb); break;
@@ -4082,6 +4116,7 @@ void Simulator::decodeFP(SimInstruction* instr) {
             default: result = (int32_t)frb; break;
           }
         }
+        if (invalid) FPSCR_ |= (1ULL << 8);  /* VXCVI: PPC bit 23 in low-half layout */
         setFpuRegister(rt, (int64_t)result);
         break;
       }
@@ -4089,15 +4124,20 @@ void Simulator::decodeFP(SimInstruction* instr) {
         // fctiwz: convert double to int32 (round toward zero)
         double frb = getFpuRegisterDouble(rb);
         int32_t result;
+        bool invalid = false;
         if (std::isnan(frb)) {
           result = INT32_MIN;
-        } else if (frb >= (double)INT32_MAX) {
+          invalid = true;
+        } else if (frb >= (double)INT32_MAX + 1.0) {
           result = INT32_MAX;
-        } else if (frb <= (double)INT32_MIN) {
+          invalid = true;
+        } else if (frb < (double)INT32_MIN) {
           result = INT32_MIN;
+          invalid = true;
         } else {
           result = (int32_t)frb;
         }
+        if (invalid) FPSCR_ |= (1ULL << 8);  /* VXCVI: PPC bit 23 in low-half layout */
         setFpuRegister(rt, (int64_t)result);
         break;
       }
@@ -4105,8 +4145,13 @@ void Simulator::decodeFP(SimInstruction* instr) {
         // fctiwu: convert double to uint32 (current rounding)
         double frb = getFpuRegisterDouble(rb);
         uint32_t result;
+        bool invalid = false;
         if (std::isnan(frb) || frb < 0.0) {
           result = 0;
+          invalid = true;
+        } else if (frb >= (double)UINT32_MAX + 1.0) {
+          result = UINT32_MAX;
+          invalid = true;
         } else {
           switch (FPSCR_ & kFPSCRRNMask) {
             case RN: result = (uint32_t)lrint(frb); break;
@@ -4116,6 +4161,7 @@ void Simulator::decodeFP(SimInstruction* instr) {
             default: result = (uint32_t)frb; break;
           }
         }
+        if (invalid) FPSCR_ |= (1ULL << 8);  /* VXCVI: PPC bit 23 in low-half layout */
         setFpuRegister(rt, (int64_t)(uint64_t)result);
         break;
       }
@@ -4123,13 +4169,17 @@ void Simulator::decodeFP(SimInstruction* instr) {
         // fctiwuz: convert double to uint32 (round toward zero)
         double frb = getFpuRegisterDouble(rb);
         uint32_t result;
+        bool invalid = false;
         if (std::isnan(frb) || frb < 0.0) {
           result = 0;
-        } else if (frb >= (double)UINT32_MAX) {
+          invalid = true;
+        } else if (frb >= (double)UINT32_MAX + 1.0) {
           result = UINT32_MAX;
+          invalid = true;
         } else {
           result = (uint32_t)frb;
         }
+        if (invalid) FPSCR_ |= (1ULL << 8);  /* VXCVI: PPC bit 23 in low-half layout */
         setFpuRegister(rt, (int64_t)(uint64_t)result);
         break;
       }
@@ -4183,16 +4233,29 @@ void Simulator::decodeFP(SimInstruction* instr) {
         setFpuRegister(rt, I64(FPSCR_));
         break;
       }
+      // FPSCR is treated as a 32-bit register stored in the low 32 bits of
+      // FPSCR_ (uint64_t), with PPC bit numbering: PPC bit N (where bit 0 is
+      // the MSB) lives at int64 bit (31-N). Field F (4 bits) covers PPC bits
+      // 4F..4F+3 → int64 bit-LSB (28-4F) to bit-MSB (31-4F). This matches
+      // mcrfs, mtfsfi, kFPSCRRNMask (which checks bits 30-31 PPC = int64 bits
+      // 0-1), and mffs (which copies FPSCR into FPR bits 32..63 PPC = int64
+      // bits 0..31). Earlier mtfsb0/mtfsb1 used (63-bt) which placed bits in
+      // the high half of FPSCR_ where mcrfs etc. would never see them — so
+      // the wasm trap sequence `mtfsb0 23; fctidz; mcrfs cr0,5; bt SO,oolEntry`
+      // could not detect VXCVI.
       case 38: {
-        // mtfsb0: clear FPSCR bit
+        // mtfsb1: set FPSCR bit. Power ISA v3.0B §4.6.10.1: XO=38.
         uint32_t bt = instr->rtValue();
-        FPSCR_ &= ~(1ULL << (63 - bt));
+        FPSCR_ |= (1ULL << (31 - bt));
         break;
       }
       case 70: {
-        // mtfsb1: set FPSCR bit
+        // mtfsb0: clear FPSCR bit. Power ISA v3.0B §4.6.10.1: XO=70.
+        // (Cases 38 and 70 had the labels swapped, so wasm's
+        // `mtfsb0 23; fctidz; mcrfs cr0,5; bt SO,trap` sequence accidentally
+        // SET VXCVI before the convert ran, causing every fctid* to trap.)
         uint32_t bt = instr->rtValue();
-        FPSCR_ |= (1ULL << (63 - bt));
+        FPSCR_ &= ~(1ULL << (31 - bt));
         break;
       }
       case 134: {
