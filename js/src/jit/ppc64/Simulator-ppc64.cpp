@@ -1206,13 +1206,16 @@ void Simulator::getVRBytes(int vreg, uint8_t bytes[16]) const {
 void Simulator::getVSR128(int vsr, uint8_t bytes[16]) const {
   MOZ_ASSERT((vsr >= 0) && (vsr < kNumFPURegisters + kNumVRRegisters));
   if (vsr < kNumFPURegisters) {
-    // VSR 0-31: FPR view. DW0 = FPR value; DW1 undefined per ISA, we
-    // model as zero. On host-LE, int64_t bytes are [LSB..MSB], matching
-    // the bytes[] convention used by VR storage (bytes[0] = lowest
-    // memory address byte).
+    // VSR 0-31: FPR view. Per Power ISA §7.6 the FPR scalar lives in
+    // BE DW0 of the VSR, which on PPC64LE register storage maps to LE
+    // bytes 8-15. DW1 is undefined per ISA; we model it as zero.
+    // Empirically verified with inline-asm on real PPC64LE:
+    // `lfd f0,(mem); xxlor <vr>,f0,f0; stxvx <vr>,...` writes the
+    // double's 8 bytes to the HIGH half of the 16-byte store (LE
+    // bytes 8-15).
     int64_t val = FPUregisters_[vsr];
-    memcpy(bytes, &val, 8);
-    memset(bytes + 8, 0, 8);
+    memset(bytes, 0, 8);
+    memcpy(bytes + 8, &val, 8);
   } else {
     memcpy(bytes, VRregisters_[vsr - kNumFPURegisters], 16);
   }
@@ -1221,11 +1224,10 @@ void Simulator::getVSR128(int vsr, uint8_t bytes[16]) const {
 void Simulator::setVSR128(int vsr, const uint8_t bytes[16]) {
   MOZ_ASSERT((vsr >= 0) && (vsr < kNumFPURegisters + kNumVRRegisters));
   if (vsr < kNumFPURegisters) {
-    // VSR 0-31: FPR view. Only DW0 is written to the underlying FPR;
-    // DW1 is discarded (architecturally, the upper half has no
-    // corresponding FPR bit). This models plain VSX-write-to-FPR.
+    // FPR scalar at BE DW0 = LE bytes 8-15. DW1 is architecturally
+    // discarded on VSR-to-FPR writes.
     int64_t val;
-    memcpy(&val, bytes, 8);
+    memcpy(&val, bytes + 8, 8);
     FPUregisters_[vsr] = val;
   } else {
     memcpy(VRregisters_[vsr - kNumFPURegisters], bytes, 16);
@@ -3204,43 +3206,19 @@ void Simulator::decodeXForm(SimInstruction* instr) {
     // GPR index — doubly wrong: the GPR side lives at bits 20:16 (= raValue())
     // and the VSR side is 6 bits (5-bit field + extension bit at bit 0). Fixed
     // here and extended for the full VSR namespace (0-63).
+    // Power ISA §7.6.3 names each field in BE. "XT.DW0" is the BE
+    // doubleword which on PPC64LE register storage lives at LE bytes
+    // 8-15 (our bytes[] is LE-natural: bytes[0] = lowest address).
+    // Empirically verified with inline-asm `mtvsrd / mfvsrd /
+    // mtvsrdd / mfvsrld / stxvx` on real PPC64LE: mtvsrd of
+    // 0x1122334455667788 produces `00 00 00 00 00 00 00 00 88 77 66
+    // 55 44 33 22 11` in memory (LE bytes 8-15 hold the GPR bits with
+    // LSB at byte 8). Matching semantics here means the sim respects
+    // the full Power ISA, not a self-consistent LE-reversed
+    // convention.
     case 51: {
-      // mfvsrd RA, XS: GPR[RA] = XS.DW0 (bytes 0..7 of VSR).
-      // ISA §7.6.3.2.
+      // mfvsrd RA, XS: GPR[RA] = XS.DW0 = LE bytes 8..15.
       int xs = int(instr->rtValue() | (instr->bit(0) << 5));  // T + SX(TX)
-      uint8_t bytes[16];
-      getVSR128(xs, bytes);
-      int64_t val;
-      memcpy(&val, bytes, 8);
-      setRegister(instr->raValue(), val);
-      break;
-    }
-    case 179: {
-      // mtvsrd XT, RA: XT.DW0 = RA; XT.DW1 = 0. ISA §7.6.3.4.
-      int xt = int(instr->rtValue() | (instr->bit(0) << 5));
-      uint8_t bytes[16];
-      int64_t val = getRegister(instr->raValue());
-      memcpy(bytes, &val, 8);
-      memset(bytes + 8, 0, 8);
-      setVSR128(xt, bytes);
-      break;
-    }
-    case 243: {
-      // mtvsrwz XT, RA: XT.DW0 = zero_ext(RA[32:63]); XT.DW1 = 0.
-      // Zero-extend word from low 32 of RA. ISA §7.6.3.6.
-      int xt = int(instr->rtValue() | (instr->bit(0) << 5));
-      uint8_t bytes[16];
-      int64_t val = I64(U64(U32(getRegister(instr->raValue()))));
-      memcpy(bytes, &val, 8);
-      memset(bytes + 8, 0, 8);
-      setVSR128(xt, bytes);
-      break;
-    }
-    case 307: {
-      // mfvsrld RA, XS: GPR[RA] = XS.DW1 (bytes 8..15 of VSR).
-      // POWER9 (ISA 3.0) §7.6.3.3. Used for extracting the upper half of a
-      // Simd128 register after the JIT places a second 64-bit value there.
-      int xs = int(instr->rtValue() | (instr->bit(0) << 5));
       uint8_t bytes[16];
       getVSR128(xs, bytes);
       int64_t val;
@@ -3248,28 +3226,66 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       setRegister(instr->raValue(), val);
       break;
     }
+    case 179: {
+      // mtvsrd XT, RA: XT.DW0 = RA; XT.DW1 = 0.
+      // LE layout: bytes 8-15 ← RA, bytes 0-7 ← 0.
+      int xt = int(instr->rtValue() | (instr->bit(0) << 5));
+      uint8_t bytes[16];
+      int64_t val = getRegister(instr->raValue());
+      memset(bytes, 0, 8);
+      memcpy(bytes + 8, &val, 8);
+      setVSR128(xt, bytes);
+      break;
+    }
+    case 243: {
+      // mtvsrwz XT, RA: XT.DW0 = zero_ext(RA[32:63]); XT.DW1 = 0.
+      // The 32-bit value lives in the low 32 bits of DW0 = BE word 1,
+      // which on LE storage is LE bytes 8..11 (LE word 2); LE bytes
+      // 12..15 = 0 (upper half of DW0 = BE word 0 = zero-extended).
+      int xt = int(instr->rtValue() | (instr->bit(0) << 5));
+      uint8_t bytes[16];
+      uint32_t lo = U32(getRegister(instr->raValue()));
+      memset(bytes, 0, 16);
+      bytes[8]  = (uint8_t)(lo);
+      bytes[9]  = (uint8_t)(lo >> 8);
+      bytes[10] = (uint8_t)(lo >> 16);
+      bytes[11] = (uint8_t)(lo >> 24);
+      setVSR128(xt, bytes);
+      break;
+    }
+    case 307: {
+      // mfvsrld RA, XS: GPR[RA] = XS.DW1 = LE bytes 0..7.
+      // POWER9 §7.6.3.3.
+      int xs = int(instr->rtValue() | (instr->bit(0) << 5));
+      uint8_t bytes[16];
+      getVSR128(xs, bytes);
+      int64_t val;
+      memcpy(&val, bytes, 8);
+      setRegister(instr->raValue(), val);
+      break;
+    }
     case 403: {
-      // mtvsrws XT, RA: XT.DW0 = splat(RA[32:63]) across both words.
-      // i.e., each half of DW0 carries the low 32 bits of RA. ISA §7.6.3.7.
+      // mtvsrws XT, RA: each half of DW0 carries the low 32 bits of
+      // RA; XT.DW1 = 0. LE: bytes 8..15 = (lo<<32)|lo; bytes 0..7 = 0.
       int xt = int(instr->rtValue() | (instr->bit(0) << 5));
       uint8_t bytes[16];
       uint32_t lo = U32(getRegister(instr->raValue()));
       uint64_t val = ((uint64_t)lo << 32) | lo;
-      memcpy(bytes, &val, 8);
-      memset(bytes + 8, 0, 8);
+      memset(bytes, 0, 8);
+      memcpy(bytes + 8, &val, 8);
       setVSR128(xt, bytes);
       break;
     }
     case 435: {
-      // mtvsrdd XT, RA, RB: XT.DW0 = RA; XT.DW1 = RB. POWER9 (ISA 3.0)
-      // §7.6.3.5. Pairs two GPRs into a single VSR (e.g. builds a
-      // Simd128 mask from two 64-bit immediates).
+      // mtvsrdd XT, RA, RB: XT.DW0 = RA; XT.DW1 = RB. POWER9
+      // §7.6.3.5. LE: bytes 8-15 ← RA, bytes 0-7 ← RB. Verified
+      // empirically with inline-asm.
       int xt = int(instr->rtValue() | (instr->bit(0) << 5));
       uint8_t bytes[16];
       int64_t dw0 = getRegister(instr->raValue());
       int64_t dw1 = getRegister(instr->rbValue());
-      memcpy(bytes,     &dw0, 8);
-      memcpy(bytes + 8, &dw1, 8);
+      memcpy(bytes,     &dw1, 8);
+      memcpy(bytes + 8, &dw0, 8);
       setVSR128(xt, bytes);
       break;
     }
@@ -4593,11 +4609,35 @@ void Simulator::decodeVMX(SimInstruction* instr) {
   // handled in the switch below.
   {
     uint32_t va_xo = xo & 0x3Fu;
-    if (va_xo == 34 || va_xo == 42 || va_xo == 43) {
+    if (va_xo == 32 || va_xo == 33 || va_xo == 34 ||
+        va_xo == 42 || va_xo == 43) {
       uint32_t vrc = (instr->instructionBits() >> 6) & 0x1F;
       uint8_t cv[16];
       getVRBytes(vrc, cv);
-      if (va_xo == 34) {
+      if (va_xo == 32) {
+        // vmhaddshs VT,VA,VB,VC : VT[i] = sat_s16(
+        //   (s32)VA.h[i] * (s32)VB.h[i] >> 15 + (s32)VC.h[i])
+        // (no rounding term — use vmhraddshs for the rounded form).
+        for (int i = 0; i < 8; i++) {
+          int32_t prod = (int32_t)LANE_S16(a, i) * (int32_t)LANE_S16(b, i);
+          int32_t sum = (prod >> 15) + (int32_t)LANE_S16(cv, i);
+          if (sum > INT16_MAX) sum = INT16_MAX;
+          if (sum < INT16_MIN) sum = INT16_MIN;
+          SET_LANE_U16(r, i, (uint16_t)(int16_t)sum);
+        }
+      } else if (va_xo == 33) {
+        // vmhraddshs VT,VA,VB,VC : rounded Q15 multiply-add-saturate.
+        //   VT[i] = sat_s16(((s32)VA.h[i] * (s32)VB.h[i] + 0x4000)
+        //                   >> 15 + (s32)VC.h[i])
+        // Used by wasm i16x8.q15mulr_sat_s (VC is zero).
+        for (int i = 0; i < 8; i++) {
+          int32_t prod = (int32_t)LANE_S16(a, i) * (int32_t)LANE_S16(b, i);
+          int32_t sum = ((prod + 0x4000) >> 15) + (int32_t)LANE_S16(cv, i);
+          if (sum > INT16_MAX) sum = INT16_MAX;
+          if (sum < INT16_MIN) sum = INT16_MIN;
+          SET_LANE_U16(r, i, (uint16_t)(int16_t)sum);
+        }
+      } else if (va_xo == 34) {
         // vmladduhm VT,VA,VB,VC : VT = low16(VA*VB + VC)
         for (int i = 0; i < 8; i++) {
           uint16_t prod = LANE_U16(a, i) * LANE_U16(b, i);
@@ -5331,81 +5371,100 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       setVRBytes(vrt, r); break;
 
     // === Pack unsigned modulo: vpkuhum (halfword→byte), vpkuwum (word→halfword) ===
+    // Same B-first-then-A LE layout as the saturating variants;
+    // empirically verified via `vpkuhum` on real PPC64LE.
     case 14: {  // vpkuhum: VRT = low-byte of each halfword from VRA||VRB
-      uint8_t cat[16];
-      // Take low byte of each halfword (LE storage → byte 0 of each pair)
-      for (int i = 0; i < 8; i++) cat[i] = LANE_U8(a, i * 2);
-      for (int i = 0; i < 8; i++) cat[8 + i] = LANE_U8(b, i * 2);
-      memcpy(r, cat, 16);
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U8(r, i, LANE_U8(b, i * 2));
+      }
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U8(r, 8 + i, LANE_U8(a, i * 2));
+      }
       setVRBytes(vrt, r); break;
     }
     case 78: {  // vpkuwum
       for (int i = 0; i < 4; i++) {
-        SET_LANE_U16(r, i, (uint16_t)LANE_U32(a, i));
+        SET_LANE_U16(r, i, (uint16_t)LANE_U32(b, i));
       }
       for (int i = 0; i < 4; i++) {
-        SET_LANE_U16(r, 4 + i, (uint16_t)LANE_U32(b, i));
+        SET_LANE_U16(r, 4 + i, (uint16_t)LANE_U32(a, i));
       }
       setVRBytes(vrt, r); break;
     }
 
-    // === Pack with signed saturation: vpkshss (halfword→signed byte) ===
-    case 270: { // vpkshss
+    // === Pack (saturate or modulo) ===
+    //
+    // Per Power ISA v3.0B §6.9 vpk* definitions are BE-specified:
+    // VT.byte[0..7] = saturate(VA.halfword[0..7]), VT.byte[8..15] =
+    // saturate(VB.halfword[0..7]) (BE-numbered throughout). On
+    // PPC64LE register storage that inverts to: LE bytes 0-7 = VB's
+    // saturated halfwords, LE bytes 8-15 = VA's.
+    //
+    // Encodings verified against the Assembler-ppc64.h PPC_vpk*
+    // constants via `as -mppc64 -mlittle` + objdump, and semantics
+    // (B-first LE layout) verified empirically on real PPC64LE:
+    //   vpkshus = XO 270   (s16 → u8 sat)
+    //   vpkshss = XO 398   (s16 → s8 sat)
+    //   vpkswus = XO 334   (s32 → u16 sat)
+    //   vpkswss = XO 462   (s32 → s16 sat)
+    // The sim previously had three of these four labels rotated
+    // (270=vpkshss, 334=vpkshus, 398=vpkswus) so every i8x16/i16x8
+    // narrow_* call silently used the wrong saturation kind or
+    // lane width — vpkshss was completely absent.
+    case 398: { // vpkshss (signed halfword → signed byte)
       for (int i = 0; i < 8; i++) {
-        int v = LANE_S16(a, i);
+        int v = LANE_S16(b, i);
         if (v > INT8_MAX) v = INT8_MAX;
         if (v < INT8_MIN) v = INT8_MIN;
         SET_LANE_U8(r, i, (uint8_t)(int8_t)v);
       }
       for (int i = 0; i < 8; i++) {
-        int v = LANE_S16(b, i);
+        int v = LANE_S16(a, i);
         if (v > INT8_MAX) v = INT8_MAX;
         if (v < INT8_MIN) v = INT8_MIN;
         SET_LANE_U8(r, 8 + i, (uint8_t)(int8_t)v);
       }
       setVRBytes(vrt, r); break;
     }
-    case 462: { // vpkswss
+    case 462: { // vpkswss (signed word → signed halfword)
       for (int i = 0; i < 4; i++) {
-        int64_t v = LANE_S32(a, i);
+        int64_t v = LANE_S32(b, i);
         if (v > INT16_MAX) v = INT16_MAX;
         if (v < INT16_MIN) v = INT16_MIN;
         SET_LANE_U16(r, i, (uint16_t)(int16_t)v);
       }
       for (int i = 0; i < 4; i++) {
-        int64_t v = LANE_S32(b, i);
+        int64_t v = LANE_S32(a, i);
         if (v > INT16_MAX) v = INT16_MAX;
         if (v < INT16_MIN) v = INT16_MIN;
         SET_LANE_U16(r, 4 + i, (uint16_t)(int16_t)v);
       }
       setVRBytes(vrt, r); break;
     }
-
-    // === Pack with unsigned saturation: vpkshus / vpkswus ===
-    case 334: { // vpkshus (signed→unsigned byte sat)
+    case 270: { // vpkshus (signed halfword → unsigned byte, sat)
       for (int i = 0; i < 8; i++) {
-        int v = LANE_S16(a, i);
+        int v = LANE_S16(b, i);
         if (v > UINT8_MAX) v = UINT8_MAX;
         if (v < 0) v = 0;
         SET_LANE_U8(r, i, (uint8_t)v);
       }
       for (int i = 0; i < 8; i++) {
-        int v = LANE_S16(b, i);
+        int v = LANE_S16(a, i);
         if (v > UINT8_MAX) v = UINT8_MAX;
         if (v < 0) v = 0;
         SET_LANE_U8(r, 8 + i, (uint8_t)v);
       }
       setVRBytes(vrt, r); break;
     }
-    case 398: { // vpkswus
+    case 334: { // vpkswus (signed word → unsigned halfword, sat)
       for (int i = 0; i < 4; i++) {
-        int64_t v = LANE_S32(a, i);
+        int64_t v = LANE_S32(b, i);
         if (v > UINT16_MAX) v = UINT16_MAX;
         if (v < 0) v = 0;
         SET_LANE_U16(r, i, (uint16_t)v);
       }
       for (int i = 0; i < 4; i++) {
-        int64_t v = LANE_S32(b, i);
+        int64_t v = LANE_S32(a, i);
         if (v > UINT16_MAX) v = UINT16_MAX;
         if (v < 0) v = 0;
         SET_LANE_U16(r, 4 + i, (uint16_t)v);
@@ -5523,97 +5582,150 @@ void Simulator::decodeVSX(SimInstruction* instr) {
   uint32_t rb = instr->rbValue();
 
   switch (xo) {
+    // xscvdpsp / xscvdpspn / xscvspdp / xscvspdpn / xxbrd are
+    // XX2-form: XT/XB are each 6-bit (5-bit field + TX/BX extension at
+    // sim bits 0/1). Post-Phase-2 the JIT emits these with Simd128
+    // targets (encoding 32-63), which require the extension bit to
+    // select VR-space instead of FPR-space. The previous code used
+    // only the 5-bit field, so any VR-space target silently clobbered
+    // FPR 0..31 and the post-splat fbits in splatX4 never reached the
+    // vector lanes.
     case 265: {
-      // xscvdpsp: convert double to single (result in high word).
-      // Per Power ISA v3.0B: this is the "signaling" form — sNaN inputs
-      // are quieted by setting the MSB of the result's payload (and would
-      // signal VXSNAN). Wasm `f32.demote_f64` lowers to this op; the
-      // wasm spec also requires the result NaN to have the quiet bit set.
-      double frb = getFpuRegisterDouble(rb);
+      // xscvdpsp: double→single with sNaN quieting. BE word 0 of XT
+      // gets the result; other words undefined (we mirror HW and
+      // also set DW1 to 0). Wasm f32.demote_f64 uses this.
+      int xt = int(rt | (instr->bit(0) << 5));
+      int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
+      uint8_t bb[16];
+      getVSR128(xb, bb);
+      // Source double at BE DW0 = LE bytes 8..15 of xb.
+      uint64_t dbits = 0;
+      for (int i = 0; i < 8; i++) dbits |= ((uint64_t)bb[8 + i]) << (i * 8);
+      double frb;
+      memcpy(&frb, &dbits, sizeof(frb));
       float result = demoteDoublePreservingNaN(frb);
-      // Force quiet bit (MSB of f32 payload) on any NaN result.
       uint32_t fbits;
       memcpy(&fbits, &result, sizeof(fbits));
       if ((fbits & 0x7F800000u) == 0x7F800000u && (fbits & 0x007FFFFFu) != 0) {
         fbits |= 0x00400000u;
-        memcpy(&result, &fbits, sizeof(result));
       }
-      setFpuRegisterDouble(rt, promoteFloatPreservingNaN(result));
+      // Result: BE word 0 of XT = fbits → LE bytes 12..15 = fbits.
+      uint8_t out[16];
+      memset(out, 0, 16);
+      out[12] = (uint8_t)(fbits);
+      out[13] = (uint8_t)(fbits >> 8);
+      out[14] = (uint8_t)(fbits >> 16);
+      out[15] = (uint8_t)(fbits >> 24);
+      setVSR128(xt, out);
       break;
     }
     case 267: {
-      // xscvdpspn: same as xscvdpsp but non-signaling. Stores raw single
-      // bits in the high word of the destination VSR.
-      double frb = getFpuRegisterDouble(rb);
+      // xscvdpspn: same as xscvdpsp but non-signaling.
+      int xt = int(rt | (instr->bit(0) << 5));
+      int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
+      uint8_t bb[16];
+      getVSR128(xb, bb);
+      uint64_t dbits = 0;
+      for (int i = 0; i < 8; i++) dbits |= ((uint64_t)bb[8 + i]) << (i * 8);
+      double frb;
+      memcpy(&frb, &dbits, sizeof(frb));
       float result = demoteDoublePreservingNaN(frb);
       uint32_t fbits;
       memcpy(&fbits, &result, sizeof(fbits));
-      uint64_t val = ((uint64_t)fbits << 32);
-      setFpuRegister(rt, I64(val));
+      uint8_t out[16];
+      memset(out, 0, 16);
+      out[12] = (uint8_t)(fbits);
+      out[13] = (uint8_t)(fbits >> 8);
+      out[14] = (uint8_t)(fbits >> 16);
+      out[15] = (uint8_t)(fbits >> 24);
+      setVSR128(xt, out);
       break;
     }
     case 329: {
-      // xscvspdp: convert single to double. NaN-preserving.
-      uint64_t raw = U64(getFpuRegister(rb));
-      uint32_t fbits = (uint32_t)(raw >> 32);
+      // xscvspdp: single→double from BE word 0 of XB.
+      int xt = int(rt | (instr->bit(0) << 5));
+      int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
+      uint8_t bb[16];
+      getVSR128(xb, bb);
+      // BE word 0 = LE bytes 12..15 of xb.
+      uint32_t fbits = (uint32_t)bb[12] |
+                       ((uint32_t)bb[13] << 8) |
+                       ((uint32_t)bb[14] << 16) |
+                       ((uint32_t)bb[15] << 24);
       float fval;
       memcpy(&fval, &fbits, sizeof(fval));
-      setFpuRegisterDouble(rt, promoteFloatPreservingNaN(fval));
+      double dval = promoteFloatPreservingNaN(fval);
+      uint64_t dbits;
+      memcpy(&dbits, &dval, sizeof(dbits));
+      uint8_t out[16];
+      memset(out, 0, 8);
+      for (int i = 0; i < 8; i++) out[8 + i] = (uint8_t)(dbits >> (i * 8));
+      setVSR128(xt, out);
       break;
     }
     case 331: {
-      // xscvspdpn: same but non-signaling. NaN-preserving.
-      uint64_t raw = U64(getFpuRegister(rb));
-      uint32_t fbits = (uint32_t)(raw >> 32);
+      // xscvspdpn: non-signaling variant of xscvspdp.
+      int xt = int(rt | (instr->bit(0) << 5));
+      int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
+      uint8_t bb[16];
+      getVSR128(xb, bb);
+      uint32_t fbits = (uint32_t)bb[12] |
+                       ((uint32_t)bb[13] << 8) |
+                       ((uint32_t)bb[14] << 16) |
+                       ((uint32_t)bb[15] << 24);
       float fval;
       memcpy(&fval, &fbits, sizeof(fval));
-      setFpuRegisterDouble(rt, promoteFloatPreservingNaN(fval));
+      double dval = promoteFloatPreservingNaN(fval);
+      uint64_t dbits;
+      memcpy(&dbits, &dval, sizeof(dbits));
+      uint8_t out[16];
+      memset(out, 0, 8);
+      for (int i = 0; i < 8; i++) out[8 + i] = (uint8_t)(dbits >> (i * 8));
+      setVSR128(xt, out);
       break;
     }
     case 475: {
-      // xxbrd: byte-reverse doubleword
-      uint64_t val = U64(getFpuRegister(rb));
-      val = __builtin_bswap64(val);
-      setFpuRegister(rt, I64(val));
+      // xxbrd: byte-reverse each doubleword.
+      int xt = int(rt | (instr->bit(0) << 5));
+      int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
+      uint8_t bb[16], out[16];
+      getVSR128(xb, bb);
+      for (int i = 0; i < 8; i++) out[i] = bb[7 - i];
+      for (int i = 0; i < 8; i++) out[8 + i] = bb[15 - i];
+      setVSR128(xt, out);
       break;
     }
 
     // --- VSX XX3-form: xxpermdi ---
     //
-    // Power ISA v3.0B §7.6.1 xxpermdi XT, XA, XB, DM.
-    //
-    // Encoding: opcode 60; XX3-form XO = 10 (8-bit, at ISA bits 21-28 =
-    // LSB bits 3-10). DM is a 2-bit immediate at ISA bits 22-23
-    // (= LSB bits 8-9), the assembler emits it as `dm << 8`. AX/BX/TX
-    // each 1 bit at ISA bits 29/30/31 (= LSB bits 2/1/0), extending the
-    // 5-bit A/B/T to the 6-bit VSR register number 0-63.
-    //
-    // Our 9-bit XO extraction (bits 10:2) includes AX at position 0 and
-    // DM at positions 6-7. So xxpermdi covers 8 XO values:
-    //   {20,21}  DM=0        {84,85}   DM=1
-    //   {148,149} DM=2 (= xxswapd when XA==XB)   {212,213} DM=3
-    //
-    // Semantics (ISA DM[0] = MSB of DM value = bit 9 of instruction):
-    //   DM[0] selects which doubleword of XA goes to XT.DW0:
-    //     DM[0]=0: XT.DW0 = XA.DW0; DM[0]=1: XT.DW0 = XA.DW1.
-    //   DM[1] selects which doubleword of XB goes to XT.DW1:
-    //     DM[1]=0: XT.DW1 = XB.DW0; DM[1]=1: XT.DW1 = XB.DW1.
+    // Power ISA v3.0B §7.6.1 xxpermdi XT, XA, XB, DM:
+    //   XT.DW0 = XA.DW(DM[0])
+    //   XT.DW1 = XB.DW(DM[1])
+    // In BE, DW0 is MSB-side, DW1 is LSB-side. On PPC64LE register
+    // storage, DW0 = LE bytes 8-15 and DW1 = LE bytes 0-7. Verified
+    // empirically with a 4-case inline-asm probe on real PPC64LE (DM=0
+    // through 3); the sim's previous implementation used the reversed
+    // "DW0 = LE 0-7" convention which cancelled for self-swap
+    // round-trips but produced wrong halves when chained with
+    // ISA-correct ops (mtvsrd, xxspltw, mfvsrd).
     case 20: case 21:       // xxpermdi DM=0
     case 84: case 85:       // xxpermdi DM=1
-    case 148: case 149:     // xxpermdi DM=2
+    case 148: case 149:     // xxpermdi DM=2 (= xxswapd when XA==XB)
     case 212: case 213: {   // xxpermdi DM=3
-      uint8_t dm_hi = (xo >> 7) & 1;  // ISA DM[0] (LSB bit 9 of instruction)
-      uint8_t dm_lo = (xo >> 6) & 1;  // ISA DM[1] (LSB bit 8)
-      // Resolve 6-bit VSR numbers: 5-bit register field + extension bit.
-      int xa = int(instr->raValue() | (instr->bit(2) << 5));  // A | AX
-      int xb = int(instr->rbValue() | (instr->bit(1) << 5));  // B | BX
-      int xt = int(instr->rtValue() | (instr->bit(0) << 5));  // T | TX
+      uint8_t dm_hi = (xo >> 7) & 1;  // DM[0]
+      uint8_t dm_lo = (xo >> 6) & 1;  // DM[1]
+      int xa = int(instr->raValue() | (instr->bit(2) << 5));
+      int xb = int(instr->rbValue() | (instr->bit(1) << 5));
+      int xt = int(instr->rtValue() | (instr->bit(0) << 5));
       uint8_t xa_bytes[16], xb_bytes[16], result[16];
       getVSR128(xa, xa_bytes);
       getVSR128(xb, xb_bytes);
-      // DW0 of bytes[] = bytes[0..7] (lowest address); DW1 = bytes[8..15].
-      memcpy(result,     xa_bytes + (dm_hi ? 8 : 0), 8);
-      memcpy(result + 8, xb_bytes + (dm_lo ? 8 : 0), 8);
+      // DW0 in LE storage is bytes 8-15; DW1 is bytes 0-7.
+      //   XT.DW0 (result[8..15]) = XA.DW(dm_hi)
+      //   XT.DW1 (result[0..7])  = XB.DW(dm_lo)
+      // DW(0) is at LE 8, DW(1) is at LE 0.
+      memcpy(result + 8, xa_bytes + (dm_hi ? 0 : 8), 8);
+      memcpy(result,     xb_bytes + (dm_lo ? 0 : 8), 8);
       setVSR128(xt, result);
       break;
     }
@@ -5672,16 +5784,28 @@ void Simulator::decodeVSX(SimInstruction* instr) {
     }
 
     // === XX2-form: xxspltw (splat word from VRB[UIM] to all 4 lanes) ===
+    //
+    // Per Power ISA v3.0B §7.6.1 xxspltw: UIM selects one of four
+    // words in BE numbering. UIM=0 → BE word 0 (MSB side of the 128
+    // bits). On PPC64LE register storage that maps to LE word
+    // (3 - UIM). Verified empirically with inline-asm on real PPC64LE
+    // using {0x11111111, 0x22222222, 0x33333333, 0x44444444}: UIM=0
+    // splats 0x44444444 (= LE word 3), UIM=3 splats 0x11111111
+    // (= LE word 0). The JIT emits xxspltw UIM=1 after mtvsrd on the
+    // POWER8 splatX4 path — mtvsrd puts the GPR's low 32 bits in BE
+    // word 1 (= LE word 2 on HW), so xxspltw UIM=1 picks up exactly
+    // that word and splats it to every lane.
     case 164: case 165: {  // xxspltw, with TX bit
       int xt = int(rt | (instr->bit(0) << 5));
       int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
       uint32_t uim = (instr->instructionBits() >> 16) & 0x3;
+      uint32_t leIdx = 3 - uim;  // BE word UIM → LE word (3-UIM)
       uint8_t bb[16], result[16];
       getVSR128(xb, bb);
-      uint32_t word = (uint32_t)bb[uim * 4] |
-                      ((uint32_t)bb[uim * 4 + 1] << 8) |
-                      ((uint32_t)bb[uim * 4 + 2] << 16) |
-                      ((uint32_t)bb[uim * 4 + 3] << 24);
+      uint32_t word = (uint32_t)bb[leIdx * 4] |
+                      ((uint32_t)bb[leIdx * 4 + 1] << 8) |
+                      ((uint32_t)bb[leIdx * 4 + 2] << 16) |
+                      ((uint32_t)bb[leIdx * 4 + 3] << 24);
       for (int i = 0; i < 4; i++) {
         result[i * 4]     = (uint8_t)(word & 0xFF);
         result[i * 4 + 1] = (uint8_t)((word >> 8) & 0xFF);
