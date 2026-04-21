@@ -4937,6 +4937,265 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       }
       setVRBytes(vrt, r); break;
 
+    // === Per-lane shift left (count from VRB, low N bits per element) ===
+    case 260:  // vslb
+      for (int i = 0; i < 16; i++) {
+        SET_LANE_U8(r, i, LANE_U8(a, i) << (LANE_U8(b, i) & 7));
+      }
+      setVRBytes(vrt, r); break;
+    case 324:  // vslh
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U16(r, i, LANE_U16(a, i) << (LANE_U16(b, i) & 15));
+      }
+      setVRBytes(vrt, r); break;
+    case 388:  // vslw
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U32(r, i, LANE_U32(a, i) << (LANE_U32(b, i) & 31));
+      }
+      setVRBytes(vrt, r); break;
+    case 1476: // vsld
+      for (int i = 0; i < 2; i++) {
+        SET_LANE_U64(r, i, LANE_U64(a, i) << (LANE_U64(b, i) & 63));
+      }
+      setVRBytes(vrt, r); break;
+
+    // === Per-lane shift right unsigned ===
+    case 516:  // vsrb
+      for (int i = 0; i < 16; i++) {
+        SET_LANE_U8(r, i, LANE_U8(a, i) >> (LANE_U8(b, i) & 7));
+      }
+      setVRBytes(vrt, r); break;
+    case 580:  // vsrh
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U16(r, i, LANE_U16(a, i) >> (LANE_U16(b, i) & 15));
+      }
+      setVRBytes(vrt, r); break;
+    case 644:  // vsrw
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U32(r, i, LANE_U32(a, i) >> (LANE_U32(b, i) & 31));
+      }
+      setVRBytes(vrt, r); break;
+    case 1732: // vsrd
+      for (int i = 0; i < 2; i++) {
+        SET_LANE_U64(r, i, LANE_U64(a, i) >> (LANE_U64(b, i) & 63));
+      }
+      setVRBytes(vrt, r); break;
+
+    // === Per-lane shift right algebraic (signed) ===
+    case 772:  // vsrab
+      for (int i = 0; i < 16; i++) {
+        SET_LANE_U8(r, i,
+                    (uint8_t)(LANE_S8(a, i) >> (LANE_U8(b, i) & 7)));
+      }
+      setVRBytes(vrt, r); break;
+    case 836:  // vsrah
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U16(r, i,
+                     (uint16_t)(LANE_S16(a, i) >> (LANE_U16(b, i) & 15)));
+      }
+      setVRBytes(vrt, r); break;
+    case 900:  // vsraw
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U32(r, i,
+                     (uint32_t)(LANE_S32(a, i) >> (LANE_U32(b, i) & 31)));
+      }
+      setVRBytes(vrt, r); break;
+    case 964:  // vsrad
+      for (int i = 0; i < 2; i++) {
+        SET_LANE_U64(r, i,
+                     (uint64_t)(LANE_S64(a, i) >> (LANE_U64(b, i) & 63)));
+      }
+      setVRBytes(vrt, r); break;
+
+    // === POWER9 per-lane integer negate (subop in VRA field) ===
+    // PPC_vnegw = 0x10060602 → XO=0x602=1538, VRA=6
+    // PPC_vnegd = 0x10070602 → XO=0x602=1538, VRA=7
+    case 1538:
+      if (vra == 6) {  // vnegw
+        for (int i = 0; i < 4; i++) {
+          SET_LANE_U32(r, i, (uint32_t)(-LANE_S32(b, i)));
+        }
+      } else if (vra == 7) {  // vnegd
+        for (int i = 0; i < 2; i++) {
+          SET_LANE_U64(r, i, (uint64_t)(-LANE_S64(b, i)));
+        }
+      } else {
+        MOZ_CRASH_UNSAFE_PRINTF("decodeVMX XO=1538: unknown subop %u", vra);
+      }
+      setVRBytes(vrt, r); break;
+
+    // === vmladduhm (VA-form, 4-arg): VRT = (VRA*VRB + VRC) low halfword ===
+    case 34: {
+      uint32_t vrc = (instr->instructionBits() >> 6) & 0x1F;
+      uint8_t cv[16];
+      getVRBytes(vrc, cv);
+      for (int i = 0; i < 8; i++) {
+        uint16_t prod = LANE_U16(a, i) * LANE_U16(b, i);
+        SET_LANE_U16(r, i, prod + LANE_U16(cv, i));
+      }
+      setVRBytes(vrt, r); break;
+    }
+
+    // === vsel (VA-form): VRT[i] = (VRC[i] & VRB[i]) | (~VRC[i] & VRA[i]) ===
+    case 42: {
+      uint32_t vrc = (instr->instructionBits() >> 6) & 0x1F;
+      uint8_t cv[16];
+      getVRBytes(vrc, cv);
+      for (int i = 0; i < 16; i++) {
+        r[i] = (uint8_t)((cv[i] & b[i]) | (~cv[i] & a[i]));
+      }
+      setVRBytes(vrt, r); break;
+    }
+
+    // === Unpack high signed (BE-numbering = LE indices 8..15) ===
+    // vupkhsb: VRT[i] = sign_extend_to_16(VRA[i+0..7]). On LE storage with
+    // BE-named "high" being the low-indexed bytes, vupkhsb sign-extends the
+    // low 8 bytes of VRA into 8 halfwords. PPC64LE wasm calls these the
+    // "high" lanes per PPC convention; the JIT compensates internally via
+    // the vupklsb/vupkhsb swap documented in MacroAssembler-ppc64-inl.h.
+    case 526:  // vupkhsb (high signed byte → halfword)
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U16(r, i, (uint16_t)(int16_t)LANE_S8(b, 8 + i));
+      }
+      setVRBytes(vrt, r); break;
+    case 590:  // vupkhsh (high signed halfword → word)
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U32(r, i, (uint32_t)(int32_t)LANE_S16(b, 4 + i));
+      }
+      setVRBytes(vrt, r); break;
+    case 1614: // vupkhsw (high signed word → dword) POWER8+
+      for (int i = 0; i < 2; i++) {
+        SET_LANE_U64(r, i, (uint64_t)(int64_t)LANE_S32(b, 2 + i));
+      }
+      setVRBytes(vrt, r); break;
+    case 654:  // vupklsb (low signed byte → halfword) — PPC LE: takes high lanes
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U16(r, i, (uint16_t)(int16_t)LANE_S8(b, i));
+      }
+      setVRBytes(vrt, r); break;
+    case 718:  // vupklsh (low signed halfword → word)
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U32(r, i, (uint32_t)(int32_t)LANE_S16(b, i));
+      }
+      setVRBytes(vrt, r); break;
+    case 1742: // vupklsw (low signed word → dword)
+      for (int i = 0; i < 2; i++) {
+        SET_LANE_U64(r, i, (uint64_t)(int64_t)LANE_S32(b, i));
+      }
+      setVRBytes(vrt, r); break;
+
+    // === Pack unsigned modulo: vpkuhum (halfword→byte), vpkuwum (word→halfword) ===
+    case 14: {  // vpkuhum: VRT = low-byte of each halfword from VRA||VRB
+      uint8_t cat[16];
+      // Take low byte of each halfword (LE storage → byte 0 of each pair)
+      for (int i = 0; i < 8; i++) cat[i] = LANE_U8(a, i * 2);
+      for (int i = 0; i < 8; i++) cat[8 + i] = LANE_U8(b, i * 2);
+      memcpy(r, cat, 16);
+      setVRBytes(vrt, r); break;
+    }
+    case 78: {  // vpkuwum
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U16(r, i, (uint16_t)LANE_U32(a, i));
+      }
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U16(r, 4 + i, (uint16_t)LANE_U32(b, i));
+      }
+      setVRBytes(vrt, r); break;
+    }
+
+    // === Pack with signed saturation: vpkshss (halfword→signed byte) ===
+    case 270: { // vpkshss
+      for (int i = 0; i < 8; i++) {
+        int v = LANE_S16(a, i);
+        if (v > INT8_MAX) v = INT8_MAX;
+        if (v < INT8_MIN) v = INT8_MIN;
+        SET_LANE_U8(r, i, (uint8_t)(int8_t)v);
+      }
+      for (int i = 0; i < 8; i++) {
+        int v = LANE_S16(b, i);
+        if (v > INT8_MAX) v = INT8_MAX;
+        if (v < INT8_MIN) v = INT8_MIN;
+        SET_LANE_U8(r, 8 + i, (uint8_t)(int8_t)v);
+      }
+      setVRBytes(vrt, r); break;
+    }
+    case 462: { // vpkswss
+      for (int i = 0; i < 4; i++) {
+        int64_t v = LANE_S32(a, i);
+        if (v > INT16_MAX) v = INT16_MAX;
+        if (v < INT16_MIN) v = INT16_MIN;
+        SET_LANE_U16(r, i, (uint16_t)(int16_t)v);
+      }
+      for (int i = 0; i < 4; i++) {
+        int64_t v = LANE_S32(b, i);
+        if (v > INT16_MAX) v = INT16_MAX;
+        if (v < INT16_MIN) v = INT16_MIN;
+        SET_LANE_U16(r, 4 + i, (uint16_t)(int16_t)v);
+      }
+      setVRBytes(vrt, r); break;
+    }
+
+    // === Pack with unsigned saturation: vpkshus / vpkswus ===
+    case 334: { // vpkshus (signed→unsigned byte sat)
+      for (int i = 0; i < 8; i++) {
+        int v = LANE_S16(a, i);
+        if (v > UINT8_MAX) v = UINT8_MAX;
+        if (v < 0) v = 0;
+        SET_LANE_U8(r, i, (uint8_t)v);
+      }
+      for (int i = 0; i < 8; i++) {
+        int v = LANE_S16(b, i);
+        if (v > UINT8_MAX) v = UINT8_MAX;
+        if (v < 0) v = 0;
+        SET_LANE_U8(r, 8 + i, (uint8_t)v);
+      }
+      setVRBytes(vrt, r); break;
+    }
+    case 398: { // vpkswus
+      for (int i = 0; i < 4; i++) {
+        int64_t v = LANE_S32(a, i);
+        if (v > UINT16_MAX) v = UINT16_MAX;
+        if (v < 0) v = 0;
+        SET_LANE_U16(r, i, (uint16_t)v);
+      }
+      for (int i = 0; i < 4; i++) {
+        int64_t v = LANE_S32(b, i);
+        if (v > UINT16_MAX) v = UINT16_MAX;
+        if (v < 0) v = 0;
+        SET_LANE_U16(r, 4 + i, (uint16_t)v);
+      }
+      setVRBytes(vrt, r); break;
+    }
+
+    // === POWER9 compare not-equal (vcmpne{b,h,w}) — Rc=0 and Rc=1 ===
+    case 7:    // vcmpneb
+    case 1031: // vcmpneb.
+      for (int i = 0; i < 16; i++) {
+        SET_LANE_U8(r, i, LANE_U8(a, i) != LANE_U8(b, i) ? 0xFF : 0);
+      }
+      setVRBytes(vrt, r); break;
+    case 71:   // vcmpneh
+    case 1095: // vcmpneh.
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U16(r, i, LANE_U16(a, i) != LANE_U16(b, i) ? 0xFFFF : 0);
+      }
+      setVRBytes(vrt, r); break;
+    case 135:  // vcmpnew
+    case 1159: // vcmpnew.
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U32(r, i,
+                     LANE_U32(a, i) != LANE_U32(b, i) ? 0xFFFFFFFFu : 0);
+      }
+      setVRBytes(vrt, r); break;
+
+    // === Population count per byte (POWER8) ===
+    case 1795: { // vpopcntb (XO 0x703 = 1795). VRA field unused.
+      for (int i = 0; i < 16; i++) {
+        SET_LANE_U8(r, i, (uint8_t)__builtin_popcount(LANE_U8(b, i)));
+      }
+      setVRBytes(vrt, r); break;
+    }
+
     // === vsldoi: VRT = (VRA || VRB) shifted left by SH bytes (SH at bits 22..25) ===
     case 44: case 45: case 46: case 47: {
       // SH is at bits 22..25 (PPC) → LSB bits 6..9 of the instruction →
