@@ -8,18 +8,20 @@
 - **Remote test machine:** `tle@192.168.1.247` — Fedora 44, ppc64le, POWER9, 32 cores, 64 GB RAM, GCC 16.0.1
 - **Bug:** https://bugzilla.mozilla.org/show_bug.cgi?id=1860412
 
-## Status (2026-04-20)
+## Status (2026-04-21)
 
 **SpiderMonkey JIT + Full Firefox: FULLY WORKING.**
 
 | Suite | POWER9 default | POWER8 forced |
 |---|---|---|
 | Release (GCC), full jit-tests | PASSED ALL | PASSED ALL |
-| `wasm/` (`--jitflags=ion`), 6071 tests | PASSED ALL | PASSED ALL |
+| `wasm/` (`--jitflags=ion`), 6080 tests | PASSED ALL | PASSED ALL |
+| `wasm/js-promise-integration/`, 42 tests | PASSED ALL | PASSED ALL |
 | `wasm/simd` (`--jitflags=all`), 191 tests | PASSED ALL | PASSED ALL |
 | `wasm/ppc64-simd-vr-clobber` regression | PASSED ALL | PASSED ALL |
+| Full jstests with `wasm_js_promise_integration=true` | 54,398 / 54,398 | 54,398 / 54,398 |
 
-**Browser benchmarks (POWER9):** JetStream 3.0 browser = 37.05 pts (2026-04-19). SM-shell JetStream = 36.82 pts (P9) / 35.50 pts (P8 forced). The ~3.6% P9→P8 gap is the `min/maxDouble` fallback, rem/mod fallback, and a few P8-slower SIMD paths (see "Open opportunities" below). Speedometer 3.1, Google Maps, Google Earth all run to completion.
+**Browser benchmarks (POWER9):** JetStream 3.0 browser = 37.05 pts (2026-04-19). SM-shell JetStream = 36.82 pts (P9) / 35.50 pts (P8 forced). The ~3.6% P9→P8 gap is the `min/maxDouble` fallback, rem/mod fallback, and a few P8-slower SIMD paths. Speedometer 3.1, Google Maps, Google Earth all run to completion.
 
 **Known pre-existing failure:** `gc/oomInRegExp2.js` under Ion (`--baseline-eager`/`--ion-eager` configs) — PPC64-specific double-free in BaselineCompile teardown under OOM simulation. Exists at every checkpoint we can build. Production paths unaffected. **Deferred.**
 
@@ -155,10 +157,10 @@ assembler-helper algebra it's inverting.
 
 ## Recent work (2026-04-21)
 
-- **JSPI (WebAssembly JS Promise Integration) enabled** (commit `456f8cf17b`). Added `ppc64` to the two `wasm_jspi` whitelists in `js/moz.configure` and rounded `ContRedZoneSize` up to a page-size multiple in `ContStack::allocate` so the bottom guard page lands on a page boundary under PPC64LE's 64 KiB pages (without this, `gc::ProtectPages` trips `MOZ_RELEASE_ASSERT(length % pageSize == 0)` at `Memory.cpp:548`). On 4 KiB-page arches the round-up is a no-op. **No arch-specific stack-switch code was required** — ARM64's two `JS_CODEGEN_ARM64` blocks in `WasmStacks.cpp` are PSP/real-SP sync quirks that have no PPC64 analog; `ClobberWasmRegsForLongJmp` is arch-neutral; the MacroAssembler abstractions (`loadStackPtr`, `framePointer`, `call`, `jump`) already work correctly on PPC64. Results: `wasm/js-promise-integration` jit-tests 42/42 on P9 and 42/42 on P8-forced; full `wasm/` suite still 6080/6080 on both configs; full jstests **54,398 / 54,398 on both configs** — the 21 previously pre-existing `wasm/jsapi/jspi/*` failures are now zero. Closes PLAN.md deferred item "JSPI PPC64 port".
-- **Phase 2.2 SIMD helper cleanup**. Deleted the four `_vsr` assembler wrappers (`as_xxlor_vsr`, `as_xxlxor_vsr`, `as_xxlnor_vsr`, `as_xxpermdi_vsr`) and the `XX3FormVSR` shim — introduced 2026-04-14 as VSR-addressing workarounds back when Simd128 lived in FPR namespace, made obsolete when Phase 2 moved Simd128 into VR namespace. Last 3 callers also cleaned up: `rotateRightSimd128` collapses a 3-instruction VR0-staging sequence into a single `as_vsldoi(dest, src, src, 16-shift)`; `EmitVmxBinaryNot` uses the plain `as_xxlnor`. Closes PLAN.md deferred item #8. P9 + P8-forced wasm/ 6080/6080; jstests 54,398/54,419 (21 pre-existing JSPI failures, unchanged).
-- **MED audit item #4 fixed — `branchAdd32`/`Sub32`/`Mul32` Overflow scratch usage**. The three Overflow paths were reading/writing `SecondScratchReg` (r12) directly while the caller may also have acquired it via `UseScratchRegisterScope`. Converted all three to acquire scratches through the scope; `branchMul32` now acquires two. No miscompile in the wild — the MED was a brittleness concern — but the fix is the right hygiene. P9 + P8-forced `wasm/` suite clean (6080/6080 each).
-- **MED audit item #5 evaluated — NOT a real hazard, left unchanged**. Initially attempted a 16-byte-aligned rewrite of `pushReturnAddress`/`popReturnAddress` and `EmitPreBarrier`; this broke `wasm::Frame` FP-chain unwinding (assertion `PushedRetAddr == masm.currentOffset() - *entry` at `WasmFrameIter.cpp:758`). Root cause: `wasm::Frame` is exactly 16 bytes (callerFP + returnAddress) and `GenerateCallablePrologue` *requires* `pushReturnAddress` to decrement SP by exactly 8 — the second 8-byte push of `FramePointer` completes the 16-byte frame. Any padding here detaches the FP chain. The 8-byte intermediate misalignment between the two pushes is identical to the pattern ARM64/LoongArch use for their equivalents and is never observed by a C call. Reverted; added an explanatory comment at the top of `pushReturnAddress`.
+- **JSPI enabled** (commit `456f8cf17b`). Two-file change: `js/moz.configure` adds `ppc64` to the `wasm_jspi` whitelists; `WasmStacks.cpp::ContStack::allocate` rounds `ContRedZoneSize` (32 KiB) up to a page-size multiple so the bottom guard page lands on a page boundary under PPC64LE's 64 KiB pages. Without the round-up, `gc::ProtectPages` trips `MOZ_RELEASE_ASSERT(length % pageSize == 0)` at `Memory.cpp:548`. On 4 KiB-page arches this is a no-op. No arch-specific stack-switch code needed — the two `JS_CODEGEN_ARM64` blocks in `EmitSwitchStack` / `EmitCallContUnwind` are PSP/real-SP sync quirks with no PPC64 analog, and `ClobberWasmRegsForLongJmp` is arch-neutral. Results: `wasm/js-promise-integration` 42/42 both configs; full `wasm/` 6080/6080 both configs; full jstests with the pref on **54,398/54,398** both configs (21 previously-failing `wasm/jsapi/jspi/*` now pass).
+- **Phase 2.2 SIMD helper cleanup** (commit `15ce509fc6`). Deleted `as_xxlor_vsr` / `as_xxlxor_vsr` / `as_xxlnor_vsr` / `as_xxpermdi_vsr` and `XX3FormVSR`. Introduced 2026-04-14 for pre-Phase-2 VSR staging; obsolete once Phase 2 moved Simd128 into VR namespace. Last callers: `rotateRightSimd128` (3-insn staging → single `as_vsldoi`), `EmitVmxBinaryNot` (`as_xxlnor_vsr` → `as_xxlnor`). Closes deferred item #8.
+- **MED audit item #4 fixed** (commit `4d047f8582`). `branchAdd32`/`Sub32`/`Mul32` Overflow paths now acquire scratches via `UseScratchRegisterScope` instead of using `SecondScratchReg` (r12) directly.
+- **MED audit item #5 evaluated — NOT a real hazard, left unchanged**. Tried a 16-byte-aligned rewrite of `pushReturnAddress`/`EmitPreBarrier`; broke `wasm::Frame` FP-chain unwinding (assertion at `WasmFrameIter.cpp:758`). `wasm::Frame` is exactly 16 bytes and `GenerateCallablePrologue` requires `pushReturnAddress` to decrement SP by exactly 8 so the subsequent `push(FramePointer)` completes the 16-byte frame. Matches ARM64 / LoongArch pattern. Reverted; added explanatory comment.
 
 ## Recent work (2026-04-20)
 
@@ -208,9 +210,9 @@ Full detail in git log; short version for future pool work:
 
 **Phase 2.1 sweep (13 commits):** ~80 dynamic instructions shaved across the highest-fanout helpers (extmul/extmul32/dot/widen/allTrue). Also uncovered and fixed the "X/A-form scalar FP on Simd128 reg corrupts opcode" bug class.
 
-**Phase 2.0a revert lesson (commit `f87bb89e7a`):** attempted to land the `PushRegsInMask` refactor (single `stxvx` vs `stfd + xxpermdi + stfd`) as a NOOP precursor. Broke 4 bailout tests. Root cause: old layout has a hidden invariant — for any FP-encoded register K, the first 8 bytes of its 16-byte Push-frame slot are interpretable as a scalar Double (= what `stfd` would write). `BailoutStack` relies on this cross-kind read. `stxvx` puts LE element 0 at offset 0, which is the wrong half for the cross-kind read. The refactor HAS to land atomically with the encoding switch so Simd128 lives in physically-distinct registers. 2.0a in isolation is unsafe.
+**Phase 2.2 (2026-04-21, commit `15ce509fc6`):** deleted the four vestigial `_vsr` assembler wrappers + `XX3FormVSR` shim. Three stragglers collapsed (`rotateRightSimd128` to single `as_vsldoi`; `EmitVmxBinaryNot` to plain `as_xxlnor`).
 
-**Phase 2.2 shipped 2026-04-21:** deleted `as_xxlor_vsr`, `as_xxlxor_vsr`, `as_xxlnor_vsr`, `as_xxpermdi_vsr` and the `XX3FormVSR` shim. `rotateRightSimd128` no longer stages through VR0 (replaced 3 instructions with a single `as_vsldoi`); `EmitVmxBinaryNot` uses `as_xxlnor` directly. P9 + P8-forced wasm/ jit-tests 6080/6080; full jstests 54,398/54,419 (the 21 failures are all `wasm/jsapi/jspi/*` — JSPI is feature-gated, unrelated to this cleanup).
+**Phase 2.0a revert lesson (commit `f87bb89e7a`):** attempted to land the `PushRegsInMask` refactor (single `stxvx` vs `stfd + xxpermdi + stfd`) as a NOOP precursor. Broke 4 bailout tests. Root cause: old layout has a hidden invariant — for any FP-encoded register K, the first 8 bytes of its 16-byte Push-frame slot are interpretable as a scalar Double (= what `stfd` would write). `BailoutStack` relies on this cross-kind read. `stxvx` puts LE element 0 at offset 0, which is the wrong half for the cross-kind read. The refactor HAS to land atomically with the encoding switch so Simd128 lives in physically-distinct registers. 2.0a in isolation is unsafe.
 
 ---
 
@@ -409,9 +411,11 @@ The JetStream 3 argon2-wasm benchmark was a pre-existing Ion-only miscompile (no
 | 6 | Simulator (Phase A: 90.0% pass rate on ARM64 Linux host, 2026-04-21) | DONE (Phase A) |
 | SIMD | Wasm SIMD Tiers 0-10, ~280 methods, 191/191 jit-tests on P8 and P9 | DONE |
 | AssemblerBufferWithConstantPools | Phases 1-4b + Phase 5 (P9 addpcis) | DONE |
-| Simd128 VR-namespace | Phases 1.0 / 1.1 / 1.2 / 2.0 / 2.1 | DONE (2.2 cleanup pending) |
+| Simd128 VR-namespace | Phases 1.0 / 1.1 / 1.2 / 2.0 / 2.1 / 2.2 | DONE |
 | Full-port correctness audit | 5-category sweep (branch/cmp, load/store, arith/shifts, float/NaN, atomics+SIMD+frame) | DONE 2026-04-19 |
 | PR Review HIGH-1..HIGH-13 | 22 findings | ALL CLOSED 2026-04-18/19 |
 | Phase 2.1 stragglers | 9 SIMD VR-clobber helpers + 1 dead-code overload | CLOSED 2026-04-19 |
 | `lowerWasmCompareAndSelect` {U,}Int32 / {U,}Int64 | 2.0× speedup on microbench | CLOSED 2026-04-20 |
 | P8 `truncSatFloat64x2ToInt32x4` scratch exhaustion | 4 tests / 26 configs unblocked | CLOSED 2026-04-20 |
+| MED audit item #4 (branchAdd32/Sub32/Mul32 scratch hygiene) | Rewrote to use `UseScratchRegisterScope` | CLOSED 2026-04-21 |
+| WebAssembly JS Promise Integration (JSPI) | `wasm_jspi` whitelist + red-zone page-rounding | CLOSED 2026-04-21 |
