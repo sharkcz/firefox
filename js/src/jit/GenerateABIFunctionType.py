@@ -539,7 +539,14 @@ def riscv64_simulator_dispatch(func_types):
 
 
 # PPC64 ELFv2 ABI: 8 int arg regs (r3-r10), 13 FP arg regs (f1-f13).
-# Independent int/float counters (same as LoongArch64).
+# Each floating-point argument consumes BOTH a float-arg slot AND a
+# general-purpose-register shadow slot (capped at 8 GPR slots), matching
+# what GCC and the JIT's ABIArgGenerator do for ELFv2 PPC64LE. Without
+# the shadow, integer args following a float go to the wrong register
+# at the call boundary, producing a use-after-free / wrong-pointer crash
+# in the C callee. (Verified empirically by disassembling
+# NumberBigIntCompare(double, BigInt*) on real PPC64: BigInt* is read
+# from r4, not r3.)
 def ppc64_args(func_type):
     contents = ""
     numIntArgRegs = 8
@@ -579,6 +586,9 @@ def ppc64_args(func_type):
             else:
                 contents += f"f{floatRegIndex}_s"
                 floatRegIndex += 1
+            # ELFv2: FP arg also consumes a GPR shadow slot.
+            if intRegIndex < numIntArgRegs:
+                intRegIndex += 1
         elif arg == "Float64":
             if floatRegIndex == numFloatArgRegs:
                 contents += f"mozilla::BitwiseCast<double>(sp_[{stackOffset}])"
@@ -586,6 +596,9 @@ def ppc64_args(func_type):
             else:
                 contents += f"f{floatRegIndex}_d"
                 floatRegIndex += 1
+            # ELFv2: FP arg also consumes a GPR shadow slot.
+            if intRegIndex < numIntArgRegs:
+                intRegIndex += 1
     assert intRegIndex <= numIntArgRegs
     assert floatRegIndex <= numFloatArgRegs
     return contents
