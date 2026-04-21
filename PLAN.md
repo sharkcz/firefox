@@ -33,12 +33,6 @@
 
 Grouped by impact. Correctness items = none outstanding; everything below is performance or code-hygiene.
 
-### Real P8 slowdowns worth hunting
-
-**None identified.** A 2026-04-20 audit of every `if (HasPOWER9()) { ... } else { /* P8 */ }` site confirmed that all POWER9 fast paths are already in place (`xs{min,max}jdp`, `modsw/moduw/modsd/modud`, `lxvx/stxvx`, `vneg{w,d}`, `cnttzd/w`, `xxbrd`, `mtvsrws`, `mcrxrx`, `addpcis`, `xxspltib`, `vcmpne{b,h,w}`, `isel`). The POWER8 fallbacks are all the shortest sequence POWER8 can encode — not missed optimizations but hardware-capability gaps. The ~3.6% P9→P8 JetStream gap is diffuse and not traceable to a single fixable hotspot.
-
-The earlier `min/maxDouble`/`min/maxFloat32` J-form fast path shipped 2026-04-19 (commit `a3f0bbd372`) and remains the last measurable P9 win.
-
 ### Defensive NYI defaults (crash if new op ever lands)
 
 All unreachable under today's test matrix (13,572/13,572 pass). Each is ~small to fill in if a new wasm op lands without a PPC64 case.
@@ -59,12 +53,10 @@ Not real gaps.
 1. **Compare-exchange-fail-path reservation leak** (PR Review MED). Three workarounds evaluated; all pessimise the success path. Hazard is narrow per ISA (interrupts/context switches/other `stwcx.` clear reservations).
 2. **`computeConditionCode` r0 clobber on POWER8 overflow path** (PR Review MED). Refactor identified but ~30 LOC cross-file change; no current path hits it.
 3. **`EmitCallIC` uses `R2.scratchReg()`** (PR Review MED). Plausibly safe per IC convention; would need deeper IC-protocol audit to confirm.
-4. **MED items from the 2026-04-19 audit** (no observed miscompile, callers re-normalize):
+4. **Remaining MED items from the 2026-04-19 audit** (no observed miscompile, callers re-normalize). The original audit had 6 sub-items; #4 and #5 resolved 2026-04-21 (see Recent work). The 4 that remain:
    - `cmp8Set`/`cmp16Set` Eq/NEq stylistic inconsistency with `branch8`/`branch16`.
    - `compareExchange` 32-bit sign-extends vs ARM64 zero-extends.
    - `branchTruncateFloat32MaybeModUint32` fallible vs ARM64/RISC-V infallible (deopt only).
-   - `branchAdd32`/`Sub32` Overflow uses `SecondScratchReg` directly (brittle, no observed bug).
-   - `pushReturnAddress`/`popReturnAddress` and `EmitPreBarrier push(r0)` decrement SP by 8 (breaks 16-byte JitStackAlignment, currently masked by `setupUnalignedABICall`).
    - `mulHighUnsigned32` sign- vs zero-extend; `lshiftPtr`/`rshiftPtr` Register variant doesn't mask — both LOW latent hazards, no current callers.
 5. **`movePtr(ImmWord)` constant-pool routing** — would save ~2 insns/call on P9; payoff smaller than FP constants.
 6. **POWER10 stubs** — `HasPOWER10()` detection, `paddi`/`pld`/`plxv` fast paths. Hardware-gated.
@@ -161,6 +153,11 @@ No batching, no speculation. Every commit cites the ISA section and the
 assembler-helper algebra it's inverting.
 
 ---
+
+## Recent work (2026-04-21)
+
+- **MED audit item #4 fixed — `branchAdd32`/`Sub32`/`Mul32` Overflow scratch usage**. The three Overflow paths were reading/writing `SecondScratchReg` (r12) directly while the caller may also have acquired it via `UseScratchRegisterScope`. Converted all three to acquire scratches through the scope; `branchMul32` now acquires two. No miscompile in the wild — the MED was a brittleness concern — but the fix is the right hygiene. P9 + P8-forced `wasm/` suite clean (6080/6080 each).
+- **MED audit item #5 evaluated — NOT a real hazard, left unchanged**. Initially attempted a 16-byte-aligned rewrite of `pushReturnAddress`/`popReturnAddress` and `EmitPreBarrier`; this broke `wasm::Frame` FP-chain unwinding (assertion `PushedRetAddr == masm.currentOffset() - *entry` at `WasmFrameIter.cpp:758`). Root cause: `wasm::Frame` is exactly 16 bytes (callerFP + returnAddress) and `GenerateCallablePrologue` *requires* `pushReturnAddress` to decrement SP by exactly 8 — the second 8-byte push of `FramePointer` completes the 16-byte frame. Any padding here detaches the FP chain. The 8-byte intermediate misalignment between the two pushes is identical to the pattern ARM64/LoongArch use for their equivalents and is never observed by a C call. Reverted; added an explanatory comment at the top of `pushReturnAddress`.
 
 ## Recent work (2026-04-20)
 
