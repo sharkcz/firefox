@@ -216,7 +216,7 @@ CodeOffset MacroAssemblerPPC64Compat::toggledCall(JitCode* target,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   // stanza(8) + mtctr/bctrl(2) = 10 instructions.
-  m_buffer.enterNoPool(10);
+  m_buffer.enterNoPool(kNoPoolPatchableBranchInsns);
   BufferOffset boLoad =
       emitLoad64Stanza(scratch, (uint64_t)uintptr_t(target->raw()));
   CodeOffset offset(boLoad.getOffset());
@@ -546,7 +546,7 @@ CodeOffset MacroAssembler::call(Label* label) {
     int32_t callOffset = offset - 9 * (int32_t)sizeof(uint32_t);
     if (JOffImm26::IsInRange(callOffset)) {
       // Short: 9 nops + bl = 10 instructions.
-      m_buffer.enterNoPool(10);
+      m_buffer.enterNoPool(kNoPoolPatchableBranchInsns);
       writeInst(NopInst);
       writeInst(NopInst);
       writeInst(NopInst);
@@ -561,7 +561,7 @@ CodeOffset MacroAssembler::call(Label* label) {
       return CodeOffset(currentOffset());
     }
     // Long call to bound label: stanza(8) + mtctr + bctrl = 10 instructions.
-    m_buffer.enterNoPool(10);
+    m_buffer.enterNoPool(kNoPoolPatchableBranchInsns);
     BufferOffset bo =
         emitLoad64Stanza(SecondScratchReg, LabelBase::INVALID_OFFSET);
     xs_mtctr(SecondScratchReg);
@@ -571,7 +571,7 @@ CodeOffset MacroAssembler::call(Label* label) {
     return CodeOffset(currentOffset());
   }
   // Emit a CallTag stanza: trap + chain + 8 nops (10 instructions total).
-  m_buffer.enterNoPool(10);
+  m_buffer.enterNoPool(kNoPoolPatchableBranchInsns);
   BufferOffset bo = xs_trap_tagged(CallTag);
   writeInst(label->used() ? label->offset() : LabelBase::INVALID_OFFSET);
   writeInst(NopInst);
@@ -596,7 +596,7 @@ CodeOffset MacroAssembler::call(const Address& addr) {
 void MacroAssembler::call(ImmPtr target) {
   uint64_t addr = uintptr_t(target.value);
   // stanza(8) + mtctr + bctrl = 10 instructions.
-  m_buffer.enterNoPool(10);
+  m_buffer.enterNoPool(kNoPoolPatchableBranchInsns);
   BufferOffset bo = emitLoad64Stanza(CallReg, addr);
   addPendingJump(bo, target, RelocationKind::HARDCODED);
   xs_mtctr(CallReg);
@@ -762,7 +762,7 @@ CodeOffset MacroAssembler::nopPatchableToCall() {
   // Emit 10 nops that can be patched to a call stanza:
   // 8 load64 nops + mtctr nop + bctrl nop
   // Return offset AFTER the stanza (= the return address).
-  m_buffer.enterNoPool(10);
+  m_buffer.enterNoPool(kNoPoolPatchableBranchInsns);
   writeInst(NopInst);
   writeInst(NopInst);
   writeInst(NopInst);
@@ -943,7 +943,7 @@ CodeOffset MacroAssembler::farJumpWithPatch() {
 
   // stanza(8) + mtctr + bctr = 10 instructions.
   CodeOffset loadOffset(currentOffset());
-  m_buffer.enterNoPool(10);
+  m_buffer.enterNoPool(kNoPoolPatchableBranchInsns);
   emitLoad64Stanza(scratch, 0);
   xs_mtctr(scratch);
   as_bctr();
@@ -1068,7 +1068,7 @@ void MacroAssembler::call(JitCode* c) {
 CodeOffset MacroAssembler::callWithPatch() {
   // Emit a CallTag-sized stanza of nops. Will be patched by patchCall.
   // Return offset AFTER the stanza (= the return address when bl executes).
-  m_buffer.enterNoPool(10);
+  m_buffer.enterNoPool(kNoPoolPatchableBranchInsns);
   writeInst(NopInst);
   writeInst(NopInst);
   writeInst(NopInst);

@@ -25,6 +25,30 @@ inline bool is_uintN(uint64_t x, unsigned n) {
   return !(x >> n);
 }
 
+// enterNoPool() guard sizes. Inhibiting the constant pool keeps these
+// stanzas at a fixed instruction count, which patchers and long-branch
+// resolvers rely on. Each constant names a distinct stanza shape; see
+// the emitting call site for the exact layout.
+//
+// kNoPoolLoad64StanzaInsns (8): emitLoad64Stanza body — 8 NOPs that
+//   WriteLoad64Instructions later overwrites in place with the 5-insn
+//   lis/ori/rldimi/oris/ori sequence (unused trailing slots stay NOP).
+//
+// kNoPoolPatchableBranchInsns (10): patchable far call / jump /
+//   unconditional branch. Three alternative shapes, all fitting the
+//   same budget:
+//     - load64 stanza (8) + mtctr + bctr[l]  = 10  (bound call/jump)
+//     - 9 NOPs + bl                          = 10  (short bound call)
+//     - xs_trap_tagged(TAG) + chain + 8 NOPs = 10  (fwd-ref stanza)
+//
+// kNoPoolCondLongBranchInsnsP8Max (14): conditional long branch, POWER8
+//   Overflow worst case. POWER8 has no mcrxrx so overflow/carry test is
+//   mfxer+rlwinm+mtcrf (3 insns) on top of the base shape. Budget =
+//   3 (XER inspection) + 1 (bc) + 8 (load64 stanza) + 2 (mtctr+bctr) = 14.
+static constexpr size_t kNoPoolLoad64StanzaInsns = 8;
+static constexpr size_t kNoPoolPatchableBranchInsns = 10;
+static constexpr size_t kNoPoolCondLongBranchInsnsP8Max = 14;
+
 enum LoadStoreSize {
   SizeByte = 8,
   SizeHalfWord = 16,
@@ -265,7 +289,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   // Pool flushes are inhibited during emission to prevent pool data
   // from being inserted mid-stanza.
   BufferOffset emitLoad64Stanza(Register dest, uint64_t value) {
-    m_buffer.enterNoPool(8);
+    m_buffer.enterNoPool(kNoPoolLoad64StanzaInsns);
     BufferOffset bo = writeInst(NopInst);
     writeInst(NopInst);
     writeInst(NopInst);
@@ -440,7 +464,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       return;
     }
     // Unbound label: emit trap-tagged stanza (10 slots).
-    m_buffer.enterNoPool(10);
+    m_buffer.enterNoPool(kNoPoolPatchableBranchInsns);
     BufferOffset bo = xs_trap_tagged(BTag);
     writeInst(label->used() ? label->offset() : LabelBase::INVALID_OFFSET);
     writeInst(NopInst);
@@ -504,7 +528,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       // Long conditional branch for bound label.
       // XER ops(0-3) + cror(0-1) + bc(1) + stanza(8) + mtctr(1) + bctr(1).
       // P8 Overflow: mfxer+rlwinm+mtcrf+bc+stanza+mtctr+bctr = 14 max.
-      m_buffer.enterNoPool(14);
+      m_buffer.enterNoPool(kNoPoolCondLongBranchInsnsP8Max);
       as_bc((int16_t)44, InvertCondition(cond));
       BufferOffset boLoad =
           emitLoad64Stanza(SecondScratchReg, LabelBase::INVALID_OFFSET);
@@ -517,7 +541,7 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     // Forward reference: emit BCTag stanza.
     // XER ops(0-3) + cror(0-1) + bc(1) + trap_tagged(1) + chain(1) + 8 NOPs.
     // P8 Overflow: mfxer+rlwinm+mtcrf+bc+trap+chain+8NOPs = 14 max.
-    m_buffer.enterNoPool(14);
+    m_buffer.enterNoPool(kNoPoolCondLongBranchInsnsP8Max);
     as_bc((int16_t)44, InvertCondition(cond));
     BufferOffset bo = xs_trap_tagged(BCTag);
     writeInst(label->used() ? label->offset() : LabelBase::INVALID_OFFSET);
