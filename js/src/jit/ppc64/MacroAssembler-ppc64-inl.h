@@ -5110,7 +5110,8 @@ void MacroAssembler::q15MulrInt16x8Relaxed(FloatRegister lhs, FloatRegister rhs,
   q15MulrSatInt16x8(lhs, rhs, dest);
 }
 
-// x86_shared SIMD overloads with temp registers — PPC64 stubs
+// SIMD overloads accepting an extra FloatRegister temp (shared-header signature
+// used by x86; on PPC64 the temp is unused for most of these).
 void MacroAssembler::popcntInt8x16(FloatRegister src, FloatRegister dest,
                                    FloatRegister temp) {
   popcntInt8x16(src, dest);
@@ -5163,7 +5164,7 @@ void MacroAssembler::dotInt8x16Int7x16ThenAdd(FloatRegister lhs,
   as_vadduwm(d, d, s);
 }
 
-// Additional SIMD stubs (arm64-only and x86/x64 patterns)
+// SIMD ops ported from arm64- and x86/x64-shaped signatures.
 
 void MacroAssembler::blendInt8x16(const uint8_t lanes[16], FloatRegister lhs,
                                   FloatRegister rhs, FloatRegister dest) {
@@ -5456,7 +5457,7 @@ void MacroAssembler::replaceLaneInt64x2(unsigned lane, Register64 rhs,
   }
 }
 
-// x86_shared 3-arg overloads — linker stubs
+// SIMD 3-operand arithmetic (x86_shared-style signatures).
 
 void MacroAssembler::addFloat32x4(FloatRegister lhs, FloatRegister rhs,
                                   FloatRegister dest) {
@@ -5582,7 +5583,7 @@ void MacroAssembler::swizzleInt8x16(FloatRegister lhs, FloatRegister rhs,
   loadUnalignedSimd128(Address(StackPointer, -16), scratch);
   as_xxland(dest, dest, scratch);
 }
-// More x86_shared 3-arg SIMD stubs
+// SIMD 3-operand arithmetic (continued).
 
 void MacroAssembler::addInt32x4(FloatRegister lhs, FloatRegister rhs,
                                 FloatRegister dest) {
@@ -5696,7 +5697,7 @@ void MacroAssembler::widenDotInt16x8(FloatRegister lhs, FloatRegister rhs,
   as_vadduwm(d, s, d);
 }
 
-// Shift and FMA stubs
+// SIMD variable-shift and FMA helpers.
 
 // splatX16 / splatX8 clobber their `src` GPR (they reuse it as a temp).
 // The shared helper contract preserves `rhs` (matches ARM64's `Dup`),

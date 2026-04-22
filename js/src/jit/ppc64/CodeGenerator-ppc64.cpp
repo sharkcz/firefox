@@ -2395,7 +2395,7 @@ void CodeGenerator::visitWasmAtomicBinopI64(LWasmAtomicBinopI64* lir) {
                            addr, temp, output);
 }
 
-// SIMD (all stubs)
+// SIMD code generators.
 void CodeGenerator::visitSimd128(LSimd128* ins) {
   FloatRegister dest = ToFloatRegister(ins->output());
   masm.loadConstantSimd128(ins->simd128(), dest);

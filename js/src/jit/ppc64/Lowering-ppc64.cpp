@@ -397,7 +397,7 @@ void LIRGeneratorPPC64::lowerAtomicStore64(MStoreUnboxedScalar* ins) {
 }
 
 // ===============================================================
-// LIRGenerator::visit* stubs
+// LIRGenerator::visit* implementations
 
 void LIRGenerator::visitBox(MBox* box) {
   MDefinition* opd = box->getOperand(0);
@@ -847,7 +847,7 @@ void LIRGenerator::visitWasmAtomicBinopHeap(MWasmAtomicBinopHeap* ins) {
   define(lir, ins);
 }
 
-// SIMD stubs
+// SIMD lowering
 void LIRGenerator::visitWasmTernarySimd128(MWasmTernarySimd128* ins) {
 #ifdef ENABLE_WASM_SIMD
   MOZ_ASSERT(ins->type() == MIRType::Simd128);

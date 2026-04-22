@@ -2176,14 +2176,13 @@ void Assembler::processCodeLabels(uint8_t* rawCode) {
 
 // ========================================================================
 // Constant pool callbacks (required by AssemblerBufferWithConstantPools).
-// These are stubs for now — constant pool loads are not yet used.
-// The pool infrastructure is active but no code emits pool entries yet.
 // ========================================================================
 
 /* static */
 void Assembler::InsertIndexIntoTag(uint8_t* load, uint32_t index) {
-  // Encode pool entry index into the instruction placeholder.
-  // For now, just store the index in the low 16 bits.
+  // Stash the pool entry index in the hint word's low 16 bits; the high
+  // bits carry the dest reg and load type, consumed by
+  // PatchConstantPoolLoad when the pool is resolved.
   uint32_t* inst = (uint32_t*)load;
   *inst = (*inst & 0xFFFF0000) | (index & 0xFFFF);
 }
