@@ -3203,15 +3203,16 @@ FaultingCodeOffset MacroAssembler::storeUnalignedSimd128(
 //    unsignedWidenHighInt32x4) that are now also fixed. Don't add new
 //    violations.
 //
-// 3. **Red-zone stash** (`storeUnalignedSimd128(reg, Address(SP, -16))` +
-//    `loadUnalignedSimd128(...)`) is the right tool when a helper genuinely
-//    needs >1 SIMD scratch AND adding a Lowering temp would require LIR +
-//    MIR + CodeGen changes. ELFv2 reserves 288 bytes below SP; we use at
-//    most 32. Live users: `extAddPairwiseInt*` (2 slots), `swizzleInt8x16`
+// 3. **Red-zone stash** — use `RedZoneStashSimd128` / `RedZoneRestoreSimd128`
+//    (declared just below) when a helper genuinely needs >1 SIMD scratch
+//    AND adding a Lowering temp would require LIR + MIR + CodeGen changes.
+//    ELFv2 reserves 288 bytes below SP; we use at most 32 (two 16-byte
+//    slots). Live users: `extAddPairwiseInt*` (2 slots), `swizzleInt8x16`
 //    (1 slot), `dotInt8x16Int7x16ThenAdd` 4-arg (1 slot). If you find
 //    yourself wanting a 3rd slot or nested save/restore, prefer a Lowering
 //    temp instead — the red-zone approach is tolerable because it's
-//    self-contained to a single helper.
+//    self-contained to a single helper. The `MOZ_ASSERT(slot < 2)` inside
+//    the helpers enforces this at test time.
 //
 // 4. `splatX{8,16}` CLOBBER their source GPR (see the footgun note at
 //    those helpers). Copy the source or reload the constant before the
@@ -3220,6 +3221,23 @@ FaultingCodeOffset MacroAssembler::storeUnalignedSimd128(
 // Simd128 lives in VR-namespace (VSR32-63), so VMX ops address Simd128
 // FloatRegisters directly with no staging. Encoding is 32-63; the VMX
 // VR field is 5-bit (0-31), so we mask with `& 31`.
+
+// Two 16-byte Simd128 slots available in the ELFv2 red zone for short-lived
+// SIMD spills (see point 3 of the SIMD conventions preamble above).
+static constexpr int kRedZoneSimd128MaxSlots = 2;
+
+static inline void RedZoneStashSimd128(MacroAssembler& masm, FloatRegister src,
+                                       int slot) {
+  MOZ_ASSERT(slot >= 0 && slot < kRedZoneSimd128MaxSlots);
+  masm.storeUnalignedSimd128(src, Address(StackPointer, -16 * (slot + 1)));
+}
+
+static inline void RedZoneRestoreSimd128(MacroAssembler& masm, int slot,
+                                         FloatRegister dest) {
+  MOZ_ASSERT(slot >= 0 && slot < kRedZoneSimd128MaxSlots);
+  masm.loadUnalignedSimd128(Address(StackPointer, -16 * (slot + 1)), dest);
+}
+
 typedef void (*VmxBinaryFn)(Assembler&, uint8_t, uint8_t, uint8_t);
 
 static void EmitVmxBinary(MacroAssembler& masm, VmxBinaryFn vmxOp,
@@ -4580,18 +4598,18 @@ void MacroAssembler::absFloat64x2(FloatRegister src, FloatRegister dest) {
     uint8_t destEnc = dest.encoding() & 31;                                  \
     UseScratchRegisterScope temps(asMasm());                                 \
     Register tmp = temps.Acquire();                                          \
-    /* Stash original src to red zone so dest may freely alias src. */       \
-    storeUnalignedSimd128(src, Address(getStackPointer(), -16));             \
+    /* Slot 0 = src (so dest may freely alias src).                        */\
+    /* Slot 1 = even product (freed into scratch before second vmul).      */\
+    RedZoneStashSimd128(*this, src, 0);                                      \
     movePtr(ImmWord(0x01), tmp);                                             \
     splatFn(tmp, scratch);          /* scratch = splat(1) */                 \
     vmulEvenOp(destEnc, srcEnc, s); /* dest = even */                        \
-    /* Stash even, reload src into scratch, rebuild splat in dest. */        \
-    storeUnalignedSimd128(dest, Address(getStackPointer(), -32));            \
-    loadUnalignedSimd128(Address(getStackPointer(), -16), scratch);          \
+    RedZoneStashSimd128(*this, dest, 1);                                     \
+    RedZoneRestoreSimd128(*this, 0, scratch);                                \
     movePtr(ImmWord(0x01), tmp); /* splatFn clobbered tmp on prior call */   \
     splatFn(tmp, dest);                                                      \
     vmulOddOp(destEnc, s, destEnc); /* dest = odd */                         \
-    loadUnalignedSimd128(Address(getStackPointer(), -32), scratch);          \
+    RedZoneRestoreSimd128(*this, 1, scratch);                                \
     vaddOp(destEnc, destEnc, s); /* dest = odd + even */                     \
   }
 
@@ -5144,7 +5162,7 @@ void MacroAssembler::dotInt8x16Int7x16ThenAdd(FloatRegister lhs,
   as_vadduhm(t, s, t);
 
   // Spill original accumulator before clobbering dest as a product temp.
-  storeUnalignedSimd128(dest, Address(StackPointer, -16));
+  RedZoneStashSimd128(*this, dest, 0);
 
   // Step 2: splat_hw(1) → scratch.
   {
@@ -5160,7 +5178,7 @@ void MacroAssembler::dotInt8x16Int7x16ThenAdd(FloatRegister lhs,
   as_vadduwm(d, d, s);
 
   // Step 4: dest += original accumulator.
-  loadUnalignedSimd128(Address(StackPointer, -16), scratch);
+  RedZoneRestoreSimd128(*this, 0, scratch);
   as_vadduwm(d, d, s);
 }
 
@@ -5554,8 +5572,8 @@ void MacroAssembler::swizzleInt8x16(FloatRegister lhs, FloatRegister rhs,
   // Wasm i8x16.swizzle: result[i] = (rhs[i] < 16) ? lhs[rhs[i]] : 0.
   // Strategy without a separate "zero source" register:
   //   1. mask = vcmpgtub(splat(16), rhs) — 0xFF where rhs < 16, else 0.
-  //      Stash to red zone (-16(r1)) since the only Simd128 scratch we
-  //      have is needed below for ctrl.
+  //      Stash to red zone since the only Simd128 scratch we have is
+  //      needed below for ctrl.
   //   2. ctrl = vsububs(splat(15), rhs) — max(0, 15-rhs).
   //   3. dest = vperm(lhs, lhs, ctrl) — bytes from lhs (bogus where
   //      ctrl was clamped to 0; will be masked off).
@@ -5569,7 +5587,7 @@ void MacroAssembler::swizzleInt8x16(FloatRegister lhs, FloatRegister rhs,
   }
   as_vcmpgtub(scratch.encoding() & 31, scratch.encoding() & 31,
               rhs.encoding() & 31);
-  storeUnalignedSimd128(scratch, Address(StackPointer, -16));
+  RedZoneStashSimd128(*this, scratch, 0);
   {
     UseScratchRegisterScope temps(asMasm());
     Register tmp = temps.Acquire();
@@ -5580,7 +5598,7 @@ void MacroAssembler::swizzleInt8x16(FloatRegister lhs, FloatRegister rhs,
              rhs.encoding() & 31);
   as_vperm(dest.encoding() & 31, lhs.encoding() & 31, lhs.encoding() & 31,
            scratch.encoding() & 31);
-  loadUnalignedSimd128(Address(StackPointer, -16), scratch);
+  RedZoneRestoreSimd128(*this, 0, scratch);
   as_xxland(dest, dest, scratch);
 }
 // SIMD 3-operand arithmetic (continued).
