@@ -6461,6 +6461,11 @@ void Simulator::disable_single_stepping() {
 
 template <bool enableStopSimAt>
 void Simulator::execute() {
+  if (single_stepping_ && getenv("PPC64_TRACE_SIM")) {
+    fprintf(stderr, "[sim] enter execute pc=0x%lx lr=0x%lx fp=0x%lx sp=0x%lx\n",
+            (long)get_pc(), (long)getLR(), (long)getRegister(fp),
+            (long)getRegister(sp));
+  }
   if (single_stepping_) {
     single_step_callback_(single_step_callback_arg_, this, nullptr);
   }
@@ -6473,6 +6478,13 @@ void Simulator::execute() {
       dbg.debug();
     } else {
       if (single_stepping_) {
+        if (getenv("PPC64_TRACE_SIM")) {
+          fprintf(stderr,
+                  "[sim] step icount=%llu pc=0x%lx instr=0x%08x lr=0x%lx fp=0x%lx sp=0x%lx\n",
+                  (unsigned long long)icount_, (long)program_counter,
+                  *(uint32_t*)program_counter, (long)getLR(),
+                  (long)getRegister(fp), (long)getRegister(sp));
+        }
         single_step_callback_(single_step_callback_arg_, this,
                               (void*)program_counter);
       }
