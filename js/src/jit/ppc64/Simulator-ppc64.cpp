@@ -6532,7 +6532,19 @@ void Simulator::callInternal(uint8_t* entry) {
   int64_t r31_val = getRegister(r31);
   int64_t sp_val = getRegister(sp);
 
+#ifdef DEBUG
   // Set up callee-saved registers with a known value to detect clobbers.
+  // DEBUG-only: in release this would silently corrupt every JS-jit-entry
+  // stub frame, since the stub saves r14-r31 to its stack early on. Any
+  // single-step-profiling sample taken later (or any unwind through the
+  // stub's saved CSR area) then dereferences `icount_` as a frame
+  // pointer and crashes — see e.g. wasm/profiling.js, ion-error-*.js,
+  // ion-lazy-tables.js, ion-callerfp-tag.js, return-call-profiling.js,
+  // externref-global-postbarrier.js, builtin-modules/i8vecmul.js,
+  // asm.js/testBug1357053.js (all single-step-profiling tests). In
+  // debug builds the value collides with the same callsites but the
+  // MOZ_ASSERTs below catch any actual ABI violation, which is the
+  // entire point.
   int64_t callee_saved_value = icount_;
   setRegister(r14, callee_saved_value);
   setRegister(r15, callee_saved_value);
@@ -6552,6 +6564,7 @@ void Simulator::callInternal(uint8_t* entry) {
   setRegister(r29, callee_saved_value);
   setRegister(r30, callee_saved_value);
   setRegister(r31, callee_saved_value);
+#endif
 
   // Start the simulation.
   if (Simulator::StopSimAt != -1) {
@@ -6560,6 +6573,7 @@ void Simulator::callInternal(uint8_t* entry) {
     execute<false>();
   }
 
+#ifdef DEBUG
   // Check that the callee-saved registers have been preserved.
   MOZ_ASSERT(callee_saved_value == getRegister(r14));
   MOZ_ASSERT(callee_saved_value == getRegister(r15));
@@ -6579,6 +6593,7 @@ void Simulator::callInternal(uint8_t* entry) {
   MOZ_ASSERT(callee_saved_value == getRegister(r29));
   MOZ_ASSERT(callee_saved_value == getRegister(r30));
   MOZ_ASSERT(callee_saved_value == getRegister(r31));
+#endif
 
   // Restore callee-saved registers.
   setRegister(r14, r14_val);
