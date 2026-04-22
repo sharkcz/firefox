@@ -2107,11 +2107,29 @@ bool js::wasm::StartUnwinding(const RegisterState& registers,
         AssertMatchesCallSite(fixedPC, fixedFP);
 #elif defined(JS_CODEGEN_PPC64)
       } else if (offsetInCode >= codeRange->ret() - PoppedFP &&
-                 offsetInCode <= codeRange->ret()) {
-        // FP and RA are loaded from the Frame before addToStackPtr, so
-        // the Frame is still on the stack. Read RA from there.
+                 offsetInCode < codeRange->ret()) {
+        // PPC64 epilogue (FP loaded, SP not yet adjusted):
+        //   ld r0, 8(sp)      ; restore RA into r0
+        //   ld FP, 0(sp)      ; restore caller's FP
+        //   <-- poppedFP -->
+        //   addi sp, sp, 16   ; pop the Frame
+        //   <-- ret -->
+        //   mtlr r0; blr
+        // In the [poppedFP, ret) window the addi has not run, so *sp
+        // is still the saved Frame and sp[8] is the caller's RA.
         MOZ_ASSERT(*sp == fp);
         fixedPC = Frame::fromUntaggedWasmExitFP(sp)->returnAddress();
+        fixedFP = fp;
+        AssertMatchesCallSite(fixedPC, fixedFP);
+      } else if (offsetInCode == codeRange->ret()) {
+        // PPC64 epilogue, after addi: SP is the caller's, the Frame
+        // has been freed; *sp is unrelated memory. The saved RA is
+        // still in r0 (mtlr hasn't run yet), and crucially LR has
+        // not been overwritten since function entry — so
+        // registers.lr is still the caller's PC. fp is the loaded
+        // caller's FP. Single-step profiling fires at this exact PC
+        // every time, so getting it right matters.
+        fixedPC = (uint8_t*)registers.lr;
         fixedFP = fp;
         AssertMatchesCallSite(fixedPC, fixedFP);
 #elif defined(JS_CODEGEN_ARM64) || defined(JS_CODEGEN_LOONG64)
