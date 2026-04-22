@@ -658,8 +658,12 @@ static const unsigned PoppedFPJitEntry = 8;
 static const unsigned PushedRetAddr = 8;
 static const unsigned PushedFP = 12;
 static const unsigned SetFP = 16;
-static const unsigned PoppedFP = 4;
-static const unsigned PoppedFPJitEntry = 4;
+// Callable + jit-entry epilogues between poppedFP and *ret are:
+//   mtlr r0; addi sp, sp, 16  (two 4-byte instructions — 8 bytes).
+// mtlr must come before addi so LR holds the caller's RA throughout the
+// post-poppedFP window (single-step profiling fires every instruction).
+static const unsigned PoppedFP = 8;
+static const unsigned PoppedFPJitEntry = 8;
 #elif defined(JS_CODEGEN_NONE) || defined(JS_CODEGEN_WASM32)
 // Synthetic values to satisfy asserts and avoid compiler warnings.
 static const unsigned PushedRetAddr = 0;
@@ -903,9 +907,16 @@ static void GenerateCallableEpilogue(MacroAssembler& masm, unsigned framePushed,
   masm.loadPtr(Address(StackPointer, Frame::callerFPOffset()), FramePointer);
   poppedFP = masm.currentOffset();
 
+  // Move RA into LR BEFORE popping the Frame. If the order were addi/mtlr,
+  // single-step profiling firing at the mtlr instruction would see: sp
+  // already moved (so saved RA at sp[8] is gone), addi already executed,
+  // and LR still holding the address right after the function's last `bl`
+  // (i.e. inside this function, not the caller's RA). With mtlr first,
+  // the entire post-poppedFP window has LR == caller's RA available
+  // either via sp[8] (pre-addi) or registers.lr (post-mtlr).
+  masm.xs_mtlr(js::jit::r0);
   masm.addToStackPtr(Imm32(sizeof(Frame)));
   *ret = masm.currentOffset();
-  masm.xs_mtlr(js::jit::r0);
   masm.as_blr();
 
 #elif defined(JS_CODEGEN_ARM64)
@@ -1646,15 +1657,17 @@ void wasm::GenerateJitEntryEpilogue(MacroAssembler& masm,
   }
 #elif defined(JS_CODEGEN_PPC64)
   // Load RA and FP from the frame while it's still on the stack, then
-  // pop the frame, restore LR, and return.
+  // restore LR, pop the frame, and return. mtlr must precede addi so LR
+  // holds the caller's RA across the whole post-poppedFP window (see
+  // GenerateCallableEpilogue for the matching rationale).
   masm.loadPtr(Address(StackPointer, Frame::returnAddressOffset()),
                js::jit::r0);
   masm.loadPtr(Address(StackPointer, Frame::callerFPOffset()), FramePointer);
   poppedFP = masm.currentOffset();
 
+  masm.xs_mtlr(js::jit::r0);
   masm.addToStackPtr(Imm32(sizeof(Frame)));
   offsets->ret = masm.currentOffset();
-  masm.xs_mtlr(js::jit::r0);
   masm.as_blr();
 #else
   // Forbid pools for the same reason as described in GenerateCallablePrologue.
@@ -2108,27 +2121,29 @@ bool js::wasm::StartUnwinding(const RegisterState& registers,
 #elif defined(JS_CODEGEN_PPC64)
       } else if (offsetInCode >= codeRange->ret() - PoppedFP &&
                  offsetInCode < codeRange->ret()) {
-        // PPC64 epilogue (FP loaded, SP not yet adjusted):
-        //   ld r0, 8(sp)      ; restore RA into r0
+        // PPC64 epilogue (RA loaded into r0, FP restored, RA not yet
+        // moved to LR, SP not yet adjusted):
+        //   ld r0, 8(sp)      ; restore caller's RA into r0
         //   ld FP, 0(sp)      ; restore caller's FP
         //   <-- poppedFP -->
+        //   mtlr r0           ; LR := caller's RA
         //   addi sp, sp, 16   ; pop the Frame
         //   <-- ret -->
-        //   mtlr r0; blr
+        //   blr
         // In the [poppedFP, ret) window the addi has not run, so *sp
         // is still the saved Frame and sp[8] is the caller's RA.
+        // (registers.lr would also be correct after mtlr executes, but
+        // sp[8] is valid throughout this window — including before mtlr —
+        // so we read it consistently.)
         MOZ_ASSERT(*sp == fp);
         fixedPC = Frame::fromUntaggedWasmExitFP(sp)->returnAddress();
         fixedFP = fp;
         AssertMatchesCallSite(fixedPC, fixedFP);
       } else if (offsetInCode == codeRange->ret()) {
-        // PPC64 epilogue, after addi: SP is the caller's, the Frame
-        // has been freed; *sp is unrelated memory. The saved RA is
-        // still in r0 (mtlr hasn't run yet), and crucially LR has
-        // not been overwritten since function entry — so
-        // registers.lr is still the caller's PC. fp is the loaded
-        // caller's FP. Single-step profiling fires at this exact PC
-        // every time, so getting it right matters.
+        // PPC64 epilogue, at the blr: addi has run, so SP is the
+        // caller's and *sp is unrelated memory. mtlr ran earlier in
+        // the [poppedFP, ret) window, so LR holds the caller's RA.
+        // fp holds the restored caller's FP.
         fixedPC = (uint8_t*)registers.lr;
         fixedFP = fp;
         AssertMatchesCallSite(fixedPC, fixedFP);
