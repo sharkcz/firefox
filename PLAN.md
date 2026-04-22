@@ -272,6 +272,60 @@ assembler-helper algebra it's inverting.
   with a non-stack value before calling the wasm function (DEBUG-only
   assertions catch it on real hardware; release sim doesn't).
 
+- **Single-step profiling — tail-call tempFP + callable-epilogue LR reordering** (commits `acbd14b7a880`, `2c02c4a1fb25`, `6a7502330012`).
+  Closed the remaining single-step-profiling family in one session by
+  fixing two distinct PPC64 bugs plus one expectation mismatch. All
+  three are ISA/encoding-verified and exercised end-to-end through
+  wasm/profiling.js and wasm/tail-calls/return-call-profiling.js.
+   24. `shell/js.cpp::SingleStepCallback` was reading
+       `sim->getRegister(r15)` for `state.tempFP`, but PPC64's
+       `WasmTailCallFPScratchReg = ABINonArgReg3 = r22`
+       (`Assembler-ppc64.h:210,245`). r15 holds whatever the caller had.
+       During a wasm `return_call` the `CollapseWasmFrame*` sequence
+       emits `RestoreFpRa` unwind info telling the unwinder to use
+       `registers.tempFP`; reading r15 produced a bogus pointer and
+       `wasm::ProfilingFrameIterator::operator++` SIGSEGV'd dereferencing
+       `Frame::fromUntaggedWasmExitFP(callerFP_)->returnAddress()` on
+       every run of `return-call-profiling.js` (4 configs × SIGSEGV).
+   25. `GenerateCallableEpilogue` and `GenerateJitEntryEpilogue` emitted
+       `ld r0; ld FP; <poppedFP>; addi sp; <ret>; mtlr r0; blr`.
+       Single-step profiling fires per-instruction; at the `mtlr` PC
+       `sp` has already moved (saved RA at `sp[8]` is gone) AND LR still
+       holds the address right after the function's last `bl` — a PC
+       *inside the same function*, not the caller's RA. Reading
+       `registers.lr` there walked the iter back into the same function,
+       producing spurious "0,0" and extra-"0" samples in `profiling.js`
+       whenever function 0 called another wasm function. (Leaf
+       functions happened to work because LR was never overwritten in
+       the body.) Fix: reorder to
+       `ld r0; ld FP; <poppedFP>; mtlr r0; addi sp; <ret>; blr`. After
+       `mtlr` LR is the caller's RA, and before `addi` the Frame is
+       still on the stack so `sp[8]` is valid — the whole post-poppedFP
+       window is coherent. `PoppedFP` / `PoppedFPJitEntry` bump 4 → 8
+       to reflect the two-instruction window; the matching case in
+       `StartUnwinding` reverts to `offsetInCode == codeRange->ret()`
+       (= blr) with registers.lr, since the `[poppedFP, ret)` handler
+       now covers both `mtlr` and `addi`.
+   26. `wasm/profiling.js` math-builtin sub-tests: skip
+       `ceil`/`floor`/`trunc` on PPC64 (`getBuildConfiguration("ppc64")
+       && func !== 'nearest'`). PPC64's JIT inlines those wasm ops as
+       native `frip`/`frim`/`friz` instructions — `Assembler::HasRoundInstruction`
+       returns true for Up/Down/TowardsZero, and
+       `FunctionCompiler::tryInlineUnaryBuiltin` takes that fast path.
+       So no builtin thunk is ever called; the expected
+       `"<,0,>", "<builtin>,0,>", "<,0,>"` frames simply don't exist.
+       Confirmed by tracing the sim's native-call callback (never
+       fires for these ops). `nearest` stays enabled because PPC64's
+       `frin` is not IEEE round-to-even and the JIT falls back to the
+       thunk. Same skip pattern as ARM64, which uses native `frint*`.
+
+  Final state of wasm/ jit-test on the sim host (single-step profiling
+  build): **0 fail, 0 timeout at `-t 2400`.** The 8 `wasm/atomicity.js`
+  configs that time out at the default `-t 600` are a 100,000-iteration
+  × 3-worker atomic-RMW stress test that is inherently slow under the
+  sim; all 8 PASS with the longer timeout. No correctness failures
+  remain in the wasm subset.
+
 ## Recent work (2026-04-21)
 
 - **JSPI enabled** (commit `456f8cf17b`). Two-file change: `js/moz.configure` adds `ppc64` to the `wasm_jspi` whitelists; `WasmStacks.cpp::ContStack::allocate` rounds `ContRedZoneSize` (32 KiB) up to a page-size multiple so the bottom guard page lands on a page boundary under PPC64LE's 64 KiB pages. Without the round-up, `gc::ProtectPages` trips `MOZ_RELEASE_ASSERT(length % pageSize == 0)` at `Memory.cpp:548`. On 4 KiB-page arches this is a no-op. No arch-specific stack-switch code needed — the two `JS_CODEGEN_ARM64` blocks in `EmitSwitchStack` / `EmitCallContUnwind` are PSP/real-SP sync quirks with no PPC64 analog, and `ClobberWasmRegsForLongJmp` is arch-neutral. Results: `wasm/js-promise-integration` 42/42 both configs; full `wasm/` 6080/6080 both configs; full jstests with the pref on **54,398/54,398** both configs (21 previously-failing `wasm/jsapi/jspi/*` now pass).
