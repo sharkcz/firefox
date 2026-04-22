@@ -230,6 +230,48 @@ assembler-helper algebra it's inverting.
    19. `vmhraddshs` (VA-form, XO=33) added — the JIT emits it for wasm `i16x8.q15mulr_sat_s`. Semantics verified on real HW: `sat_s16((VA*VB + 0x4000) >> 15 + VC)`.
   Final state: **191 / 191 wasm/simd configs pass (100 %)**. Full `wasm/` directory is 5169 pass / 76 fail (Phase C's remaining profiling/ion-error/etc. categories — orthogonal, unchanged by this work).
 
+- **wasm/spec/spec/simd_* and PPC64-epilogue PoppedFP off-by-one** (commits `b572dda45c69`, `a532e3b05a6b`, `974f99109137`).
+  The full-`wasm/` run uncovered three more SIMD bugs and one
+  wasm-frame-iter off-by-one. All four are isolated, ISA-verified, and
+  empirically tested on PPC64LE.
+  20. `xv{min,max}{sp,dp}` treated +0 / -0 as equal because
+      `std::min(0.0f, -0.0f)` is implementation-defined in C++. Real
+      hardware (verified with inline-asm) always picks the more
+      negative for min and the more positive for max — i.e.
+      xvminsp(+0,-0) = -0 in either operand order. Closes
+      simd_f32x4.wast.js / simd_f64x2.wast.js.
+  21. `xscvspdp` (signaling form) on an sNaN input must return a qNaN
+      with the high-order fraction bit set per Power ISA §7.6.1.10.
+      `promoteFloatPreservingNaN` preserved the payload but didn't
+      quiet, so f64x2.promote_low_f32x4 of an sNaN returned an sNaN
+      instead of an arithmetic_nan. Verified on real HW:
+      xscvspdp(0x7FA00000) = 0x7FFC000000000000. Closes
+      simd_conversions.wast.js.
+  22. `WasmFrameIter::StartUnwinding` PPC64 epilogue window used
+      `offsetInCode <= codeRange->ret()` and so included the PC where
+      the frame-pop addi has already executed. SP no longer points at
+      the saved Frame at that PC; reading sp[Frame::returnAddressOffset]
+      yielded unrelated memory. Surfaced as null callerPC_ in
+      ProfilingFrameIterator::operator++. Split the window: `[poppedFP,
+      ret)` keeps the sp-based read; `PC == ret` uses `registers.lr`
+      since the saved RA is still in r0 / LR untouched. PPC64-only;
+      other arches' epilogues differ.
+  23. Added an opt-in `PPC64_TRACE_SIM=1` env var to the sim's
+      single-step execute loop that prints PC/instr/LR/FP/SP per step.
+      Off by default (single null-pointer compare per step). Useful
+      for the next round of state-corruption hunting.
+
+  Cumulative wasm/simd + spec progress on the sim host:
+    initial:                          136 / 191 wasm/simd, n/a spec
+    after first session (LE/BE):      191 / 191 wasm/simd, 0 / 18 spec
+    after this session (min/max,sNaN): 191 / 191 wasm/simd, 18 / 18 spec
+  Full jit-test (`--jitflags=none`): **13,527 pass / 77 fail (99.43 %)**.
+  Remaining 77 are dominated by 8 single-step-profiling test files (40
+  configs) that crash in JIT-iter unwind after the wasm iter completes;
+  root cause appears to be the JS jit entry stub on PPC64 leaving r31
+  with a non-stack value before calling the wasm function (DEBUG-only
+  assertions catch it on real hardware; release sim doesn't).
+
 ## Recent work (2026-04-21)
 
 - **JSPI enabled** (commit `456f8cf17b`). Two-file change: `js/moz.configure` adds `ppc64` to the `wasm_jspi` whitelists; `WasmStacks.cpp::ContStack::allocate` rounds `ContRedZoneSize` (32 KiB) up to a page-size multiple so the bottom guard page lands on a page boundary under PPC64LE's 64 KiB pages. Without the round-up, `gc::ProtectPages` trips `MOZ_RELEASE_ASSERT(length % pageSize == 0)` at `Memory.cpp:548`. On 4 KiB-page arches this is a no-op. No arch-specific stack-switch code needed — the two `JS_CODEGEN_ARM64` blocks in `EmitSwitchStack` / `EmitCallContUnwind` are PSP/real-SP sync quirks with no PPC64 analog, and `ClobberWasmRegsForLongJmp` is arch-neutral. Results: `wasm/js-promise-integration` 42/42 both configs; full `wasm/` 6080/6080 both configs; full jstests with the pref on **54,398/54,398** both configs (21 previously-failing `wasm/jsapi/jspi/*` now pass).
