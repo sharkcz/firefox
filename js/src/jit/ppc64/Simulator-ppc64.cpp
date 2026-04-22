@@ -5642,7 +5642,10 @@ void Simulator::decodeVSX(SimInstruction* instr) {
       break;
     }
     case 329: {
-      // xscvspdp: single→double from BE word 0 of XB.
+      // xscvspdp: single→double from BE word 0 of XB. SIGNALING form;
+      // per Power ISA v3.0B §7.6.1.10 an sNaN input yields a qNaN
+      // result with the high-order fraction bit (quiet bit) set.
+      // Verified empirically with sNaN 0x7FA00000 → 0x7FFC000000000000.
       int xt = int(rt | (instr->bit(0) << 5));
       int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
       uint8_t bb[16];
@@ -5657,6 +5660,11 @@ void Simulator::decodeVSX(SimInstruction* instr) {
       double dval = promoteFloatPreservingNaN(fval);
       uint64_t dbits;
       memcpy(&dbits, &dval, sizeof(dbits));
+      // Quiet any NaN result (signaling form): set bit 51 of mantissa.
+      if ((dbits & 0x7FF0000000000000ULL) == 0x7FF0000000000000ULL &&
+          (dbits & 0x000FFFFFFFFFFFFFULL) != 0) {
+        dbits |= 0x0008000000000000ULL;
+      }
       uint8_t out[16];
       memset(out, 0, 8);
       for (int i = 0; i < 8; i++) out[8 + i] = (uint8_t)(dbits >> (i * 8));
@@ -6141,29 +6149,53 @@ void Simulator::decodeVSX(SimInstruction* instr) {
         // Per Power ISA v3.0B §7.6.1 xvmin{sp,dp} / xvmax{sp,dp}:
         //   If both operands are NaN, result is the NaN from XA.
         //   If exactly one operand is NaN, result is the NON-NaN operand.
+        //   For 0 / -0, treat -0 < +0 (signed-zero ordering). Verified
+        //   empirically with inline-asm: xvminsp(+0,-0) = -0,
+        //   xvmaxsp(+0,-0) = +0, in either operand order.
         //   Otherwise, result is IEEE min/max(a, b).
-        // This differs from IEEE 754 (which propagates NaN) and is relied
-        // upon by wasm relaxed_min/max on PPC64 (see bug1946618.js).
+        // This differs from IEEE 754 (which propagates NaN) and is
+        // relied upon by wasm relaxed_min/max (bug1946618.js) and by
+        // wasm f32x4.min(0,-0) returning -0 (simd_f32x4.wast.js).
+        #define XV_MAX(T, a, b) [](T a_, T b_) -> T {                          \
+          bool an = std::isnan(a_), bn = std::isnan(b_);                       \
+          if (an && bn) return a_;                                              \
+          if (an) return b_;                                                    \
+          if (bn) return a_;                                                    \
+          if (a_ == 0.0 && b_ == 0.0) {                                         \
+            /* -0 is smaller than +0; max picks +0. */                          \
+            return std::signbit(a_) ? b_ : a_;                                  \
+          }                                                                     \
+          return std::max(a_, b_);                                              \
+        }(a, b)
+        #define XV_MIN(T, a, b) [](T a_, T b_) -> T {                          \
+          bool an = std::isnan(a_), bn = std::isnan(b_);                       \
+          if (an && bn) return a_;                                              \
+          if (an) return b_;                                                    \
+          if (bn) return a_;                                                    \
+          if (a_ == 0.0 && b_ == 0.0) {                                         \
+            /* -0 is smaller than +0; min picks -0. */                          \
+            return std::signbit(a_) ? a_ : b_;                                  \
+          }                                                                     \
+          return std::min(a_, b_);                                              \
+        }(a, b)
         case 192: for (int i = 0; i < 4; i++) {  // xvmaxsp
           float a = getF32(ab, i), b = getF32(bb, i);
-          bool an = std::isnan(a), bn = std::isnan(b);
-          setF32(rb_bytes, i, (an && bn) ? a : an ? b : bn ? a : std::max(a, b));
+          setF32(rb_bytes, i, XV_MAX(float, a, b));
         } break;
         case 224: for (int i = 0; i < 2; i++) {  // xvmaxdp
           double a = getF64(ab, i), b = getF64(bb, i);
-          bool an = std::isnan(a), bn = std::isnan(b);
-          setF64(rb_bytes, i, (an && bn) ? a : an ? b : bn ? a : std::max(a, b));
+          setF64(rb_bytes, i, XV_MAX(double, a, b));
         } break;
         case 200: for (int i = 0; i < 4; i++) {  // xvminsp
           float a = getF32(ab, i), b = getF32(bb, i);
-          bool an = std::isnan(a), bn = std::isnan(b);
-          setF32(rb_bytes, i, (an && bn) ? a : an ? b : bn ? a : std::min(a, b));
+          setF32(rb_bytes, i, XV_MIN(float, a, b));
         } break;
         case 232: for (int i = 0; i < 2; i++) {  // xvmindp
           double a = getF64(ab, i), b = getF64(bb, i);
-          bool an = std::isnan(a), bn = std::isnan(b);
-          setF64(rb_bytes, i, (an && bn) ? a : an ? b : bn ? a : std::min(a, b));
+          setF64(rb_bytes, i, XV_MIN(double, a, b));
         } break;
+        #undef XV_MAX
+        #undef XV_MIN
         default:
           MOZ_CRASH_UNSAFE_PRINTF(
               "xv float dispatch missing 8-bit XO=%u (instr 0x%08x)",
