@@ -2166,7 +2166,7 @@ void Assembler::processCodeLabels(uint8_t* rawCode) {
 // ========================================================================
 // Load64 instruction sequence (8 slots, literal pool format):
 //   [0] mflr r0            — save LR
-//   [1] bcl 20,31,.+4      — LR = address of [2]
+//   [1] bcl 20,0,.+4      — LR = address of [2]
 //   [2] mflr rD            — rD = address of [2]
 //   [3] mtlr r0            — restore LR
 //   [4] ld rD, 16(rD)      — load from [6..7] (offset = 24 - 8 = 16)
@@ -2215,7 +2215,7 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
     // DS-form ld requires 4-byte aligned offset and 16-bit signed range.
     MOZ_ASSERT((displacement & 0x3) == 0);
     MOZ_ASSERT(displacement >= -32768 && displacement < 32768);
-    // [0] bcl 20,31,$+4
+    // [0] bcl 20,0,$+4
     inst[0] = PPC_bcl_always_plus4;
     // [1] mflr rD
     inst[1] = PPC_mfspr | (destReg << 21) | PPC_SPR(spr_lr);
@@ -2258,7 +2258,7 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
       inst[2] = NopInst;
     } else {
       MOZ_ASSERT(displacement >= -32768 && displacement < 32768);
-      // [0] bcl 20,31,$+4
+      // [0] bcl 20,0,$+4
       inst[0] = PPC_bcl_always_plus4;
       // [1] mflr r16
       inst[1] = PPC_mfspr | (baseReg << 21) | PPC_SPR(spr_lr);
@@ -2268,7 +2268,7 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
     }
   } else if (loadType == PoolLoadSimd128) {
     // X-form lxvx/lxvd2x needs base register with pool entry address.
-    // [0] bcl 20,31,$+4
+    // [0] bcl 20,0,$+4
     // [1] mflr r16
     // [2] addi r16, r16, displacement
     // [3] lxvx vsD, 0, r16 (P9) or lxvd2x vsD, 0, r16 (P8)
@@ -2277,7 +2277,7 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
     // See PoolLoadFPR64 above for why r16 instead of r12.
     MOZ_ASSERT(displacement >= -32768 && displacement < 32768);
     uint32_t baseReg = SavedScratchRegister.code();
-    // [0] bcl 20,31,$+4
+    // [0] bcl 20,0,$+4
     inst[0] = PPC_bcl_always_plus4;
     inst[1] = PPC_mfspr | (baseReg << 21) | PPC_SPR(spr_lr);
     inst[2] =
@@ -2345,7 +2345,7 @@ void Assembler::WriteLoad64Instructions(Instruction* inst0, Register reg,
 
   // [0] mflr r0
   inst0->setData(PPC_mfspr | (r0.code() << 21) | PPC_SPR(spr_lr));
-  // [1] bcl 20,31,.+4
+  // [1] bcl 20,0,.+4
   i1->setData(PPC_bcl_always_plus4);
   // [2] mflr rD
   i2->setData(PPC_mfspr | (reg.code() << 21) | PPC_SPR(spr_lr));
