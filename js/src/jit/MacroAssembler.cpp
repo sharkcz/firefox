@@ -6317,7 +6317,7 @@ static void CollapseWasmFrameFast(MacroAssembler& masm,
   // RA is already in its place, just move stack.
 #  ifdef JS_CODEGEN_PPC64
   // PPC64's LR is not a GPR, so WasmTailCallRAScratchReg is a normal GPR
-  // (r19). We must explicitly move it to LR so the callee's prologue
+  // (r14). We must explicitly move it to LR so the callee's prologue
   // (pushReturnAddress) saves the correct return address.
   masm.xs_mtlr(tempForRA);
 #  endif
@@ -6471,7 +6471,7 @@ static void CollapseWasmFrameSlow(MacroAssembler& masm,
   // RA is already in its place, just move stack.
 #  ifdef JS_CODEGEN_PPC64
   // PPC64's LR is not a GPR, so WasmTailCallRAScratchReg is a normal GPR
-  // (r19). We must explicitly move the trampoline address to LR so the
+  // (r14). We must explicitly move the trampoline address to LR so the
   // callee returns to the trampoline.
   masm.xs_mtlr(tempForRA);
 #  endif
