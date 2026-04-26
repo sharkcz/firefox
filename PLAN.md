@@ -26,7 +26,7 @@
 
 **Known pre-existing failure:** `gc/oomInRegExp2.js` under Ion (`--baseline-eager`/`--ion-eager`) — PPC64-specific double-free in BaselineCompile teardown under OOM simulation. Exists at every checkpoint; production paths unaffected. **Deferred.**
 
-**Post-merge clean rebuild status:** jit-test 13626/13626 PASS, wasm/ subset 5201/5201 PASS, identical on POWER9 default and `MOZ_PPC64_FORCE_POWER8=1`. The 5 "regressions" earlier flagged for the 2026-04-26 upstream merge (3 JS-side: arguments-name-conflict.js, bug2030562.js, bug2033792.js; 2 wasm-side: exceptions/js-api.js, stack-switching/bug2034290.js) all turned out to be stale-incremental-build artifacts — the obj-sm-dbgopt's `dist/bin/js` had not been re-linked since Apr 24 (predating the upstream commits that added the tests), so the new runtime checks weren't even compiled in. A clean `obj-sm-dbgopt` rebuild plus the missing PPC64 implementation of `branchTestMagic(BaseIndex, JSWhyMagic, Label*)` (Bug 2032226 added the PER_ARCH declaration and gave every other backend an implementation; PPC64 was the only one missed) clears all of them.
+**Post-merge clean rebuild status:** jit-test 13626/13626 PASS, wasm/ subset 5201/5201 PASS, identical on POWER9 default and `MOZ_PPC64_FORCE_POWER8=1`. (See `feedback_clean_rebuild_after_merge.md` for the 2026-04-26 stale-binary lesson and `feedback_obj_dir_pieces.md` for the obj-dir mozconfig caveat.)
 
 **"POWER8 forced" caveat:** `MOZ_PPC64_FORCE_POWER8=1` flips runtime gating only; the underlying CPU still executes whatever it sees. An ungated POWER9-only instruction would silently pass this suite and crash on real P8 silicon. The original four cases (`xxinsertw` in SIMD replaceLane / convertFloat64x2ToFloat32x4) were fixed 2026-04-18. **Real POWER8 hardware remains the only way to fully close the validation gap.**
 
@@ -42,9 +42,9 @@ Correctness items = none outstanding. Everything below is performance or code hy
 
 Unreachable under the current test matrix. Each is small to fill if a new wasm op lands without a PPC64 case.
 
-- `MacroAssembler-ppc64-inl.h:1791,1821,1902,1940` — `branchAdd32`/`Sub32`/`AddPtr`/`SubPtr` default `Condition`.
+- `MacroAssembler-ppc64-inl.h` `branchAdd32`/`Sub32`/`AddPtr`/`SubPtr` default `Condition` cases.
 - `CodeGenerator-ppc64.cpp` ~12 × `visitWasm*Simd128` defaults — fire if wasm adds a new SimdOp.
-- `Trampoline-ppc64.cpp:547` — callVM `DoubleByValue`/`DoubleByRef` (128-bit FP arg passing, rare).
+- `Trampoline-ppc64.cpp` callVM `DoubleByValue`/`DoubleByRef` (128-bit FP arg passing, rare).
 
 ### Capability predicates returning `false`
 
@@ -56,15 +56,17 @@ Same as LA64/RISC-V64; not real gaps.
 ### Tracked but deferred
 
 1. **Compare-exchange-fail-path reservation leak** (PR Review MED). Three workarounds evaluated; all pessimise the success path. Hazard is narrow per ISA.
-2. **`computeConditionCode` r0 clobber on POWER8 overflow path** — refactor identified, ~30 LOC, no current caller hits it.
-3. **`EmitCallIC` uses `R2.scratchReg()`** — plausibly safe per IC convention, needs deeper audit.
-4. **4 remaining MED audit items** — `cmp8Set`/`cmp16Set` Eq/NEq style, `compareExchange` sign-extend, `branchTruncateFloat32MaybeModUint32` fallible, `mulHighUnsigned32`/`lshiftPtr`/`rshiftPtr` extension/mask. No observed miscompiles.
-5. **`movePtr(ImmWord)` constant-pool routing** — ~2 insns/call on P9, smaller payoff than FP constants.
-6. **POWER10 stubs** — `HasPOWER10()` detection, `paddi`/`pld`/`plxv` fast paths. Hardware-gated.
-7. **POWER8 hardware acquisition** or QEMU-power8 CI — closes the `MOZ_PPC64_FORCE_POWER8=1` test gap.
-8. **Upstream submission** — squash commits into reviewable patch series.
-9. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
-10. **`Overflow` condition: POWER9 mcrxrx tests OV32 in GT, POWER8 fallback puts OV in GT.** Empirically verified on a POWER9 box: `mcrxrx` places OV at CR_LT (bit 0), OV32 at CR_GT (bit 1). `Overflow = ConditionXEROV = 0x1c` tests GT — so on POWER9 we test OV32, on POWER8 we test OV. For 32-bit ops where OV == OV32 (`branchAdd32`/`Sub32`/`Mul32`), equivalent. For 64-bit pointer ops with 64-bit-only overflow (`branchMulPtr` after `mulldo`, etc.), POWER9 misses overflows that POWER8 catches. No observed regressions today — typical IntPtr products stay within 32-bit-signed range — but this is a real semantic divergence. Defer until a reproducer (or workload) constructs a 64-bit-only overflow through `branchMulPtr`/`branchAddPtr`/`branchSubPtr` callers.
+2. **`EmitCallIC` uses `R2.scratchReg()`** — plausibly safe per IC convention, needs deeper audit.
+3. **Audit items with no observed miscompile** — `cmp8Set`/`cmp16Set` Eq/NEq style, `branchTruncateFloat32MaybeModUint32` fallible behaviour, `mulHighUnsigned32`/`lshiftPtr`/`rshiftPtr` extension/mask. (Note: `compareExchange` sign-extend is canonical PPC64 behaviour per `feedback_compareExchange_sign_extend.md` — not part of this list.)
+4. **`movePtr(ImmWord)` constant-pool routing** — ~2 insns/call on P9, smaller payoff than FP constants.
+5. **POWER10 stubs** — `HasPOWER10()` detection, `paddi`/`pld`/`plxv` fast paths. Hardware-gated.
+6. **POWER8 hardware acquisition** or QEMU-power8 CI — closes the `MOZ_PPC64_FORCE_POWER8=1` test gap.
+7. **Upstream submission** — squash commits into reviewable patch series.
+8. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
+
+### Investigated and closed
+
+- **`Overflow` condition POWER9 vs POWER8 OV/OV32.** Originally flagged as a divergence (`mcrxrx` places OV32 at GT vs POWER8 fallback placing OV at GT). Empirical sweep on POWER9 silicon shows `mulldo` always sets OV32 = OV (`mulldo` has no separate "32-bit subset" semantics on the implementations tested), so `branchMulPtr` — the only `ma_b(Overflow,...)` caller in the JIT — gets the right answer on both micro-arches. The OV-vs-OV32 divergence does manifest for `addo`/`subfo`, but those never reach the XER OV path: `branchAddPtr`/`branchSubPtr` Overflow case uses manual sign-overflow XOR detection. No exposure today, no fix needed. Test cases in the empirical sweep: `mulldo (1<<32)*(1<<32)` LT=GT=1, `mulldo 2*INT64_MAX` LT=GT=1; `addo (1<<62)+(1<<62)` LT=1 GT=0 confirms divergence exists for addo, just not used.
 
 ---
 
