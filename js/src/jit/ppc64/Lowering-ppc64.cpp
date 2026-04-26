@@ -768,10 +768,11 @@ void LIRGenerator::visitWasmCompareExchangeHeap(MWasmCompareExchangeHeap* ins) {
   LDefinition offsetTemp = LDefinition::BogusTemp();
   LDefinition maskTemp = LDefinition::BogusTemp();
 
+  // PPC64 sub-word wasm CAS uses lbarx/lharx + stbcx./sthcx. (POWER7+);
+  // valueTemp holds the extsb/extsh-canonicalised oldval for cmpw, while
+  // offsetTemp/maskTemp are unused (no round-down + bit-isolate dance).
   if (ins->access().byteSize() < 4) {
     valueTemp = temp();
-    offsetTemp = temp();
-    maskTemp = temp();
   }
 
   auto* lir = new (alloc())
