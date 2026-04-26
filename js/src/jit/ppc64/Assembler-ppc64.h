@@ -1102,19 +1102,29 @@ class Operand {
   }
 };
 
-typedef js::jit::AssemblerBufferWithConstantPools<4, Instruction, Assembler, 0>
-    PPCBuffer;
+// Bug 2034064 collapsed the per-buffer compile-time configuration of
+// AssemblerBufferWithConstantPools into AssemblerBufferSettings, and reduced
+// the runtime ctor to (poolMaxOffset, nopFill). instBufferAlign and the
+// NumShortBranchRanges template arg were dropped: PPC64 previously passed
+// instBufferAlign=8 (unused on this backend; pool entries are 4-byte aligned)
+// and NumShortBranchRanges=0.
+using PPCBuffer = js::jit::AssemblerBufferWithConstantPools<
+    Instruction, Assembler,
+    js::jit::AssemblerBufferSettings{
+        .instSize = 4,
+        .guardSize = 1,
+        .headerSize = 1,
+        .pcBias = 0,
+        .alignFillInst = NopInst,
+        .nopFillInst = NopInst,
+    }>;
 
 // Inherits executableCopy() and appendRawCode() from
 // AssemblerBufferWithConstantPools, which assert pool is flushed.
 class PPCBufferWithExecutableCopy : public PPCBuffer {
  public:
-  PPCBufferWithExecutableCopy(unsigned guardSize, unsigned headerSize,
-                              size_t instBufferAlign, size_t poolMaxOffset,
-                              unsigned pcBias, uint32_t alignFillInst,
-                              uint32_t nopFillInst, unsigned nopFill = 0)
-      : PPCBuffer(guardSize, headerSize, instBufferAlign, poolMaxOffset, pcBias,
-                  alignFillInst, nopFillInst, nopFill) {}
+  PPCBufferWithExecutableCopy(size_t poolMaxOffset, unsigned nopFill)
+      : PPCBuffer(poolMaxOffset, nopFill) {}
 };
 
 class Assembler : public AssemblerShared {
@@ -1269,13 +1279,7 @@ class Assembler : public AssemblerShared {
   }
 
   Assembler()
-      : m_buffer(/* guardSize */ 1, /* headerSize */ 1,
-                 /* instBufferAlign */ 8,
-                 /* poolMaxOffset */ 8192,
-                 /* pcBias */ 0,
-                 /* alignFillInst */ NopInst,
-                 /* nopFillInst */ NopInst,
-                 /* nopFill */ 0),
+      : m_buffer(/* poolMaxOffset */ 8192, /* nopFill */ 0),
 #ifdef JS_JITSPEW
         printer(nullptr),
 #endif
