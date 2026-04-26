@@ -6145,6 +6145,109 @@ void Simulator::decodeVSX(SimInstruction* instr) {
 }
 
 // =============================================================================
+// Power ISA v3.1 prefixed instructions (POWER10).
+// =============================================================================
+//
+// A prefixed instruction is 8 bytes: a 4-byte prefix word (primary opcode 1)
+// followed by a 4-byte suffix word. Prefix and suffix must lie in the same
+// 64-byte aligned block — the JIT must guarantee this when emitting; the sim
+// asserts.
+//
+// Prefix word layout (BE bit numbering from the Power ISA manual):
+//   [0..5]  primary opcode = 1
+//   [6..7]  Type (00 = MLS, 10 = 8LS — only forms we implement)
+//   [8]     R (1 = PC-relative; RA must be 0)
+//   [9..13] reserved (must be 0)
+//   [14..31] d0 (high 18 bits of the 34-bit signed immediate)
+//
+// Suffix word (MLS/8LS form):
+//   [0..5]  suffix primary opcode (selects the actual instruction)
+//   [6..10] RT (or RS for stores)
+//   [11..15] RA
+//   [16..31] d1 (low 16 bits of immediate)
+//   For VSX-targeting forms (plxv), the high TX bit is at [31] (LSB) and
+//   the 5-bit field at [6..10] is XT[0..4]; combined gives a 6-bit VSR.
+//
+// Combined immediate: SI = sign_extend((d0 << 16) | d1, 34).
+// EA when R=1: address-of-prefix + SI. (RA must be 0.)
+// EA when R=0: (RA == 0 ? 0 : GPR[RA]) + SI.
+//
+// Suffix opcodes implemented here (per Power ISA v3.1B §3.3.x):
+//   MLS / suffix=14  paddi
+//   8LS / suffix=57  pld
+//   8LS / suffix=25  plxv
+//
+// Verification recipe when adding more: assemble with `gcc -mcpu=power10
+// -c` (or clang) and compare the emitted bytes against the encoder; encode
+// in a small inline-asm program and step through under this sim.
+
+void Simulator::decodePrefixed(SimInstruction* prefix) {
+  // Prefix and suffix must reside in the same 64-byte block.
+  uint64_t prefixAddr = reinterpret_cast<uint64_t>(prefix);
+  MOZ_ASSERT((prefixAddr & 63) <= 56,
+             "POWER10 prefixed instruction crosses 64-byte boundary");
+
+  SimInstruction* suffix = reinterpret_cast<SimInstruction*>(
+      reinterpret_cast<uint8_t*>(prefix) + SimInstruction::kInstrSize);
+
+  uint32_t type = prefix->bits(25, 24);
+  uint32_t R = prefix->bit(23);
+  uint32_t d0 = prefix->bits(17, 0);  // 18 bits
+  uint32_t suffixOpcode = suffix->opcode();
+  uint32_t rt = suffix->rtValue();
+  uint32_t ra = suffix->raValue();
+  uint32_t d1 = suffix->uimm16Value();
+
+  // Reassemble 34-bit signed displacement.
+  int64_t imm34 = (static_cast<int64_t>(d0) << 16) | d1;
+  imm34 = (imm34 << 30) >> 30;  // sign-extend from bit 33
+
+  // R=1 forms require RA=0 per the ISA.
+  MOZ_ASSERT(!R || ra == 0,
+             "POWER10 prefixed R=1 form requires RA=0");
+
+  // Type 0 = MLS, Type 2 = 8LS. Other types are reserved here.
+  if (type == 0 && suffixOpcode == 14) {
+    // paddi RT, RA, SI, R
+    int64_t base = R ? static_cast<int64_t>(prefixAddr)
+                     : (ra == 0 ? 0 : getRegister(ra));
+    setRegister(rt, base + imm34);
+  } else if (type == 2 && suffixOpcode == 57) {
+    // pld RT, D(RA), R
+    uint64_t ea = R ? prefixAddr + static_cast<uint64_t>(imm34)
+                    : (ra == 0 ? 0 : getRegister(ra)) +
+                          static_cast<uint64_t>(imm34);
+    if (!handleWasmSegFault(ea, 8)) {
+      setRegister(rt, readDW(ea, prefix));
+    }
+  } else if (type == 2 && suffixOpcode == 25) {
+    // plxv XT, D(RA), R — XT is 6-bit (rt | TX<<5); TX is suffix bit 0.
+    int xt = static_cast<int>(rt | (suffix->bit(0) << 5));
+    uint64_t ea = R ? prefixAddr + static_cast<uint64_t>(imm34)
+                    : (ra == 0 ? 0 : getRegister(ra)) +
+                          static_cast<uint64_t>(imm34);
+    if (!handleWasmSegFault(ea, 16)) {
+      uint8_t buf[16];
+      memcpy(buf, reinterpret_cast<const void*>(ea), 16);
+      setVSR128(xt, buf);
+    }
+  } else {
+    MOZ_CRASH_UNSAFE_PRINTF(
+        "decodePrefixed: unimplemented type=%u suffixOpcode=%u "
+        "(prefix 0x%08x, suffix 0x%08x)",
+        type, suffixOpcode, prefix->instructionBits(),
+        suffix->instructionBits());
+  }
+
+  // Advance past the full 8-byte prefixed instruction unless a handler
+  // already redirected the PC. The caller (instructionDecode) returns
+  // immediately after us, so its 4-byte trailing advance is skipped.
+  if (!pc_modified_) {
+    set_pc(static_cast<int64_t>(prefixAddr) + 2 * SimInstruction::kInstrSize);
+  }
+}
+
+// =============================================================================
 // Top-level instruction decoder.
 // =============================================================================
 
@@ -6176,6 +6279,15 @@ void Simulator::instructionDecode(SimInstruction* instr) {
   }
 
   uint32_t opcode = instr->opcode();
+
+  // Power ISA v3.1 prefixed instructions: primary opcode 1 marks a
+  // 4-byte prefix word followed by a 4-byte suffix word. decodePrefixed
+  // advances the PC by the full 8 bytes (or leaves it modified for
+  // PC-relative side-effects).
+  if (opcode == 1) {
+    decodePrefixed(instr);
+    return;
+  }
 
   switch (opcode) {
     // D-form ALU

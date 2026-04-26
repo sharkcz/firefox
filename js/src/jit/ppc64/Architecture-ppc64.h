@@ -563,6 +563,7 @@ enum PPC64FeatureFlags : uint32_t {
 uint32_t GetPPC64Flags();
 void ComputePPC64Flags();
 bool HasPOWER9();
+bool HasPOWER10();
 
 }  // namespace jit
 }  // namespace js

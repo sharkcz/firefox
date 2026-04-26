@@ -384,6 +384,9 @@ class Simulator {
   void decodeFP(SimInstruction* instr);
   void decodeVSX(SimInstruction* instr);
   void decodeVMX(SimInstruction* instr);
+  // Power ISA v3.1 prefixed instructions. `prefix` points at the
+  // 4-byte prefix word; the suffix is read from `prefix + 4`.
+  void decodePrefixed(SimInstruction* prefix);
 
   void softwareInterrupt(SimInstruction* instr);
 
