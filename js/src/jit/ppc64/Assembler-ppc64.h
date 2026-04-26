@@ -341,8 +341,8 @@ static inline bool GetTempRegForIntArg(uint32_t usedIntArgs,
 //   [16:20] RB/SH           (RBShift=11, 5 bits)
 //   [16:31] SI/UI/D         (Imm16Shift=0, 16 bits)
 //   [21:25] subop bits      (varies)
-//   [26:31] XO low bits     (varies)
-//   [30]    Rc bit          (RcShift=0)
+//   [21:30] XO              (X-form; A/M/MD/MDS narrower)
+//   [31]    Rc bit          (RcShift=0)
 
 static const uint32_t OpcodeShift = 26;
 static const uint32_t OpcodeBits = 6;
