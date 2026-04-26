@@ -570,13 +570,17 @@ void CodeGenerator::visitMulI(LMulI* ins) {
 
   if (mul->canOverflow()) {
     // Use 64-bit multiply so the full result is deterministic, then check
-    // whether truncating to 32 bits changes the value.
+    // whether truncating to 32 bits changes the value. Match the
+    // visitAddI/visitSubI ordering: branch first, truncate only on the
+    // success path (the bailout discards dest anyway). extsw is
+    // non-recording (ISA v3.0B §3.3.13) so it doesn't disturb CR0
+    // either way; the choice is for consistency.
     masm.as_mulld(dest, lhs, rhsReg);
     masm.as_extsw(SecondScratchReg, dest);
     Label overflow;
     masm.as_cmpd(dest, SecondScratchReg);
-    masm.as_extsw(dest, dest);
     masm.ma_b(Assembler::NotEqual, &overflow);
+    masm.as_extsw(dest, dest);
     bailoutFrom(&overflow, ins->snapshot());
   } else {
     masm.as_mullw(dest, lhs, rhsReg);
