@@ -41,7 +41,8 @@ inline void EmitCallIC(MacroAssembler& masm, CodeOffset* callOffset) {
   // R2 won't be active when we call ICs, so we can use it as scratch.
   masm.loadPtr(Address(ICStubReg, ICStub::offsetOfStubCode()), R2.scratchReg());
 
-  // Call the stubcode. On PPC64 call() will use blrl which sets LR.
+  // Call the stubcode. On PPC64 call(Register) emits mtctr + bctrl,
+  // which sets LR to the address after bctrl.
   masm.call(R2.scratchReg());
   *callOffset = CodeOffset(masm.currentOffset());
 }
