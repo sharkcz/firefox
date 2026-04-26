@@ -64,6 +64,7 @@ Same as LA64/RISC-V64; not real gaps.
 7. **POWER8 hardware acquisition** or QEMU-power8 CI — closes the `MOZ_PPC64_FORCE_POWER8=1` test gap.
 8. **Upstream submission** — squash commits into reviewable patch series.
 9. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
+10. **`Overflow` condition: POWER9 mcrxrx tests OV32 in GT, POWER8 fallback puts OV in GT.** Empirically verified on a POWER9 box: `mcrxrx` places OV at CR_LT (bit 0), OV32 at CR_GT (bit 1). `Overflow = ConditionXEROV = 0x1c` tests GT — so on POWER9 we test OV32, on POWER8 we test OV. For 32-bit ops where OV == OV32 (`branchAdd32`/`Sub32`/`Mul32`), equivalent. For 64-bit pointer ops with 64-bit-only overflow (`branchMulPtr` after `mulldo`, etc.), POWER9 misses overflows that POWER8 catches. No observed regressions today — typical IntPtr products stay within 32-bit-signed range — but this is a real semantic divergence. Defer until a reproducer (or workload) constructs a 64-bit-only overflow through `branchMulPtr`/`branchAddPtr`/`branchSubPtr` callers.
 
 ---
 
