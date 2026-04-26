@@ -1456,21 +1456,21 @@ BufferOffset Assembler::as_stxvd2x(FloatRegister xs, Register ra, Register rb) {
   return writeInst(XX1Form(PPC_stxvd2x, xs.encoding(), ra.code(), rb.code()));
 }
 
-// VMX load/store: opcode 31, XO=103 (lvx) / 231 (stvx), Rc=0.
-// Encoded as 0x7C000000 | (vr<<21) | (ra<<16) | (rb<<11) | (XO<<1).
-// Verified against binutils for several (vr, ra, rb) combinations.
+// VMX register load/store. See PPC_lvx/PPC_stvx in Assembler-ppc64.h for
+// the encoding rationale. Verified against binutils for several
+// (vr, ra, rb) combinations.
 BufferOffset Assembler::as_lvx(uint8_t vrt, Register ra, Register rb) {
   MOZ_ASSERT(vrt < 32);
   spew("lvx\tvr%d,%3s,%3s", vrt, ra.name(), rb.name());
-  return writeInst(0x7C000000u | uint32_t(vrt) << 21 | ra.code() << 16 |
-                   rb.code() << 11 | (103u << 1));
+  return writeInst(PPC_lvx | uint32_t(vrt) << 21 | ra.code() << 16 |
+                   rb.code() << 11);
 }
 
 BufferOffset Assembler::as_stvx(uint8_t vrs, Register ra, Register rb) {
   MOZ_ASSERT(vrs < 32);
   spew("stvx\tvr%d,%3s,%3s", vrs, ra.name(), rb.name());
-  return writeInst(0x7C000000u | uint32_t(vrs) << 21 | ra.code() << 16 |
-                   rb.code() << 11 | (231u << 1));
+  return writeInst(PPC_stvx | uint32_t(vrs) << 21 | ra.code() << 16 |
+                   rb.code() << 11);
 }
 
 // --- VSX SIMD register operations ---

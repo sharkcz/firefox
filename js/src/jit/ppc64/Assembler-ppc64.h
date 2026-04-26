@@ -625,10 +625,16 @@ enum PPCOpcodes {
   PPC_xor_ = 0x7C000278,
   PPC_xori = 0x68000000,
   PPC_xoris = 0x6C000000,
+  // VMX register load/store (X-form, opcode 31, XO=103/231).
+  // Operate on raw VR0-31 (the lvx/stvx mnemonics predate VSX, so the
+  // assembler exposes them with a uint8_t VR index rather than via the
+  // VSR-namespace FloatRegister overloads used for lxvx/stxvx.)
+  PPC_lvx = 0x7C0000CE,
   PPC_lxvd2x = 0x7C000698,
   PPC_lxvx = 0x7C000218,
   PPC_mfvsrld = 0x7C000266,
   PPC_mtvsrdd = 0x7C000366,
+  PPC_stvx = 0x7C0001CE,
   PPC_stxvd2x = 0x7C000798,
   PPC_stxvx = 0x7C000318,
   PPC_vaddubm = 0x10000000,
