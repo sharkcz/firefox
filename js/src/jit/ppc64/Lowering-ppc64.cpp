@@ -828,10 +828,13 @@ void LIRGenerator::visitWasmAtomicBinopHeap(MWasmAtomicBinopHeap* ins) {
   LDefinition offsetTemp = LDefinition::BogusTemp();
   LDefinition maskTemp = LDefinition::BogusTemp();
 
-  if (ins->access().byteSize() < 4) {
+  // PPC64 sub-word wasm atomic-binop uses lbarx/lharx + stbcx./sthcx.
+  // (POWER7+). The fetch-op variant needs valueTemp for the post-op value
+  // being condition-stored; the for-effect variant uses an internal
+  // scratch and needs no temps at all. offsetTemp/maskTemp are unused
+  // in either path.
+  if (ins->access().byteSize() < 4 && ins->hasUses()) {
     valueTemp = temp();
-    offsetTemp = temp();
-    maskTemp = temp();
   }
 
   if (!ins->hasUses()) {
