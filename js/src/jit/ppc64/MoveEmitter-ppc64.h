@@ -28,10 +28,6 @@ class MoveEmitterPPC64 {
   uint32_t pushedAtStart_;
 
   int32_t pushedAtCycle_;
-  int32_t pushedAtSpill_;
-
-  Register spilledReg_;
-  FloatRegister spilledFloatReg_;
 
   void assertDone();
   Address cycleSlot(uint32_t slot, uint32_t subslot = 0) const;
@@ -48,10 +44,7 @@ class MoveEmitterPPC64 {
       : inCycle_(0),
         masm(masm),
         pushedAtStart_(masm.framePushed()),
-        pushedAtCycle_(-1),
-        pushedAtSpill_(-1),
-        spilledReg_(InvalidReg),
-        spilledFloatReg_(InvalidFloatReg) {}
+        pushedAtCycle_(-1) {}
 
   ~MoveEmitterPPC64() { assertDone(); }
 
