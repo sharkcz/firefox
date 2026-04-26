@@ -422,13 +422,11 @@ enum PPCOpcodes {
   // Encoded "bcl 20, lt, $+4": PC-relative branch-and-link by 4 bytes
   // (land at the next instruction) with BO=20 (branch always); BI=0
   // (=lt) is don't-care because BO=20 forces the branch. Used by
-  // PoolLoadFPR{32,64}'s POWER8 stanza and PoolLoadSimd128's stanza
-  // to seed LR with the current PC for the subsequent mflr+ld base
-  // computation. The constant appears in patch sites that write raw
-  // instruction memory (PatchConstantPoolLoad, ExtractLoad64Value,
-  // etc.) where the buffer-emission helper xs_bcl_always() can't be
-  // used. Exposed as a named opcode for grep-ability and to avoid
-  // 6 magic-number copies. Equivalent to xs_bcl_always(4) modulo BI.
+  // PoolLoadFPR{32,64}'s POWER8 stanza and PoolLoadSimd128's stanza to
+  // seed LR with the current PC for the subsequent mflr+ld base
+  // computation. Used by patch sites that write raw instruction memory
+  // (PatchConstantPoolLoad, WriteLoad64Instructions, etc.). Named for
+  // grep-ability and to avoid magic-number copies.
   PPC_bcl_always_plus4 = 0x42800005,
   PPC_bctr = 0x4E800420,
   PPC_bcctr = 0x4C000420,
@@ -2023,7 +2021,6 @@ class Assembler : public AssemblerShared {
   BufferOffset xs_trap();
   BufferOffset xs_trap_tagged(TrapTag tag);
   BufferOffset xs_mr(Register rd, Register ra);
-  BufferOffset xs_bcl_always(int16_t off, LikelyBit lkb = NotLikelyB);
   BufferOffset xs_mtctr(Register ra);
   BufferOffset xs_mtlr(Register ra);
   BufferOffset xs_mflr(Register rd);

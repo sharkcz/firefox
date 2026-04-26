@@ -1867,18 +1867,6 @@ BufferOffset Assembler::xs_mr(Register rd, Register ra) {
   return as_or_(rd, ra, ra);
 }
 
-BufferOffset Assembler::xs_bcl_always(int16_t off, LikelyBit lkb) {
-  spew("bcl 20,4*cr7+so,.+%d", off);
-  MOZ_ASSERT(!(off & 0x03));
-  // Mask off to the 14-bit BD field (bits 16..29 of the instruction in
-  // MSB-0 numbering, i.e. the low 16 bits with the bottom 2 bits forced
-  // to 0 by ISA). Without the cast-and-mask, a negative int16_t
-  // sign-extends to 32 bits when OR'd, clobbering BO/BI/hint and the
-  // primary opcode. Currently dead code; fixed for safety.
-  return writeInst(PPC_bc | (20 << 21) | (31 << 16) |
-                   (uint32_t(uint16_t(off)) & 0xFFFCu) | 0x01);
-}
-
 BufferOffset Assembler::xs_mtctr(Register ra) {
   return as_mtspr((SPRegisterID)spr_ctr, ra);
 }
