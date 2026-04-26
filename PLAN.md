@@ -140,6 +140,17 @@ Read these before touching SIMD code.
 - **Do NOT retry `bcl + mflr + lfd/lfs` for hot FP scalar constants.** First attempt was built, tested correct, and caused ~200× slowdown from RAS thrash. POWER8 stays inline by design; there's no P8 equivalent to `addpcis`.
 - **Trap-site / pool-flush ordering:** `wasmLoadImpl`/`wasmStoreImpl`/atomic helpers must `m_buffer.flushPool()` before recording trap-site offsets. Otherwise a pool body inserted between `currentOffset()` and the load shifts the load past the recorded offset.
 
+### POWER10 prefix-instruction work
+
+Power ISA v3.1 prefixed instructions are 8 bytes (4-byte prefix word + 4-byte suffix word) and must not straddle a 64-byte aligned block (§1.6.4). The sim decodes them and the JIT emits them on `HasPOWER10()`. Five emitters added: `as_paddi`, `as_pld`, `as_plxv`, `as_plfd`, `as_plfs`. Wins shipped: `loadConstantSimd128` (3 insns + `xxpermdi` → 1 `plxv`), `loadConstantDouble`/`Float32` (2 insns → 1 `plfd`/`plfs`), `movePtr(ImmWord)` 33-34-bit signed range (5 insns → 1 `paddi`).
+
+- **Verify encoding empirically before trusting an ISA mental model.** The first sim-decode commit had three independent encoding bugs (Type field MLS/8LS swapped, R bit at the wrong LE position, `plxv` opcode field 5 bits not 6) — all caught only after running `as -mpower10` + `objdump` on a probe assembly file. The Power ISA manual is correct; my reading of it was not. `artifacts/probe_p10.s` (gitignored) keeps the verified probe.
+- **MLS extends D-form, 8LS extends DS/DQ-form.** `paddi`/`plfd`/`plfs` are MLS (Type 2). `pld`/`plxv` are 8LS (Type 0). Mnemonics that look like "load X" can land in *either* family — derive from the underlying non-prefixed form, not the spelling.
+- **`plxv` repurposes suffix bit 26 as TX.** Its opcode field is 5 bits at LE 31..27 (= 25), not the standard 6-bit field. The bit is the high bit of the 6-bit XT VSR number; consumers must extract `(rt | (TX << 5))`.
+- **`pld` is not a win for FP constants.** `pld + mtvsrd` is 2 insns vs P9's `addpcis + lfd` 2 insns — same. The FP win requires `plfd`/`plfs` (direct FPR target). Easy trap when the deferred-item list says "pld/plxv".
+- **64-byte boundary guard at emit time vs patch time.** For freely-emitted prefixed insns the assembler inserts a leading nop when `currentOffset() % 64 == 60`. For pool-load patches (where the slot offset is fixed by `loadFromPool*` ahead of time), the guard is at patch time: choose between slot 0 and slot 1 for the prefix based on `loadAddr % 64`. Both encode the same rule; the placement differs.
+- **`MOZ_PPC64_FORCE_POWER10` deliberately does NOT also force P9.** Real silicon sets both via `hwcap2`; under the sim the existing P9 codegen path has its own coverage gap (~40 wasm/simd tests fail on undecoded P9 instructions). Decoupling the env vars lets us validate the new P10 path cleanly. Closing the P9 sim gap is item #6 in the deferred list.
+
 ### Simd128 VR-namespace migration
 
 (Sub-project sub-phases 2.0/2.1/2.2 — distinct from the port's main Phase 2 in the table below.)
