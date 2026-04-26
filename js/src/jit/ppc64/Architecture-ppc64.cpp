@@ -94,11 +94,17 @@ uint32_t FloatRegister::getRegisterDumpOffsetInBytes() {
 static bool sPOWER9Detected = false;
 static bool sCPUFlagsComputed = false;
 
+#ifndef JS_SIMULATOR
+// Cache line sizes, detected at startup from ELF auxiliary vector.
+// Fallback to 32 bytes (safe minimum per LuaJIT/LLVM compiler-rt).
+static size_t sDCacheLineSize = 0;
+static size_t sICacheLineSize = 0;
+#endif
+
 void ComputePPC64Flags() {
   if (sCPUFlagsComputed) {
     return;
   }
-  sCPUFlagsComputed = true;
 #ifndef JS_SIMULATOR
   unsigned long hwcap2 = getauxval(AT_HWCAP2);
   // PPC_FEATURE2_ARCH_3_00 = 0x00800000 (ISA 3.0 / POWER9)
@@ -108,7 +114,13 @@ void ComputePPC64Flags() {
   if (forceP8 && forceP8[0] == '1') {
     sPOWER9Detected = false;
   }
+
+  size_t dcache = getauxval(AT_DCACHEBSIZE);
+  size_t icache = getauxval(AT_ICACHEBSIZE);
+  sDCacheLineSize = dcache ? dcache : 32;
+  sICacheLineSize = icache ? icache : 32;
 #endif
+  sCPUFlagsComputed = true;
 }
 
 bool HasPOWER9() {
@@ -132,27 +144,6 @@ uint32_t GetPPC64Flags() {
   return flags;
 }
 
-#ifndef JS_SIMULATOR
-// Cache line sizes, detected once at startup from ELF auxiliary vector.
-// Fallback to 32 bytes (safe minimum per LuaJIT/LLVM compiler-rt).
-static size_t sDCacheLineSize = 0;
-static size_t sICacheLineSize = 0;
-
-static void EnsureCacheLineSizes() {
-  if (MOZ_LIKELY(sICacheLineSize != 0)) {
-    return;
-  }
-  sICacheLineSize = getauxval(AT_ICACHEBSIZE);
-  sDCacheLineSize = getauxval(AT_DCACHEBSIZE);
-  if (!sICacheLineSize) {
-    sICacheLineSize = 32;
-  }
-  if (!sDCacheLineSize) {
-    sDCacheLineSize = 32;
-  }
-}
-#endif
-
 void FlushICache(void* code, size_t size) {
 #if defined(JS_SIMULATOR)
   js::jit::SimulatorProcess::FlushICache(code, size);
@@ -165,7 +156,8 @@ void FlushICache(void* code, size_t size) {
   if (!size) {
     return;
   }
-  EnsureCacheLineSizes();
+  MOZ_ASSERT(sCPUFlagsComputed,
+             "ComputePPC64Flags must run before any FlushICache call");
 
   uintptr_t start = reinterpret_cast<uintptr_t>(code);
   uintptr_t end = start + size;
