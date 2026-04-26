@@ -6247,10 +6247,9 @@ void Simulator::decodePrefixed(SimInstruction* prefix) {
     }
   } else {
     MOZ_CRASH_UNSAFE_PRINTF(
-        "decodePrefixed: unimplemented type=%u suffixOp6=%u suffixOp5=%u "
+        "decodePrefixed: unimplemented type=%u "
         "(prefix 0x%08x, suffix 0x%08x)",
-        type, suffixOp6, suffixOp5, prefix->instructionBits(),
-        suffix->instructionBits());
+        type, prefix->instructionBits(), suffix->instructionBits());
   }
 
   // Advance past the full 8-byte prefixed instruction unless a handler
