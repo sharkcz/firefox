@@ -2295,10 +2295,9 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       uint64_t ca = getXERCA() ? 1ULL : 0ULL;
       uint64_t result = ra_val + rb_val + ca;
       setRegister(rt, I64(result));
-      // CA if carry out.
-      bool newCA = (result < ra_val) || (ca && result == ra_val);
-      if (!ca) newCA = (result < ra_val);
-      else newCA = (result <= ra_val);
+      // Carry-out: when ca==0, only the ra+rb wrap matters; when ca==1,
+      // an additional wrap occurs iff result <= ra_val.
+      bool newCA = ca ? (result <= ra_val) : (result < ra_val);
       setXERCA(newCA);
       if (rc) updateCR0(I64(result));
       break;
