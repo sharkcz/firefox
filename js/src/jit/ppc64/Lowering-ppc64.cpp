@@ -520,9 +520,11 @@ void LIRGenerator::visitCompareExchangeTypedArrayElement(
   }
 
   if (Scalar::byteSize(ins->arrayType()) < 4) {
+    // PPC64 sub-word CAS uses lbarx/lharx + stbcx./sthcx. (POWER7+); only
+    // valueTemp is needed, to hold the extsb/extsh-canonicalised oldval
+    // for the 32-bit cmpw. offsetTemp/maskTemp are unused (no round-down
+    // + bit-isolate dance), and remain BogusTemp.
     valueTemp = temp();
-    offsetTemp = temp();
-    maskTemp = temp();
   }
 
   LCompareExchangeTypedArrayElement* lir = new (alloc())
