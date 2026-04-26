@@ -2937,15 +2937,14 @@ void CodeGenerator::visitWasmBinarySimd128WithConstant(
       // returns false in Lowering-ppc64.cpp, so MIR with a constant rhs
       // to I64x2Mul is never created on this backend.
       //
-      // The previous in-place implementation was broken in three ways
-      // (per PR Review HIGH-11): hard-coded VR0/VR1 staging assumed an
-      // ordering that didn't match the surrounding code; a dead
-      // `mfvsrd(a, f0)` clobbered `a` immediately before the next
-      // mfvsrd; and the trailing `xxpermdi(dest, scratch, dest, 0)`
-      // with DM=0 placed lane-0 in the wrong half. Rather than ship
-      // dead-but-broken code, crash loudly if reachability ever
-      // changes — the future enabler must write a correct lowering
-      // (e.g. via masm.mulInt64x2 with explicit temps).
+      // The previous in-place implementation was broken in three ways:
+      // hard-coded VR0/VR1 staging assumed an ordering that didn't match
+      // the surrounding code; a dead `mfvsrd(a, f0)` clobbered `a`
+      // immediately before the next mfvsrd; and the trailing
+      // `xxpermdi(dest, scratch, dest, 0)` with DM=0 placed lane-0 in the
+      // wrong half. Rather than ship dead-but-broken code, crash loudly
+      // if reachability ever changes — the future enabler must write a
+      // correct lowering (e.g. via masm.mulInt64x2 with explicit temps).
       MOZ_CRASH("PPC64: I64x2Mul with constant rhs unimplemented "
                 "(specializeForConstantRhs returns false)");
     // Compare
