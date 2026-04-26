@@ -1475,8 +1475,10 @@ BufferOffset Assembler::as_stvx(uint8_t vrs, Register ra, Register rb) {
 
 // --- VSX SIMD register operations ---
 
-// XX3-form helper: opcode | T[0:4]<<21 | A[0:4]<<16 | B[0:4]<<11 | xo | AX | BX
-// | TX For VSR0-31, AX=BX=TX=0 so bits 0-2 are all 0.
+// XX3-form: opcode | T[0:4]<<21 | A[0:4]<<16 | B[0:4]<<11 | xo | AX | BX | TX
+// where AX/BX/TX (bits 2/1/0) carry bit 5 of each 6-bit VSR index.
+// Encoded by the XX3Form helper above for both VSR0-31 (Single/Double) and
+// VSR32-63 (Simd128) operands.
 BufferOffset Assembler::as_xxlor(FloatRegister xt, FloatRegister xa,
                                  FloatRegister xb) {
   spew("xxlor\t%3s,%3s,%3s", xt.name(), xa.name(), xb.name());
