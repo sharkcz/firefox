@@ -2881,6 +2881,7 @@ void CodeGenerator::visitWasmBinarySimd128WithConstant(
   ScratchSimd128Scope scratch(masm);
   masm.loadConstantSimd128(rhs, scratch);
   switch (ins->mir()->simdOp()) {
+    // Bitwise
     case wasm::SimdOp::V128And:
       masm.bitwiseAndSimd128(lhs, scratch, dest);
       break;
@@ -2890,6 +2891,10 @@ void CodeGenerator::visitWasmBinarySimd128WithConstant(
     case wasm::SimdOp::V128Xor:
       masm.bitwiseXorSimd128(lhs, scratch, dest);
       break;
+    case wasm::SimdOp::V128AndNot:
+      masm.bitwiseAndNotSimd128(lhs, scratch, dest);
+      break;
+    // Integer add
     case wasm::SimdOp::I8x16Add:
       masm.addInt8x16(lhs, scratch, dest);
       break;
@@ -2902,6 +2907,7 @@ void CodeGenerator::visitWasmBinarySimd128WithConstant(
     case wasm::SimdOp::I64x2Add:
       masm.addInt64x2(lhs, scratch, dest);
       break;
+    // Integer sub
     case wasm::SimdOp::I8x16Sub:
       masm.subInt8x16(lhs, scratch, dest);
       break;
@@ -2914,48 +2920,38 @@ void CodeGenerator::visitWasmBinarySimd128WithConstant(
     case wasm::SimdOp::I64x2Sub:
       masm.subInt64x2(lhs, scratch, dest);
       break;
-    default: {
-      // For any op not explicitly handled, load the constant RHS into a
-      // temp and dispatch via the generic binary path.
-      // Re-dispatch to visitWasmBinarySimd128's switch.
-      // For simplicity, handle the most common missing ops here:
-      switch (ins->mir()->simdOp()) {
-        case wasm::SimdOp::I16x8Mul:
-          masm.mulInt16x8(lhs, scratch, dest);
-          break;
-        case wasm::SimdOp::I32x4Mul:
-          masm.mulInt32x4(lhs, scratch, dest);
-          break;
-        case wasm::SimdOp::I64x2Mul:
-          // Unreachable on PPC64: MWasmBinarySimd128::specializeForConstantRhs
-          // returns false in Lowering-ppc64.cpp, so MIR with a constant
-          // rhs to I64x2Mul is never created on this backend.
-          //
-          // The previous in-place implementation was broken in three ways
-          // (per PR Review HIGH-11): hard-coded VR0/VR1 staging assumed an
-          // ordering that didn't match the surrounding code; a dead
-          // `mfvsrd(a, f0)` clobbered `a` immediately before the next
-          // mfvsrd; and the trailing `xxpermdi(dest, scratch, dest, 0)`
-          // with DM=0 placed lane-0 in the wrong half. Rather than ship
-          // dead-but-broken code, crash loudly if reachability ever
-          // changes — the future enabler must write a correct lowering
-          // (e.g. via masm.mulInt64x2 with explicit temps).
-          MOZ_CRASH("PPC64: I64x2Mul with constant rhs unimplemented "
-                    "(specializeForConstantRhs returns false)");
-        case wasm::SimdOp::V128AndNot:
-          masm.bitwiseAndNotSimd128(lhs, scratch, dest);
-          break;
-        case wasm::SimdOp::I8x16Eq:
-          masm.compareInt8x16(Assembler::Equal, lhs, scratch, dest);
-          break;
-        case wasm::SimdOp::I8x16Ne:
-          masm.compareInt8x16(Assembler::NotEqual, lhs, scratch, dest);
-          break;
-        default:
-          MOZ_CRASH("PPC64: NYI SIMD binary-with-constant op");
-      }
+    // Integer multiply (16-/32-bit lanes; I64x2 unreachable, see below)
+    case wasm::SimdOp::I16x8Mul:
+      masm.mulInt16x8(lhs, scratch, dest);
       break;
-    }
+    case wasm::SimdOp::I32x4Mul:
+      masm.mulInt32x4(lhs, scratch, dest);
+      break;
+    case wasm::SimdOp::I64x2Mul:
+      // Unreachable on PPC64: MWasmBinarySimd128::specializeForConstantRhs
+      // returns false in Lowering-ppc64.cpp, so MIR with a constant rhs
+      // to I64x2Mul is never created on this backend.
+      //
+      // The previous in-place implementation was broken in three ways
+      // (per PR Review HIGH-11): hard-coded VR0/VR1 staging assumed an
+      // ordering that didn't match the surrounding code; a dead
+      // `mfvsrd(a, f0)` clobbered `a` immediately before the next
+      // mfvsrd; and the trailing `xxpermdi(dest, scratch, dest, 0)`
+      // with DM=0 placed lane-0 in the wrong half. Rather than ship
+      // dead-but-broken code, crash loudly if reachability ever
+      // changes — the future enabler must write a correct lowering
+      // (e.g. via masm.mulInt64x2 with explicit temps).
+      MOZ_CRASH("PPC64: I64x2Mul with constant rhs unimplemented "
+                "(specializeForConstantRhs returns false)");
+    // Compare
+    case wasm::SimdOp::I8x16Eq:
+      masm.compareInt8x16(Assembler::Equal, lhs, scratch, dest);
+      break;
+    case wasm::SimdOp::I8x16Ne:
+      masm.compareInt8x16(Assembler::NotEqual, lhs, scratch, dest);
+      break;
+    default:
+      MOZ_CRASH("PPC64: NYI SIMD binary-with-constant op");
   }
 }
 void CodeGenerator::visitWasmVariableShiftSimd128(
