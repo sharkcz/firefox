@@ -121,8 +121,8 @@ bool CPUFlagsHaveBeenComputed() { return sCPUFlagsComputed; }
 // Per-bit feature flags packed into the wasm code signature. Adding a
 // new bit (e.g., POWER10, VSX4) should be a 1-line change here plus a
 // corresponding HasPOWER10()/IsVSX4Available() probe above. The value
-// is also assert-checked into a fixed-width field at
-// js/src/wasm/WasmCompile.cpp:94 — if that field ever overflows, widen
+// is also assert-checked into a fixed-width field in
+// js/src/wasm/WasmCompile.cpp — if that field ever overflows, widen
 // it there before landing more bits here.
 uint32_t GetPPC64Flags() {
   uint32_t flags = 0;
