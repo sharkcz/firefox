@@ -6656,7 +6656,7 @@ int64_t Simulator::call(uint8_t* entry, int argument_count, ...) {
 }
 
 uintptr_t Simulator::pushAddress(uintptr_t address) {
-  int new_sp = getRegister(sp) - sizeof(uintptr_t);
+  int64_t new_sp = getRegister(sp) - sizeof(uintptr_t);
   uintptr_t* stack_slot = reinterpret_cast<uintptr_t*>(new_sp);
   *stack_slot = address;
   setRegister(sp, new_sp);
@@ -6664,7 +6664,7 @@ uintptr_t Simulator::pushAddress(uintptr_t address) {
 }
 
 uintptr_t Simulator::popAddress() {
-  int current_sp = getRegister(sp);
+  int64_t current_sp = getRegister(sp);
   uintptr_t* stack_slot = reinterpret_cast<uintptr_t*>(current_sp);
   uintptr_t address = *stack_slot;
   setRegister(sp, current_sp + sizeof(uintptr_t));
