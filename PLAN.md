@@ -60,11 +60,33 @@ Same as LA64/RISC-V64; not real gaps.
 1. **Compare-exchange-fail-path reservation leak** (PR Review MED). Three workarounds evaluated; all pessimise the success path. Hazard is narrow per ISA.
 2. **`EmitCallIC` uses `R2.scratchReg()`** — plausibly safe per IC convention, needs deeper audit.
 3. **Audit items with no observed miscompile** — `cmp8Set`/`cmp16Set` Eq/NEq style, `branchTruncateFloat32MaybeModUint32` fallible behaviour, `mulHighUnsigned32`/`lshiftPtr`/`rshiftPtr` extension/mask. (Note: `compareExchange` sign-extend is canonical PPC64 behaviour per `feedback_compareExchange_sign_extend.md` — not part of this list.)
-4. **`movePtr(ImmWord)` constant-pool routing** — ~2 insns/call on P9, smaller payoff than FP constants.
-5. **POWER10 stubs** — `HasPOWER10()` detection, `paddi`/`pld`/`plxv` fast paths. Hardware-gated.
-6. **POWER8 hardware acquisition** or QEMU-power8 CI — closes the `MOZ_PPC64_FORCE_POWER8=1` test gap.
+4. **POWER10 hardware validation** — `HasPOWER10()` + emitters (`paddi`/`pld`/`plxv`/`plfd`/`plfs`) + JIT call sites are shipped and exercised end-to-end under `obj-sim-ppc64` with `MOZ_PPC64_FORCE_POWER10=1`. Real-silicon validation still blocked on hardware access. See "POWER10 prefix-instruction work" below.
+5. **POWER8 hardware acquisition** or QEMU-power8 CI — closes the `MOZ_PPC64_FORCE_POWER8=1` test gap.
+6. **Sim coverage gap for POWER9 codegen** — `obj-sim-ppc64` validates P8 fallbacks only; flipping `sPOWER9Detected=true` under sim trips ~40 wasm/simd tests on undecoded P9 instructions. Surfaced 2026-04-27 by the initial `MOZ_PPC64_FORCE_POWER10` cascade. Workaround: env var only sets P10, not P9. Closing this would let us validate the P9 codegen path under sim.
 7. **Upstream submission** — squash commits into reviewable patch series.
 8. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
+
+### External (non-JIT) issues affecting PPC64
+
+- **`./mach package` segfaults inside `libglean_ffi.so` on PPC64 LE.** Mach's
+  telemetry layer crashes during `report_invocation_metrics` when calling
+  `metrics.mach.command.set("package")`. Backtrace ends in
+  `__memcpy_power7 ← core::ptr::copy_nonoverlapping<u8> ← String::clone ←
+  truncate_string_at_boundary_with_error<&String>` running on the glean
+  dispatcher worker thread; `r4=NULL, r5=7` so a malformed `String { data =
+  NULL, len = 7 }` is reaching the worker. Reproduces under both Python
+  3.11 and 3.14 against `glean-sdk 67.2.0`. Standalone repros that mimic
+  `Glean.initialize` + `metrics.mach.command.set("package")` do **not**
+  trigger it — the bug needs mach's full telemetry init/multiprocessing
+  context. Not a JIT issue; the freshly-built Firefox isn't even invoked
+  yet. Workarounds: (a) `MACH_MAIN_PID=<other pid> ./mach package` makes
+  mach treat itself as a child and skip telemetry — packaging then
+  proceeds and hits a separate `gmake [package] Error 2` (different
+  problem); or (b) `mv ~/.mozbuild/srcdirs/firefox-*/_virtualenvs/mach/lib/python*/site-packages/glean{,.disabled}`
+  so `importlib.util.find_spec("glean") is None` and `init_telemetry`
+  falls back to `NoopTelemetry`. Right fix is upstream
+  (`mozilla/glean`) — file with the backtrace + the observation that the
+  String corruption only manifests in mach's full flow.
 
 ### Investigated and closed
 
@@ -78,9 +100,10 @@ Same as LA64/RISC-V64; not real gaps.
 - `r0`=NonAllocatable (not base in ld/st), `r1`=SP, `r2`=TOC, `r3`=ReturnReg, `r11`/`r12`=ScratchPool (2 regs), `r13`=TLS, `r16`=SavedScratch (pool base), `r31`=FP.
 - `f0`=ScratchDoubleReg; `v0`=ScratchSimd128Reg (distinct from `f0`).
 - 8 GPR args (`r3`-`r10`), 13 FPR args (`f1`-`f13`).
-- 64-bit immediates: non-patchable via 5-insn GCC-style `lis+ori+rldimi`; patchable via 8-insn PC-relative stanza.
-- Constant pool: `loadConstantSimd128` always pool-based. `loadConstantDouble`/`Float32` pool-routed on POWER9 via `addpcis`; POWER8 stays inline (RAS-thrash hazard — `bcl` approach was tried and abandoned).
+- 64-bit immediates: non-patchable via 5-insn GCC-style `lis+ori+rldimi` on P8/P9, single `paddi` on POWER10 when imm fits 34-bit signed; patchable via 8-insn PC-relative stanza (unchanged across micro-arches).
+- Constant pool: `loadConstantSimd128` always pool-based. `loadConstantDouble`/`Float32` pool-routed on POWER9 via `addpcis`; POWER8 stays inline (RAS-thrash hazard — `bcl` approach was tried and abandoned). POWER10 collapses both pool paths to a single PC-relative prefixed load (`plxv` / `plfd` / `plfs`).
 - POWER9 fast paths: `cnttzd/w`, `xxbrd`, `mtvsrws`, `mcrxrx`, `modsw/u/d/du`, `xs{min,max}jdp`, `addpcis`, `xxspltib`, `vcmpne{b,h,w}`, `vneg{w,d}`, `isel`.
+- POWER10 fast paths: `paddi` (movePtr 34-bit), `plxv` (loadConstantSimd128), `plfd`/`plfs` (loadConstantDouble/Float32). Hardware-gated, sim-validated.
 - POWER8 fallbacks: `div+mul+subf` (mod), `stwbrx` pairs (bswap), `fcmpu`+branches (min/max), `mfxer+rlwinm+mtcrf` (overflow).
 - Wasm SIMD via AltiVec/VMX/VSX (~280 methods, both P8 and P9).
 
