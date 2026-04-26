@@ -231,9 +231,9 @@ void LIRGeneratorPPC64::lowerUDiv(MDiv* div) {
   MDefinition* lhs = div->getOperand(0);
   MDefinition* rhs = div->getOperand(1);
   LUDivOrMod* lir = new (alloc()) LUDivOrMod;
-  // useRegisterAtStart: visitUDivOrMod (CodeGenerator-ppc64.cpp:871) zero-
-  // extends lhs/rhs into their own slots in place before the 32-bit divwu,
-  // so the inputs must not be required live after the LIR op begins.
+  // useRegisterAtStart: CodeGenerator-ppc64's visitUDivOrMod zero-extends
+  // lhs/rhs into their own slots in place before the 32-bit divwu, so the
+  // inputs must not be required live after the LIR op begins.
   lir->setOperand(0, useRegisterAtStart(lhs));
   lir->setOperand(1, useRegisterAtStart(rhs));
   if (div->fallible()) {
@@ -852,12 +852,11 @@ void LIRGenerator::visitWasmTernarySimd128(MWasmTernarySimd128* ins) {
 #ifdef ENABLE_WASM_SIMD
   MOZ_ASSERT(ins->type() == MIRType::Simd128);
   // useRegister for v0/v1 and useRegisterAtStart only for v2 — matches
-  // ARM64's policy (Lowering-arm64.cpp:1035 etc.). defineReuseInput
-  // requires the reused input to be useRegisterAtStart and the others
-  // to remain alive (useRegister); reusing all three policies as
-  // useRegisterAtStart trips the allocator's "*def->output() != alloc"
-  // assertion in RegisterAllocator.cpp because v0/v1 may then share
-  // the slot with the output.
+  // ARM64's V128Bitselect policy. defineReuseInput requires the reused
+  // input to be useRegisterAtStart and the others to remain alive
+  // (useRegister); reusing all three policies as useRegisterAtStart
+  // trips the allocator's "*def->output() != alloc" assertion because
+  // v0/v1 may then share the slot with the output.
   LDefinition temp0 = LDefinition::BogusTemp();
   if (ins->simdOp() == wasm::SimdOp::I32x4RelaxedDotI8x16I7x16AddS) {
     temp0 = tempSimd128();
