@@ -1162,7 +1162,7 @@ void CodeGenerator::visitShiftIntPtr(LShiftIntPtr* ins) {
   if (ins->rhs()->isConstant()) {
     // ShiftIntPtr's RHS constant is IntPtr- or Int32-typed, not Int64. Use
     // ToIntPtr() which dispatches on the underlying MIRType (the previous
-    // toInt64() call asserted in MIR.h:1529 when the constant wasn't Int64).
+    // MConstant::toInt64() call asserted when the constant wasn't Int64).
     int32_t shift = int32_t(ToIntPtr(ins->rhs())) & 0x3f;
     switch (ins->bitop()) {
       case JSOp::Lsh:
@@ -2924,7 +2924,7 @@ void CodeGenerator::visitWasmBinarySimd128WithConstant(
           break;
         case wasm::SimdOp::I64x2Mul:
           // Unreachable on PPC64: MWasmBinarySimd128::specializeForConstantRhs
-          // returns false (Lowering-ppc64.cpp:1268), so MIR with a constant
+          // returns false in Lowering-ppc64.cpp, so MIR with a constant
           // rhs to I64x2Mul is never created on this backend.
           //
           // The previous in-place implementation was broken in three ways
