@@ -1863,6 +1863,21 @@ class Assembler : public AssemblerShared {
   // D is a 16-bit signed immediate; DX-form splits D across three instruction
   // fields (d0[16..25] ∥ d1[11..15] ∥ d2[31]).  No LR clobber, no RAS hazard.
   BufferOffset as_addpcis(Register rt, int16_t d);
+  // POWER10 (ISA 3.1) prefixed instructions. Each emits 8 bytes (prefix +
+  // suffix) with a single nop inserted before iff the prefix would
+  // straddle a 64-byte block. Caller must guarantee HasPOWER10().
+  // imm34 is signed 34-bit; R=true selects PC-relative form (RA must be r0).
+  // Returns the offset of the prefix word.
+  BufferOffset as_paddi(Register rt, Register ra, int64_t imm34, bool R);
+  BufferOffset as_pld(Register rt, Register ra, int64_t imm34, bool R);
+  BufferOffset as_plxv(uint8_t xt, Register ra, int64_t imm34, bool R);
+
+ private:
+  // Emit a nop before a prefixed instruction iff the prefix would otherwise
+  // start at offset 60 (mod 64) and the suffix would land in the next block.
+  void ensurePrefixedAlignment();
+
+ public:
   BufferOffset as_vavgub(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vavguh(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmuluwm(uint8_t vrt, uint8_t vra, uint8_t vrb);

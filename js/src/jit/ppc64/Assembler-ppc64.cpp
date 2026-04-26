@@ -1786,6 +1786,124 @@ DEF_VSX_BIN(xvadddp) DEF_VSX_BIN(xvsubsp) DEF_VSX_BIN(xvsubdp) DEF_VSX_BIN(
   return writeInst(inst);
 }
 
+// -----------------------------------------------------------------------------
+// Power ISA v3.1 (POWER10) prefixed instructions.
+//
+// Layout (verified against `as -mpower10` + objdump on Fedora binutils 2.46):
+//
+//   Prefix word (BE bit numbering from the manual; LE bits in parentheses):
+//     [0..5]   primary opcode = 1   (LE 31..26)
+//     [6..7]   Type: 00 = 8LS, 10 = MLS   (LE 25..24)
+//     [8..10]  reserved = 0   (LE 23..21)
+//     [11]     R: 1 = PC-relative (RA must be r0)   (LE 20)
+//     [12..13] reserved = 0   (LE 19..18)
+//     [14..31] d0: high 18 bits of 34-bit signed immediate   (LE 17..0)
+//
+//   Suffix (paddi/pld, GPR target):
+//     [0..5]   suffix opcode (paddi=14, pld=57)   (LE 31..26)
+//     [6..10]  RT   (LE 25..21)
+//     [11..15] RA   (LE 20..16)
+//     [16..31] d1: low 16 bits of immediate   (LE 15..0)
+//
+//   Suffix (plxv, VSR target — has the TX bit at suffix bit 5/LE bit 26):
+//     [0..4]   plxv 5-bit opcode = 11001 (=25)   (LE 31..27)
+//     [5]      TX (high bit of 6-bit XT)   (LE 26)
+//     [6..10]  T  (low 5 bits of XT)   (LE 25..21)
+//     [11..15] RA   (LE 20..16)
+//     [16..31] d1   (LE 15..0)
+//
+// 64-byte boundary rule (Power ISA §1.6.4): the prefix and suffix must lie
+// in the same 64-byte aligned block. Buffer offsets are 4-byte aligned, so
+// the only failure mode is offset 60 (mod 64) — emit one nop before the
+// prefix in that case. The enterNoPool guard prevents the constant-pool
+// flusher from inserting bodies between the (optional) nop, prefix, and
+// suffix.
+
+static uint32_t EncodePower10Prefix(uint32_t type, bool R, uint32_t d0) {
+  MOZ_ASSERT(type == 0 || type == 2);  // 8LS=0, MLS=2
+  MOZ_ASSERT(d0 < (1u << 18));
+  return (1u << 26) | (type << 24) | (uint32_t(R ? 1 : 0) << 20) |
+         (d0 & 0x3FFFFu);
+}
+
+static void SplitImm34(int64_t imm34, uint32_t* d0, uint32_t* d1) {
+  MOZ_ASSERT(imm34 >= -(int64_t(1) << 33));
+  MOZ_ASSERT(imm34 < (int64_t(1) << 33));
+  uint64_t u = uint64_t(imm34) & 0x3FFFFFFFFull;  // low 34 bits
+  *d0 = uint32_t(u >> 16) & 0x3FFFFu;             // 18 bits
+  *d1 = uint32_t(u) & 0xFFFFu;                    // 16 bits
+}
+
+void Assembler::ensurePrefixedAlignment() {
+  if ((currentOffset() & 63) == 60) {
+    as_nop();
+  }
+}
+
+// paddi RT, RA, SI, R   (MLS, suffix opcode 14 = addi)
+//   R=0: RT = (RA==0 ? 0 : RA) + sign_extend(SI, 34)
+//   R=1: RT = CIA(prefix) + sign_extend(SI, 34)   (RA must be r0)
+BufferOffset Assembler::as_paddi(Register rt, Register ra, int64_t imm34,
+                                  bool R) {
+  MOZ_ASSERT_IF(R, ra == r0);
+  spew("paddi\t%s,%s,%lld,%d", rt.name(), ra.name(), (long long)imm34,
+       R ? 1 : 0);
+  uint32_t d0, d1;
+  SplitImm34(imm34, &d0, &d1);
+  uint32_t prefix = EncodePower10Prefix(/*type=MLS*/ 2, R, d0);
+  uint32_t suffix = (14u << 26) | (uint32_t(rt.code()) << 21) |
+                    (uint32_t(ra.code()) << 16) | d1;
+  // Reservation = nop (worst case) + prefix + suffix.
+  m_buffer.enterNoPool(3);
+  ensurePrefixedAlignment();
+  BufferOffset bo = writeInst(prefix);
+  writeInst(suffix);
+  m_buffer.leaveNoPool();
+  return bo;
+}
+
+// pld RT, D(RA), R   (8LS, suffix opcode 57)
+BufferOffset Assembler::as_pld(Register rt, Register ra, int64_t imm34,
+                                bool R) {
+  MOZ_ASSERT_IF(R, ra == r0);
+  spew("pld\t%s,%lld(%s),%d", rt.name(), (long long)imm34, ra.name(),
+       R ? 1 : 0);
+  uint32_t d0, d1;
+  SplitImm34(imm34, &d0, &d1);
+  uint32_t prefix = EncodePower10Prefix(/*type=8LS*/ 0, R, d0);
+  uint32_t suffix = (57u << 26) | (uint32_t(rt.code()) << 21) |
+                    (uint32_t(ra.code()) << 16) | d1;
+  m_buffer.enterNoPool(3);
+  ensurePrefixedAlignment();
+  BufferOffset bo = writeInst(prefix);
+  writeInst(suffix);
+  m_buffer.leaveNoPool();
+  return bo;
+}
+
+// plxv XT, D(RA), R   (8LS, 5-bit suffix opcode 25, TX in suffix bit 26)
+//   XT is 6-bit: TX (high) || T (low 5) — matches lxvx convention.
+BufferOffset Assembler::as_plxv(uint8_t xt, Register ra, int64_t imm34,
+                                 bool R) {
+  MOZ_ASSERT(xt < 64);
+  MOZ_ASSERT_IF(R, ra == r0);
+  spew("plxv\tvs%u,%lld(%s),%d", xt, (long long)imm34, ra.name(),
+       R ? 1 : 0);
+  uint32_t d0, d1;
+  SplitImm34(imm34, &d0, &d1);
+  uint32_t prefix = EncodePower10Prefix(/*type=8LS*/ 0, R, d0);
+  uint32_t T = xt & 0x1Fu;
+  uint32_t TX = (xt >> 5) & 1u;
+  uint32_t suffix = (25u << 27) | (TX << 26) | (T << 21) |
+                    (uint32_t(ra.code()) << 16) | d1;
+  m_buffer.enterNoPool(3);
+  ensurePrefixedAlignment();
+  BufferOffset bo = writeInst(prefix);
+  writeInst(suffix);
+  m_buffer.leaveNoPool();
+  return bo;
+}
+
 // VMX binary VX-form pack/merge (re-use DEF_VMX_VVV pattern).
 #define DEF_VMX_VVV(op)                                                    \
   BufferOffset Assembler::as_##op(uint8_t vrt, uint8_t vra, uint8_t vrb) { \
