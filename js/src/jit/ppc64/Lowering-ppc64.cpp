@@ -796,15 +796,13 @@ void LIRGenerator::visitWasmAtomicExchangeHeap(MWasmAtomicExchangeHeap* ins) {
     return;
   }
 
+  // PPC64 sub-word wasm atomic exchange uses lbarx/lharx + stbcx./sthcx.
+  // (POWER7+); valueTemp/offsetTemp/maskTemp are never read by the
+  // implementation (see MacroAssembler-ppc64.cpp's AtomicExchange template).
+  // Pass BogusTemp for all three.
   LDefinition valueTemp = LDefinition::BogusTemp();
   LDefinition offsetTemp = LDefinition::BogusTemp();
   LDefinition maskTemp = LDefinition::BogusTemp();
-
-  if (ins->access().byteSize() < 4) {
-    valueTemp = temp();
-    offsetTemp = temp();
-    maskTemp = temp();
-  }
 
   auto* lir = new (alloc())
       LWasmAtomicExchangeHeap(useRegister(base), useRegister(ins->value()),
