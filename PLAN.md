@@ -72,7 +72,7 @@ Same as LA64/RISC-V64; not real gaps.
 
 ## Architecture Quick Reference
 
-- 32 GPRs (24 allocatable), 32 FPRs + 32 VRs (post-Phase 2 SIMD lives in VR namespace VSR32-63).
+- 32 GPRs (24 allocatable), 32 FPRs + 32 VRs (post-VR-migration SIMD lives in VR namespace VSR32-63).
 - `r0`=NonAllocatable (not base in ld/st), `r1`=SP, `r2`=TOC, `r3`=ReturnReg, `r11`/`r12`=ScratchPool (2 regs), `r13`=TLS, `r16`=SavedScratch (pool base), `r31`=FP.
 - `f0`=ScratchDoubleReg; `v0`=ScratchSimd128Reg (distinct from `f0`).
 - 8 GPR args (`r3`-`r10`), 13 FPR args (`f1`-`f13`).
@@ -89,13 +89,13 @@ Same as LA64/RISC-V64; not real gaps.
 Read these before touching SIMD code.
 
 - **stxvx vs stfd LE byte order:** On PPC64 LE, `stxvx` places a scalar double at bytes 8-15; `stfd` at bytes 0-7. Use `stfd`/`lfd` for scalar FP save/restore, never `stxvx`/`lxvx`.
-- **VMX vs VSX register space:** VMX addresses VR0-31 (= VSR32-63). FPRs are VSR0-31. Post-Phase-2, SIMD encoding moved to VR namespace so VMX ops emit directly.
+- **VMX vs VSX register space:** VMX addresses VR0-31 (= VSR32-63). FPRs are VSR0-31. After the VR-namespace migration, SIMD encoding moved to VR namespace so VMX ops emit directly.
 - **xxsel operand semantics:** `xxsel XT,XA,XB,XC` = `(XA & ~XC) | (XB & XC)` — OPPOSITE of the intuitive reading.
 - **xxpermdi DM semantics:** DM bit 0 selects XA dword for result DW0; DM bit 1 selects XB dword for result DW1. DM=2 swaps both halves.
 - **VMX element-width splatting:** `splatX4` only fills *word* elements; byte/halfword shifts need `splatX16`/`splatX8`.
 - **PPC64 LE element-order swap:** VMX "high"/"low" naming is BE. On LE: `vupkhsb` unpacks the LOW wasm lanes; `vupklsb` unpacks the HIGH.
 - **Dest aliasing is a full matrix.** For every destructive SIMD helper reason about *all four* cases — no-alias, `dest == lhs`, `dest == rhs`, `lhs == rhs`. The argon2 miscompile came from handling only `dest == lhs`. Prefer native VMX forms (e.g. `vmul{e,o}{u,s}w`) that `EmitVmxBinary` stages through VR0/VR1 and handles both aliasing cases for free.
-- **ScratchSimd128 ≠ ScratchDouble (post-Phase 2):** `ScratchSimd128Reg` is v0, `ScratchDoubleReg` is f0 — distinct physical registers.
+- **ScratchSimd128 ≠ ScratchDouble (post-VR-migration):** `ScratchSimd128Reg` is v0, `ScratchDoubleReg` is f0 — distinct physical registers.
 - **Scalar FP X/A-form ops lack a TX/BX bit:** `fcfid`, `fctiwz`, `lfdx`, `fcmpu` etc. encode only a 5-bit FRT/FRB — emitting them on a Simd128 reg would corrupt the opcode. Bridge through `ScratchDoubleScope` (f0) and move via `xxlor` (XX3-form).
 - **`splatX{8,16}` clobbers its source GPR.** Variable-shift Int8/Int16 callers must `xs_mr` a scratch GPR first.
 - **`replaceLaneInt32x4` P8 fallback needs 1 GPR scratch.** If the caller holds both `r11` and `r12`, it asserts. See `truncSatFloat64x2ToInt32x4` for the workaround.
@@ -115,11 +115,13 @@ Read these before touching SIMD code.
 - **Do NOT retry `bcl + mflr + lfd/lfs` for hot FP scalar constants.** First attempt was built, tested correct, and caused ~200× slowdown from RAS thrash. POWER8 stays inline by design; there's no P8 equivalent to `addpcis`.
 - **Trap-site / pool-flush ordering:** `wasmLoadImpl`/`wasmStoreImpl`/atomic helpers must `m_buffer.flushPool()` before recording trap-site offsets. Otherwise a pool body inserted between `currentOffset()` and the load shifts the load past the recorded offset.
 
-### Phase 2: Simd128 in VR namespace
+### Simd128 VR-namespace migration
 
-Pre-Phase-2, every VMX op cost a 4-insn VR-staging round-trip because VMX couldn't address VSR0-31 where FPRs/Simd128 lived (94 such sites). Phase 2 moved Simd128 encoding to VSR32-63 atomically with `ScratchSimd128Reg` → v0, `NonVolatileMask` including v20-v31, and `RegisterContent` shrunk to 8 bytes. Phase 2.1 shaved ~80 dynamic instructions across extmul/dot/widen/allTrue/neg/compare. Phase 2.2 deleted the four vestigial `_vsr` assembler wrappers.
+(Sub-project sub-phases 2.0/2.1/2.2 — distinct from the port's main Phase 2 in the table below.)
 
-**Revert lesson (Phase 2.0a):** the `PushRegsInMask` refactor (single `stxvx` vs `stfd + xxpermdi + stfd`) attempted as a NOOP precursor broke 4 bailout tests. Old layout had a hidden invariant: for any FP-encoded register K, the first 8 bytes of its 16-byte Push-frame slot are interpretable as a scalar Double (what `stfd` would write). `BailoutStack` relies on this cross-kind read. The refactor HAS to land atomically with the encoding switch.
+Pre-migration, every VMX op cost a 4-insn VR-staging round-trip because VMX couldn't address VSR0-31 where FPRs/Simd128 lived (94 such sites). Sub-phase 2.0 moved Simd128 encoding to VSR32-63 atomically with `ScratchSimd128Reg` → v0, `NonVolatileMask` including v20-v31, and `RegisterContent` shrunk to 8 bytes. Sub-phase 2.1 shaved ~80 dynamic instructions across extmul/dot/widen/allTrue/neg/compare. Sub-phase 2.2 deleted the four vestigial `_vsr` assembler wrappers.
+
+**Revert lesson — `PushRegsInMask` precursor:** a single-`stxvx` refactor (vs `stfd + xxpermdi + stfd`) attempted as a NOOP precursor broke 4 bailout tests. Old layout had a hidden invariant: for any FP-encoded register K, the first 8 bytes of its 16-byte Push-frame slot are interpretable as a scalar Double (what `stfd` would write). `BailoutStack` relies on this cross-kind read. The refactor HAS to land atomically with the encoding switch.
 
 ### Long-branch and stanza correctness
 
