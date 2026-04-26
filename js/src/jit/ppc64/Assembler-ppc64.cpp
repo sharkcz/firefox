@@ -1904,6 +1904,44 @@ BufferOffset Assembler::as_plxv(uint8_t xt, Register ra, int64_t imm34,
   return bo;
 }
 
+// plfd FRT, D(RA), R   (MLS, suffix opcode 50; D-form-like FPR load)
+BufferOffset Assembler::as_plfd(FloatRegister frt, Register ra, int64_t imm34,
+                                 bool R) {
+  MOZ_ASSERT_IF(R, ra == r0);
+  spew("plfd\tf%u,%lld(%s),%d", uint32_t(frt.encoding()),
+       (long long)imm34, ra.name(), R ? 1 : 0);
+  uint32_t d0, d1;
+  SplitImm34(imm34, &d0, &d1);
+  uint32_t prefix = EncodePower10Prefix(/*type=MLS*/ 2, R, d0);
+  uint32_t suffix = (50u << 26) | (uint32_t(frt.encoding()) << 21) |
+                    (uint32_t(ra.code()) << 16) | d1;
+  m_buffer.enterNoPool(3);
+  ensurePrefixedAlignment();
+  BufferOffset bo = writeInst(prefix);
+  writeInst(suffix);
+  m_buffer.leaveNoPool();
+  return bo;
+}
+
+// plfs FRT, D(RA), R   (MLS, suffix opcode 48; widens single → double in FPR)
+BufferOffset Assembler::as_plfs(FloatRegister frt, Register ra, int64_t imm34,
+                                 bool R) {
+  MOZ_ASSERT_IF(R, ra == r0);
+  spew("plfs\tf%u,%lld(%s),%d", uint32_t(frt.encoding()),
+       (long long)imm34, ra.name(), R ? 1 : 0);
+  uint32_t d0, d1;
+  SplitImm34(imm34, &d0, &d1);
+  uint32_t prefix = EncodePower10Prefix(/*type=MLS*/ 2, R, d0);
+  uint32_t suffix = (48u << 26) | (uint32_t(frt.encoding()) << 21) |
+                    (uint32_t(ra.code()) << 16) | d1;
+  m_buffer.enterNoPool(3);
+  ensurePrefixedAlignment();
+  BufferOffset bo = writeInst(prefix);
+  writeInst(suffix);
+  m_buffer.leaveNoPool();
+  return bo;
+}
+
 // VMX binary VX-form pack/merge (re-use DEF_VMX_VVV pattern).
 #define DEF_VMX_VVV(op)                                                    \
   BufferOffset Assembler::as_##op(uint8_t vrt, uint8_t vra, uint8_t vrb) { \
@@ -2331,23 +2369,55 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
     inst[2] =
         PPC_ld | (destReg << 21) | (destReg << 16) | (displacement & 0xFFFC);
   } else if (loadType == PoolLoadFPR64 || loadType == PoolLoadFPR32) {
-    // Two emission paths depending on micro-arch:
+    // Three emission paths:
     //
-    // POWER9+ (preferred): addpcis + lfd/lfs + nop. 2 real insns, no LR
-    // clobber, no Return Address Stack corruption. Base register is r16.
-    // Displacement splits into (hi << 16) + lo where lo is the 16-bit
-    // signed D-field of lfd/lfs. Reach: ±2 GB (trivially in-range for JIT).
+    // POWER10 (preferred): plfd/plfs FRT, SI(0), R=1 — single PC-relative
+    //   prefixed FP load. 8 bytes = 2 slots; slot 2 becomes a nop. If
+    //   loadAddr % 64 == 60, plfd would straddle a 64-byte block, so emit
+    //   a leading nop at slot 0 and place plfd at slots 1-2 instead.
+    //   Reach: ±8 GB (34-bit signed). No LR clobber, no r16 base.
+    //
+    // POWER9: addpcis + lfd/lfs + nop. 2 real insns, no LR clobber, no
+    //   Return Address Stack corruption. Base register is r16.
+    //   Displacement splits into (hi << 16) + lo where lo is the 16-bit
+    //   signed D-field of lfd/lfs. Reach: ±2 GB.
     //
     // POWER8: bcl + mflr r16 + lfd/lfs. Same clobber + RAS caveat as before.
-    // Kept as a correctness fallback; not exercised today because the
-    // loadConstantDouble/Float32 wrappers skip the pool on POWER8.
+    //   Kept as a correctness fallback; not exercised today because the
+    //   loadConstantDouble/Float32 wrappers skip the pool on POWER8.
     //
-    // lfs (32-bit) auto-expands its result to double-precision in the FPR,
-    // replacing the non-pool path's separate xscvspdpn step.
+    // lfs/plfs (32-bit) auto-expand their result to double-precision in the
+    // FPR, replacing the non-pool path's separate xscvspdpn step.
     uint32_t baseReg = SavedScratchRegister.code();
     uint32_t loadOp = (loadType == PoolLoadFPR64) ? PPC_lfd : PPC_lfs;
 
-    if (HasPOWER9()) {
+    if (HasPOWER10()) {
+      // MLS prefixed FP load. plfd suffix opcode = 50, plfs = 48. Same
+      // alignment-driven slot placement as PoolLoadSimd128 above.
+      uint64_t loadAddrBits = reinterpret_cast<uint64_t>(loadAddr);
+      bool needLeadingNop = (loadAddrBits & 63) == 60;
+      int prefixSlot = needLeadingNop ? 1 : 0;
+      int prefixByteOffset = prefixSlot * 4;
+      int64_t SI = int64_t(displacement) + 4 - prefixByteOffset;
+      MOZ_ASSERT(SI >= -(int64_t(1) << 33) && SI < (int64_t(1) << 33));
+      uint32_t d0 = uint32_t((uint64_t(SI) >> 16) & 0x3FFFFu);
+      uint32_t d1 = uint32_t(uint64_t(SI) & 0xFFFFu);
+      // Type 2 (MLS), R=1, RA=0.
+      uint32_t prefix =
+          (1u << 26) | (2u << 24) | (1u << 20) | (d0 & 0x3FFFFu);
+      uint32_t suffixOp = (loadType == PoolLoadFPR64) ? 50u : 48u;
+      uint32_t suffix = (suffixOp << 26) | (destReg << 21) | d1;
+
+      if (needLeadingNop) {
+        inst[0] = NopInst;
+        inst[1] = prefix;
+        inst[2] = suffix;
+      } else {
+        inst[0] = prefix;
+        inst[1] = suffix;
+        inst[2] = NopInst;
+      }
+    } else if (HasPOWER9()) {
       // Split displacement into addpcis hi field and lfd/lfs lo field so that
       //   target = (CIA + 4) + (hi << 16) + SEXT16(lo).
       int16_t lo = (int16_t)(displacement & 0xFFFF);

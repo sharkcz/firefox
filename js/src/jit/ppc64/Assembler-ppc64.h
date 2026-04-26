@@ -1871,6 +1871,13 @@ class Assembler : public AssemblerShared {
   BufferOffset as_paddi(Register rt, Register ra, int64_t imm34, bool R);
   BufferOffset as_pld(Register rt, Register ra, int64_t imm34, bool R);
   BufferOffset as_plxv(uint8_t xt, Register ra, int64_t imm34, bool R);
+  // FP-target prefixed loads: plfd/plfs are MLS (Type=2) with suffix
+  // opcodes 50 and 48. plfs widens single → double in the FPR
+  // (matches non-prefixed lfs semantics).
+  BufferOffset as_plfd(FloatRegister frt, Register ra, int64_t imm34,
+                       bool R);
+  BufferOffset as_plfs(FloatRegister frt, Register ra, int64_t imm34,
+                       bool R);
 
  private:
   // Emit a nop before a prefixed instruction iff the prefix would otherwise

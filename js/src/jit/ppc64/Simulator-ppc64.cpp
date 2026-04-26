@@ -6186,6 +6186,8 @@ void Simulator::decodeVSX(SimInstruction* instr) {
 // Suffix opcodes implemented here (per Power ISA v3.1B §3.3.x, verified
 // against objdump):
 //   MLS (Type 2) / suffix=14  paddi
+//   MLS (Type 2) / suffix=48  plfs   (load FP single, widens to double)
+//   MLS (Type 2) / suffix=50  plfd   (load FP double)
 //   8LS (Type 0) / suffix=57  pld
 //   8LS (Type 0) / 5-bit suffix=25, bit 26 = TX  plxv
 //
@@ -6233,6 +6235,23 @@ void Simulator::decodePrefixed(SimInstruction* prefix) {
                           static_cast<uint64_t>(imm34);
     if (!handleWasmSegFault(ea, 8)) {
       setRegister(rt, readDW(ea, prefix));
+    }
+  } else if (type == 2 && suffixOp6 == 50) {
+    // plfd FRT, D(RA), R (MLS) — load 8-byte double into FPR.
+    uint64_t ea = R ? prefixAddr + static_cast<uint64_t>(imm34)
+                    : (ra == 0 ? 0 : getRegister(ra)) +
+                          static_cast<uint64_t>(imm34);
+    if (!handleWasmSegFault(ea, 8)) {
+      setFpuRegisterDouble(rt, readD(ea, prefix));
+    }
+  } else if (type == 2 && suffixOp6 == 48) {
+    // plfs FRT, D(RA), R (MLS) — load 4-byte single, widen NaN-preserving.
+    uint64_t ea = R ? prefixAddr + static_cast<uint64_t>(imm34)
+                    : (ra == 0 ? 0 : getRegister(ra)) +
+                          static_cast<uint64_t>(imm34);
+    if (!handleWasmSegFault(ea, 4)) {
+      float val = *reinterpret_cast<float*>(ea);
+      setFpuRegisterDouble(rt, promoteFloatPreservingNaN(val));
     }
   } else if (type == 0 && suffixOp5 == 25) {
     // plxv XT, D(RA), R (8LS) — XT = (TX << 5) | T, TX at suffix bit 26.
