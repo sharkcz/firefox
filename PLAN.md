@@ -50,10 +50,8 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
 
 ### Capability predicates returning `false`
 
-Same as LA64/RISC-V64; not real gaps.
-
-- `SupportsFloat{64,32}To16` — no P8/P9 hardware FP16.
-- `specializeBitselectConstantMaskAsShuffle`, `specializeForConstantRhs`, `canRelaxBitselect`, `canPmaddubsw` — x86-specific MIR fusions.
+- `SupportsFloat{64,32}To16` — POWER8 lacks FP16 hardware; POWER9 has scalar `xscvdphp`/`xscvhpdp` and vector `xvcvsphp`/`xvcvhpsp` (verified empirically against binutils + `.machine power9`) but the JIT doesn't yet emit them, so the predicates return `false` on both micro-arches. Tracked as a perf opportunity below.
+- `specializeBitselectConstantMaskAsShuffle`, `specializeForConstantRhs`, `canRelaxBitselect`, `canPmaddubsw` — x86-specific MIR fusions; not real gaps. Same as LA64/RISC-V64.
 
 ### Tracked but deferred
 
@@ -65,6 +63,7 @@ Same as LA64/RISC-V64; not real gaps.
 6. **Sim coverage gap for POWER9 codegen** — `obj-sim-ppc64` validates P8 fallbacks only; flipping `sPOWER9Detected=true` under sim trips ~40 wasm/simd tests on undecoded P9 instructions. Surfaced 2026-04-27 by the initial `MOZ_PPC64_FORCE_POWER10` cascade. Workaround: env var only sets P10, not P9. Closing this would let us validate the P9 codegen path under sim.
 7. **Upstream submission** — squash commits into reviewable patch series.
 8. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
+9. **POWER9 native FP16 paths** — `SupportsFloat{64,32}To16` currently returns `false` on PPC64 because the JIT doesn't emit FP16 conversions, but POWER9 silicon supports `xscvdphp`/`xscvhpdp` (scalar FP64↔FP16) and `xvcvsphp`/`xvcvhpsp` (vector FP32↔FP16). Implementing these would let `Float16Array` workloads avoid the software-emulated path on POWER9. POWER8 keeps the false predicate (no hardware). Not exercised by any current test workload we care about, hence deferred.
 
 ### External (non-JIT) issues affecting PPC64
 
