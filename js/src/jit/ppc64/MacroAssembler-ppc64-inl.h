@@ -5153,7 +5153,7 @@ void MacroAssembler::popcntInt8x16(FloatRegister src, FloatRegister dest,
 void MacroAssembler::unsignedTruncSatFloat32x4ToInt32x4(FloatRegister src,
                                                         FloatRegister dest,
                                                         FloatRegister temp) {
-  as_xvcvspuxws(dest, src);
+  unsignedTruncSatFloat32x4ToInt32x4(src, dest);
 }
 
 void MacroAssembler::dotInt8x16Int7x16ThenAdd(FloatRegister lhs,
