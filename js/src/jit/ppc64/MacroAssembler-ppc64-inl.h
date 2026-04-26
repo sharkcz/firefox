@@ -3191,10 +3191,11 @@ FaultingCodeOffset MacroAssembler::storeUnalignedSimd128(
 // Scratch register conventions for SIMD helpers (read this before writing
 // a new one):
 //
-// 1. `ScratchSimd128Scope scratch(*this)` — acquires VR0 (f0 in Simd128
-//    namespace, non-allocatable). Default temp. One scope at a time per
-//    helper. Safe to pass to any VMX/VSX instruction; the allocator never
-//    places a live v128 in VR0.
+// 1. `ScratchSimd128Scope scratch(*this)` — acquires v0 (= VR0 = VSR32,
+//    non-allocatable). Constructed as {FloatRegisters::f0, Simd128} so
+//    encoding() = 0 + 32 = 32 (per Architecture-ppc64.h). Default temp.
+//    One scope at a time per helper. Safe to pass to any VMX/VSX
+//    instruction; the allocator never places a live v128 in v0.
 //
 // 2. **Do NOT** write to VR1..VR31 (= VSR33..VSR63) without a Lowering
 //    temp. VR1..VR31 are allocatable; a live wasm v128 may be sitting in
@@ -3487,7 +3488,7 @@ static void ExtractLaneToGPR(MacroAssembler& masm, uint32_t lane,
     } else {
       // POWER8: swap dwords to get dw1 into scalar position.
       // Avoid ScratchSimd128Scope — callers may already hold it.
-      // Use xxpermdi directly on ScratchSimd128Reg (f0, non-allocatable).
+      // Use xxpermdi directly on ScratchSimd128Reg (v0/VSR32, non-allocatable).
       masm.as_xxpermdi(ScratchSimd128Reg, src, src, 2);
       masm.as_mfvsrd(dest, ScratchSimd128Reg);
     }
