@@ -2218,8 +2218,10 @@ static void CompareExchange(MacroAssembler& masm,
     }
 
     masm.as_lwarx(output, r0, scratch);
-    masm.as_extsw(scratch2, oldval);
-    masm.ma_cmp(output, scratch2, Assembler::NotEqual, /* is32bit */ true);
+    // ma_cmp(..., is32bit=true) emits cmpw, which compares only bits
+    // 32:63 (low 32) of both operands per ISA v3.0B §3.3.10. The upper
+    // 32 bits of oldval are ignored, so no canonicalising extsw needed.
+    masm.ma_cmp(output, oldval, Assembler::NotEqual, /* is32bit */ true);
     masm.ma_b(Assembler::NotEqual, &end);
     masm.xs_mr(scratch2, newval);
     masm.as_stwcx(scratch2, r0, scratch);
