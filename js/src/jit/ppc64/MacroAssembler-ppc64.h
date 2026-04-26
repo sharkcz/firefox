@@ -345,6 +345,11 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       if (imm.value & 0xFFFF) {
         as_ori(dest, dest, (uint16_t)imm.value);
       }
+    } else if (HasPOWER10() && is_intN((intptr_t)imm.value, 34)) {
+      // POWER10 single-instruction 34-bit signed immediate. Replaces the
+      // 5-insn fallback for values in (33-34)-bit signed range.
+      // 8 bytes vs 20 bytes; one slot temp register is no longer needed.
+      as_paddi(dest, r0, (int64_t)imm.value, /*R=*/false);
     } else {
       // Full 64-bit: GCC-style lis+ori+lis+ori+rldimi (5 instructions).
       // No LR clobber, no embedded data — pure instruction sequence.
