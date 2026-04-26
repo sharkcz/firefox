@@ -151,8 +151,8 @@ void TrapSitesForKind::checkInvariants(const uint8_t* codeBase) const {
   // Check that each trapsite is associated with a plausible instruction.  The
   // required instruction kind depends on the trapsite kind.
   //
-  // NOTE: currently enabled on x86_{32,64}, arm{32,64}, loongson64 and mips64.
-  // Ideally it should be extended to riscv64 too.
+  // NOTE: currently enabled on x86_{32,64}, arm{32,64}, loongson64, mips64,
+  // and ppc64. Ideally it should be extended to riscv64 too.
   //
   for (uint32_t i = 0; i < length(); i++) {
     uint32_t pcOffset = pcOffsets_[i];

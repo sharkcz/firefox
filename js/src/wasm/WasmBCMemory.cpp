@@ -682,9 +682,9 @@ void BaseCompiler::load(MemoryAccessDesc* access, AccessCheck* check,
                      maybeFromI64(temp));
 #elif defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
     defined(JS_CODEGEN_PPC64)
-  // On mips64 and loongarch64, the 'prepareMemoryAccess' function will make
-  // sure that ptr holds a valid 64-bit index value. Thus the code generated in
-  // 'executeLoad' is the same for the 64-bit and the 32-bit case.
+  // On mips64, loongarch64, and ppc64, the 'prepareMemoryAccess' function will
+  // make sure that ptr holds a valid 64-bit index value. Thus the code
+  // generated in 'executeLoad' is the same for the 64-bit and the 32-bit case.
   return executeLoad(access, check, instance, memoryBase, RegI32(ptr.reg), dest,
                      maybeFromI64(temp));
 #elif defined(JS_CODEGEN_RISCV64)

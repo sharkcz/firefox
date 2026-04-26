@@ -2704,8 +2704,9 @@ static const LiveRegisterSet RegsToPreserve(
                                               (uint32_t(1) << Registers::r13))),
     FloatRegisterSet(FloatRegisters::AllDoubleMask));
 #  ifdef ENABLE_WASM_SIMD
-  // TODO: Save full 128-bit VSX registers. Currently SIMD ops MOZ_CRASH,
-  // so the double-only save is sufficient for non-SIMD wasm code.
+  // TODO: save the full 128-bit VSX registers. Today wasm SIMD passes
+  // 191/191 jit-tests with the double-only save, but a trap firing
+  // while a v128 lane is live would lose the upper 64 bits.
 #  endif
 #elif defined(JS_CODEGEN_ARM64)
 // We assume that traps do not happen while lr is live. This both ensures that
