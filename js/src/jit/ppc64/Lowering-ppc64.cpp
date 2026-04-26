@@ -612,10 +612,13 @@ void LIRGenerator::visitAtomicTypedArrayElementBinop(
   LDefinition offsetTemp = LDefinition::BogusTemp();
   LDefinition maskTemp = LDefinition::BogusTemp();
 
-  if (Scalar::byteSize(ins->arrayType()) < 4) {
+  // PPC64 sub-word atomic-binop uses lbarx/lharx + stbcx./sthcx. (POWER7+).
+  // The fetch-op variant needs valueTemp to hold the post-op value being
+  // condition-stored (MacroAssembler-ppc64.cpp's AtomicFetchOp); the
+  // for-effect variant uses an internal scratch and needs no temps at
+  // all. offsetTemp/maskTemp are unused in either path.
+  if (Scalar::byteSize(ins->arrayType()) < 4 && !ins->isForEffect()) {
     valueTemp = temp();
-    offsetTemp = temp();
-    maskTemp = temp();
   }
 
   if (ins->isForEffect()) {
