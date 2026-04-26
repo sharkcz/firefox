@@ -4402,9 +4402,12 @@ void MacroAssembler::anyTrueSimd128(FloatRegister src, Register dest) {
   }
   as_or_(dest, dest, tmp);
   // dest = (any byte nonzero) ? 1 : 0
-  as_subfic(tmp, dest, 0);     // tmp = -dest, sets CA if dest != 0
-  as_subfe(dest, dest, dest);  // dest = -CA = -1 if dest != 0, 0 if dest == 0
-  as_neg(dest, dest);          // dest = 1 if nonzero, 0 if zero
+  // subfic 0-x: CA=1 iff x==0 (no carry-out only when subtracting 0).
+  // subfe x,x,x: ¬x + x + CA = -1 + CA → 0 if any-true, -1 if all-zero.
+  // neg flips that to 1 if any-true, 0 if all-zero.
+  as_subfic(tmp, dest, 0);
+  as_subfe(dest, dest, dest);
+  as_neg(dest, dest);
 }
 
 // vcmpequX. against zero sets CR6: LT = all input lanes were zero,
