@@ -10304,9 +10304,9 @@ bool CacheIRCompiler::emitConcatStringsResult(StringOperandId lhsId,
     liveRegs.takeUnchecked(output.valueReg());
 
 #ifdef JS_CODEGEN_PPC64
-    // On PPC64, LR is an SPR, not a GPR. ICTailCallReg (r8) is a separate
-    // register that does NOT shadow LR. The inner bctrl call to the concat
-    // stub will clobber LR, so we must save/restore it explicitly.
+    // On PPC64, LR is an SPR, not a GPR, so ICTailCallReg is a regular
+    // GPR that does not shadow LR. The inner bctrl will clobber LR, so
+    // save/restore it explicitly.
     masm.xs_mflr(r0);
     masm.push(r0);
 #endif
