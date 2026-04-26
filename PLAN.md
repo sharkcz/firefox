@@ -26,17 +26,7 @@
 
 **Known pre-existing failure:** `gc/oomInRegExp2.js` under Ion (`--baseline-eager`/`--ion-eager`) — PPC64-specific double-free in BaselineCompile teardown under OOM simulation. Exists at every checkpoint; production paths unaffected. **Deferred.**
 
-**New regressions from the 2026-04-26 upstream merge** (5 tests, all surfaced by tests added in the merge itself; pre-existing in the sense that they existed before any local PPC64 code change in this batch). All occur on a quiet PPC64LE box; jit-test tree is otherwise 13605/13608 PASS, wasm/ subset 5194/5201 PASS, identical on POWER9 default and `MOZ_PPC64_FORCE_POWER8=1`:
-  JS-side (3):
-  - `arguments/arguments-name-conflict.js` (Bug 2032821) — `Assertion failed: got 3, expected 1`. Tests that the `arguments.length` optimisation isn't applied when a binding shadows it. Likely a parser/MIR-level fix that needs PPC64 backend work.
-  - `basic/bug2030562.js` (Bug 2030562, `--emit-interpreter-entry`) — `expectedFrameSize + JitStackAlignment > frameSize` MOZ_ASSERT in `JitFrames.cpp`. Frame-size invariant for blinterp entry frames.
-  - `basic/bug2033792.js` (Bug 2033792) — SIGSEGV in object self-proto transplantation path.
-
-  Wasm-side (2):
-  - `wasm/exceptions/js-api.js` (Bug 2029716, 6 jitflag variants) — `expected exception TypeError, no exception thrown`. The runtime check at `WasmJS.cpp:3850` (`if (exnTag->tagType() == sWrappedJSValueTagType) { throw }`) doesn't fire on `new WebAssembly.Exception(WebAssembly.JSTag, [...])`. `WebAssembly.JSTag` is exposed (verified via `js -e`), so the issue is downstream — likely `sWrappedJSValueTagType` is not initialised the way the check expects in the `--enable-application=js` shell, or the JSTag's tagType is being assigned a different sentinel.
-  - `wasm/stack-switching/bug2034290.js` (Bug 2034290, `--wasm-compiler=optimizing --setpref=wasm_stack_switching`, 1 variant) — `funcTypeDef->isFuncType()` MOZ_ASSERT in `WasmTypeDef.cpp:371`. Stack-switching validation gap.
-
-  None exercise integer multiplication or assembler-buffer settings, so neither the `visitMulI` ordering change nor the `AssemblerBufferSettings` port is a suspect. **Deferred** until a focused investigation; not blocking.
+**Post-merge clean rebuild status:** jit-test 13626/13626 PASS, wasm/ subset 5201/5201 PASS, identical on POWER9 default and `MOZ_PPC64_FORCE_POWER8=1`. The 5 "regressions" earlier flagged for the 2026-04-26 upstream merge (3 JS-side: arguments-name-conflict.js, bug2030562.js, bug2033792.js; 2 wasm-side: exceptions/js-api.js, stack-switching/bug2034290.js) all turned out to be stale-incremental-build artifacts — the obj-sm-dbgopt's `dist/bin/js` had not been re-linked since Apr 24 (predating the upstream commits that added the tests), so the new runtime checks weren't even compiled in. A clean `obj-sm-dbgopt` rebuild plus the missing PPC64 implementation of `branchTestMagic(BaseIndex, JSWhyMagic, Label*)` (Bug 2032226 added the PER_ARCH declaration and gave every other backend an implementation; PPC64 was the only one missed) clears all of them.
 
 **"POWER8 forced" caveat:** `MOZ_PPC64_FORCE_POWER8=1` flips runtime gating only; the underlying CPU still executes whatever it sees. An ungated POWER9-only instruction would silently pass this suite and crash on real P8 silicon. The original four cases (`xxinsertw` in SIMD replaceLane / convertFloat64x2ToFloat32x4) were fixed 2026-04-18. **Real POWER8 hardware remains the only way to fully close the validation gap.**
 
