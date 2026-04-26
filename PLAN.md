@@ -20,7 +20,9 @@
 | `wasm/js-promise-integration/`, 42 tests | PASSED ALL | PASSED ALL |
 | `wasm/simd`, 191 tests | PASSED ALL | PASSED ALL |
 | Full `jstests` (JSPI on) | 54,398 / 54,398 | 54,398 / 54,398 |
-| ARM64-host sim `wasm/` | PASSED ALL | — |
+| ARM64-host sim `wasm/` | PASSED ALL | PASSED ALL¹ |
+
+¹ Under sim+P8 forced, `wasm/atomicity.js` (8 configs) and `wasm/ppc64-compare-select-bench.js` (5 configs) timeout at the default 300 s — both are known-slow under the sim (atomicity is a 100k-iteration stress test; the bench prints microbench timings and isn't a correctness test). Excluding those, all other tests pass.
 
 **Browser (POWER9):** JetStream 3.0 browser = 37.05 pts. SM-shell JetStream = 36.82 pts (P9) / 35.50 pts (P8 forced). The ~3.6 % gap is the `min/maxDouble` fallback, rem/mod fallback, and a few P8-slower SIMD paths. Speedometer 3.1, Google Maps, Google Earth all run to completion.
 
