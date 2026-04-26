@@ -26,12 +26,17 @@
 
 **Known pre-existing failure:** `gc/oomInRegExp2.js` under Ion (`--baseline-eager`/`--ion-eager`) — PPC64-specific double-free in BaselineCompile teardown under OOM simulation. Exists at every checkpoint; production paths unaffected. **Deferred.**
 
-**New regressions from the 2026-04-26 upstream merge** (3 tests, all surfaced by tests added in the merge itself; pre-existing in the sense that they existed before any local PPC64 code change in this batch). All occur on a quiet PPC64LE box; jit-test suite is otherwise 13605/13608 PASS:
+**New regressions from the 2026-04-26 upstream merge** (5 tests, all surfaced by tests added in the merge itself; pre-existing in the sense that they existed before any local PPC64 code change in this batch). All occur on a quiet PPC64LE box; jit-test tree is otherwise 13605/13608 PASS, wasm/ subset 5194/5201 PASS, identical on POWER9 default and `MOZ_PPC64_FORCE_POWER8=1`:
+  JS-side (3):
   - `arguments/arguments-name-conflict.js` (Bug 2032821) — `Assertion failed: got 3, expected 1`. Tests that the `arguments.length` optimisation isn't applied when a binding shadows it. Likely a parser/MIR-level fix that needs PPC64 backend work.
   - `basic/bug2030562.js` (Bug 2030562, `--emit-interpreter-entry`) — `expectedFrameSize + JitStackAlignment > frameSize` MOZ_ASSERT in `JitFrames.cpp`. Frame-size invariant for blinterp entry frames.
   - `basic/bug2033792.js` (Bug 2033792) — SIGSEGV in object self-proto transplantation path.
 
-  None exercise integer multiplication, so the recent `visitMulI` ordering change is not a suspect. **Deferred** until a focused investigation; not blocking.
+  Wasm-side (2):
+  - `wasm/exceptions/js-api.js` (Bug 2029716, 6 jitflag variants) — `expected exception TypeError, no exception thrown`. The runtime check at `WasmJS.cpp:3850` (`if (exnTag->tagType() == sWrappedJSValueTagType) { throw }`) doesn't fire on `new WebAssembly.Exception(WebAssembly.JSTag, [...])`. `WebAssembly.JSTag` is exposed (verified via `js -e`), so the issue is downstream — likely `sWrappedJSValueTagType` is not initialised the way the check expects in the `--enable-application=js` shell, or the JSTag's tagType is being assigned a different sentinel.
+  - `wasm/stack-switching/bug2034290.js` (Bug 2034290, `--wasm-compiler=optimizing --setpref=wasm_stack_switching`, 1 variant) — `funcTypeDef->isFuncType()` MOZ_ASSERT in `WasmTypeDef.cpp:371`. Stack-switching validation gap.
+
+  None exercise integer multiplication or assembler-buffer settings, so neither the `visitMulI` ordering change nor the `AssemblerBufferSettings` port is a suspect. **Deferred** until a focused investigation; not blocking.
 
 **"POWER8 forced" caveat:** `MOZ_PPC64_FORCE_POWER8=1` flips runtime gating only; the underlying CPU still executes whatever it sees. An ungated POWER9-only instruction would silently pass this suite and crash on real P8 silicon. The original four cases (`xxinsertw` in SIMD replaceLane / convertFloat64x2ToFloat32x4) were fixed 2026-04-18. **Real POWER8 hardware remains the only way to fully close the validation gap.**
 
@@ -69,8 +74,7 @@ Same as LA64/RISC-V64; not real gaps.
 7. **POWER8 hardware acquisition** or QEMU-power8 CI — closes the `MOZ_PPC64_FORCE_POWER8=1` test gap.
 8. **Upstream submission** — squash commits into reviewable patch series.
 9. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
-10. **`visitWasmBinarySimd128WithConstant` nested switch** (cosmetic, `CodeGenerator-ppc64.cpp` ~2913-2956). The `default` arm dispatches to a second `switch(ins->mir()->simdOp())` with extra cases. Could be flattened into one switch in the outer body.
-11. **`visitShiftIntPtr` unmasked variable shift count** (suspicious; needs reproducer). `visitShiftI64`'s variable path masks the shift count to 6 bits via `rldicl masked, shift, 0, 58` before `sld/srd/srad`; `visitShiftIntPtr`'s variable path does not. Empirically verified on PPC64LE that `sld r, r, 64` returns 0 (sld uses the low 7 bits of RB; values ≥ 64 yield 0). x64 SHL and ARM64 Lsl/Lsr/Asr both effectively do mod-64 in hardware, so PPC64 is the only architecture where an unmasked variable shift can differ from mod-64 semantics for shift counts ≥ 64. Whether `MShiftIntPtr` ever sees such a count is a MIR contract question — defer until a JS or wasm input that exercises the path is constructed.
+10. **`visitShiftIntPtr` unmasked variable shift count** (suspicious; needs reproducer). `visitShiftI64`'s variable path masks the shift count to 6 bits via `rldicl masked, shift, 0, 58` before `sld/srd/srad`; `visitShiftIntPtr`'s variable path does not. Empirically verified on PPC64LE that `sld r, r, 64` returns 0 (sld uses the low 7 bits of RB; values ≥ 64 yield 0). x64 SHL and ARM64 Lsl/Lsr/Asr both effectively do mod-64 in hardware, so PPC64 is the only architecture where an unmasked variable shift can differ from mod-64 semantics for shift counts ≥ 64. Whether `MShiftIntPtr` ever sees such a count is a MIR contract question — defer until a JS or wasm input that exercises the path is constructed.
 
 ---
 
