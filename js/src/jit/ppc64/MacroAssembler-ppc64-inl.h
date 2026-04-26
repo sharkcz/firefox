@@ -381,11 +381,12 @@ void MacroAssembler::byteSwap16SignExtend(Register reg) {
 void MacroAssembler::byteSwap16ZeroExtend(Register reg) {
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
+  // Both rlwinm forms zero-extend the 64-bit destination per ISA v3.0B
+  // (mask M = MASK(MB+32, ME+32) is 0 above bit 31), so after the OR the
+  // upper 48 bits are already zero — no follow-up clearing needed.
   as_rlwinm(scratch, reg, 8, 16, 23);
   as_rlwinm(reg, reg, 24, 24, 31);
   as_or_(reg, reg, scratch);
-  // Already masked to 16 bits by rlwinm, but ensure clean.
-  as_rldicl(reg, reg, 0, 48);
 }
 
 void MacroAssembler::byteSwap32(Register reg) {
