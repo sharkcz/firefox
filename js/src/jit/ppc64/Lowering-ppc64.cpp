@@ -567,11 +567,10 @@ void LIRGenerator::visitAtomicExchangeTypedArrayElement(
     outTemp = temp();
   }
 
-  if (Scalar::byteSize(ins->arrayType()) < 4) {
-    valueTemp = temp();
-    offsetTemp = temp();
-    maskTemp = temp();
-  }
+  // PPC64 sub-word atomic exchange uses lbarx/lharx + stbcx./sthcx. directly
+  // (POWER7+); valueTemp/offsetTemp/maskTemp are never read by the
+  // implementation (see MacroAssembler-ppc64.cpp's AtomicExchange template).
+  // Leave them as BogusTemp.
 
   LAtomicExchangeTypedArrayElement* lir =
       new (alloc()) LAtomicExchangeTypedArrayElement(
