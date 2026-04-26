@@ -1332,10 +1332,11 @@ void MacroAssembler::floorFloat32ToInt32(FloatRegister src, Register dest,
   as_cmpdi(dest, 0);
   ma_b(NotEqual, &notZero);
   {
-    // For float32: check top 2 bits of single-precision representation.
+    // src is held in the FPR as a 64-bit double (lfs widens float32 to
+    // double on load), so the same top-2-bits check used for doubles
+    // applies: bit 63 = sign, bit 62 = exponent MSB. Nonzero means -0,
+    // ±Inf, NaN, or a large magnitude — none of which is +0.
     as_mfvsrd(dest, src);
-    // The float32 value sits in the upper 32 bits of the FPR on PPC64.
-    // After mfvsrd, shift right 62 to get the top 2 bits.
     x_srdi(dest, dest, 62);
     as_cmpdi(dest, 0);
     ma_b(NotEqual, fail);
