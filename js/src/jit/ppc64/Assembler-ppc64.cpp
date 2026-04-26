@@ -2375,36 +2375,79 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
           loadOp | (destReg << 21) | (baseReg << 16) | (displacement & 0xFFFF);
     }
   } else if (loadType == PoolLoadSimd128) {
-    // X-form lxvx/lxvd2x needs base register with pool entry address.
-    // [0] bcl 20,0,$+4
-    // [1] mflr r16
-    // [2] addi r16, r16, displacement
-    // [3] lxvx vsD, 0, r16 (P9) or lxvd2x vsD, 0, r16 (P8)
-    // [4] nop (P9) or xxpermdi vsD, vsD, vsD, 2 (P8 LE byte-swap)
+    // Three emission paths (5 slots reserved by loadFromPoolSimd128):
+    //
+    // POWER10 (preferred): plxv vsD, SI(0), R=1 — single PC-relative
+    //   prefixed load, natural-LE byte order (no xxpermdi needed). 8 bytes
+    //   = 2 slots; slots 2-4 become nops. If the prefix would straddle a
+    //   64-byte block (loadAddr % 64 == 60), emit a leading nop at slot 0
+    //   and place plxv at slots 1-2 instead. Reach: ±8 GB (34-bit signed).
+    //
+    // POWER9: addpcis-equivalent via bcl + mflr + addi + lxvx + nop. 5
+    //   real insns, natural LE.
+    //
+    // POWER8: same prelude + lxvd2x + xxpermdi (BE-DW byte-swap fixup).
     //
     // See PoolLoadFPR64 above for why r16 instead of r12.
     MOZ_ASSERT(displacement >= -32768 && displacement < 32768);
-    uint32_t baseReg = SavedScratchRegister.code();
-    // [0] bcl 20,0,$+4
-    inst[0] = PPC_bcl_always_plus4;
-    inst[1] = PPC_mfspr | (baseReg << 21) | PPC_SPR(spr_lr);
-    inst[2] =
-        PPC_addi | (baseReg << 21) | (baseReg << 16) | (displacement & 0xFFFF);
     // Simd128 dest is in VR-namespace (encoding 32-63). Hint stores only
     // the low 5 bits (loadFromPoolSimd128 masks); we set TX unconditionally
     // since PoolLoadSimd128 always targets a Simd128.
     constexpr uint32_t kTX = 1u;
     constexpr uint32_t kAxBxTx_xxpermdi = (1u << 2) | (1u << 1) | 1u;
-    if (HasPOWER9()) {
-      // lxvx XT, RA=0, RB=r16 — XT[0:4] in bits 21-25, TX at bit 0.
-      inst[3] = PPC_lxvx | (destReg << 21) | (baseReg << 11) | kTX;
-      inst[4] = NopInst;
+
+    if (HasPOWER10()) {
+      // Place plxv prefix at the highest 4-byte-aligned offset within
+      // the 5 reserved slots that doesn't straddle a 64-byte block.
+      uint64_t loadAddrBits = reinterpret_cast<uint64_t>(loadAddr);
+      bool needLeadingNop = (loadAddrBits & 63) == 60;
+      int prefixSlot = needLeadingNop ? 1 : 0;
+      int prefixByteOffset = prefixSlot * 4;
+      // SI = (pool entry addr) - (prefix addr)
+      //    = (loadAddr + 4 + displacement) - (loadAddr + prefixByteOffset)
+      //    = displacement + 4 - prefixByteOffset
+      int64_t SI = int64_t(displacement) + 4 - prefixByteOffset;
+      MOZ_ASSERT(SI >= -(int64_t(1) << 33) && SI < (int64_t(1) << 33));
+      uint32_t d0 = uint32_t((uint64_t(SI) >> 16) & 0x3FFFFu);
+      uint32_t d1 = uint32_t(uint64_t(SI) & 0xFFFFu);
+      // Prefix: primary opcode 1, Type 0 (8LS), R=1, d0 at LE bits 17..0.
+      uint32_t prefix =
+          (1u << 26) | (0u << 24) | (1u << 20) | (d0 & 0x3FFFFu);
+      // Suffix: 5-bit opcode 25 at LE 31..27, TX at LE 26, T at LE 25..21,
+      //         RA=0 at LE 20..16, d1 at LE 15..0.
+      uint32_t suffix = (25u << 27) | (kTX << 26) | (destReg << 21) | d1;
+
+      if (needLeadingNop) {
+        inst[0] = NopInst;
+        inst[1] = prefix;
+        inst[2] = suffix;
+        inst[3] = NopInst;
+        inst[4] = NopInst;
+      } else {
+        inst[0] = prefix;
+        inst[1] = suffix;
+        inst[2] = NopInst;
+        inst[3] = NopInst;
+        inst[4] = NopInst;
+      }
     } else {
-      // lxvd2x XT, RA=0, RB=r16 — loads in BE order on LE.
-      inst[3] = PPC_lxvd2x | (destReg << 21) | (baseReg << 11) | kTX;
-      // xxpermdi XT, XT, XT, 2 — swap doublewords for LE byte order.
-      inst[4] = PPC_xxpermdi | (destReg << 21) | (destReg << 16) |
-                (destReg << 11) | (2u << 8) | kAxBxTx_xxpermdi;
+      uint32_t baseReg = SavedScratchRegister.code();
+      // [0] bcl 20,0,$+4
+      inst[0] = PPC_bcl_always_plus4;
+      inst[1] = PPC_mfspr | (baseReg << 21) | PPC_SPR(spr_lr);
+      inst[2] = PPC_addi | (baseReg << 21) | (baseReg << 16) |
+                (displacement & 0xFFFF);
+      if (HasPOWER9()) {
+        // lxvx XT, RA=0, RB=r16 — XT[0:4] in bits 21-25, TX at bit 0.
+        inst[3] = PPC_lxvx | (destReg << 21) | (baseReg << 11) | kTX;
+        inst[4] = NopInst;
+      } else {
+        // lxvd2x XT, RA=0, RB=r16 — loads in BE order on LE.
+        inst[3] = PPC_lxvd2x | (destReg << 21) | (baseReg << 11) | kTX;
+        // xxpermdi XT, XT, XT, 2 — swap doublewords for LE byte order.
+        inst[4] = PPC_xxpermdi | (destReg << 21) | (destReg << 16) |
+                  (destReg << 11) | (2u << 8) | kAxBxTx_xxpermdi;
+      }
     }
   } else {
     MOZ_CRASH("PatchConstantPoolLoad: unsupported load type");
