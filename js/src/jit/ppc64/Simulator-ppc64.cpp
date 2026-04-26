@@ -3539,6 +3539,30 @@ void Simulator::decodeRotateMask(SimInstruction* instr) {
 }
 
 // -----------------------------------------------------------------------------
+// CR-bit accessors used by the XL-form CR-logic ops (crand, crandc, cror,
+// crorc, crxor, creqv). Bit index is in BIF*4+x form: field=b/4, bit=b%4
+// where 0=LT, 1=GT, 2=EQ, 3=SO.
+static inline uint8_t CRBitMask(uint32_t bitInField) {
+  switch (bitInField) {
+    case 0: return kCRFieldLT;
+    case 1: return kCRFieldGT;
+    case 2: return kCRFieldEQ;
+    case 3: return kCRFieldSO;
+  }
+  return 0;
+}
+
+static inline bool GetCRBit(Simulator& s, uint32_t b) {
+  return (s.getCRField(b / 4) & CRBitMask(b % 4)) != 0;
+}
+
+static inline void SetCRBit(Simulator& s, uint32_t b, bool val) {
+  uint8_t fv = s.getCRField(b / 4);
+  uint8_t mask = CRBitMask(b % 4);
+  s.setCRField(b / 4, val ? (fv | mask) : (fv & ~mask));
+}
+
+// -----------------------------------------------------------------------------
 // decodeBranch: b(18), bc(16), XL-form(19)
 
 void Simulator::decodeBranch(SimInstruction* instr) {
@@ -3693,34 +3717,7 @@ void Simulator::decodeBranch(SimInstruction* instr) {
         uint32_t bt = instr->rtValue();
         uint32_t ba = instr->raValue();
         uint32_t bb = instr->rbValue();
-        auto getCRBit = [this](uint32_t b) -> bool {
-          uint32_t field = b / 4;
-          uint32_t bit = b % 4;
-          uint8_t fv = getCRField(field);
-          switch (bit) {
-            case 0: return (fv & kCRFieldLT) != 0;
-            case 1: return (fv & kCRFieldGT) != 0;
-            case 2: return (fv & kCRFieldEQ) != 0;
-            case 3: return (fv & kCRFieldSO) != 0;
-          }
-          return false;
-        };
-        auto setCRBit = [this](uint32_t b, bool val) {
-          uint32_t field = b / 4;
-          uint32_t bit = b % 4;
-          uint8_t fv = getCRField(field);
-          uint8_t mask;
-          switch (bit) {
-            case 0: mask = kCRFieldLT; break;
-            case 1: mask = kCRFieldGT; break;
-            case 2: mask = kCRFieldEQ; break;
-            case 3: mask = kCRFieldSO; break;
-            default: mask = 0; break;
-          }
-          if (val) fv |= mask; else fv &= ~mask;
-          setCRField(field, fv);
-        };
-        setCRBit(bt, getCRBit(ba) && getCRBit(bb));
+        SetCRBit(*this, bt, GetCRBit(*this, ba) && GetCRBit(*this, bb));
         break;
       }
       case 129: {
@@ -3728,34 +3725,7 @@ void Simulator::decodeBranch(SimInstruction* instr) {
         uint32_t bt = instr->rtValue();
         uint32_t ba = instr->raValue();
         uint32_t bb = instr->rbValue();
-        auto getCRBit = [this](uint32_t b) -> bool {
-          uint32_t field = b / 4;
-          uint32_t bit = b % 4;
-          uint8_t fv = getCRField(field);
-          switch (bit) {
-            case 0: return (fv & kCRFieldLT) != 0;
-            case 1: return (fv & kCRFieldGT) != 0;
-            case 2: return (fv & kCRFieldEQ) != 0;
-            case 3: return (fv & kCRFieldSO) != 0;
-          }
-          return false;
-        };
-        auto setCRBit = [this](uint32_t b, bool val) {
-          uint32_t field = b / 4;
-          uint32_t bit = b % 4;
-          uint8_t fv = getCRField(field);
-          uint8_t mask;
-          switch (bit) {
-            case 0: mask = kCRFieldLT; break;
-            case 1: mask = kCRFieldGT; break;
-            case 2: mask = kCRFieldEQ; break;
-            case 3: mask = kCRFieldSO; break;
-            default: mask = 0; break;
-          }
-          if (val) fv |= mask; else fv &= ~mask;
-          setCRField(field, fv);
-        };
-        setCRBit(bt, getCRBit(ba) && !getCRBit(bb));
+        SetCRBit(*this, bt, GetCRBit(*this, ba) && !GetCRBit(*this, bb));
         break;
       }
       case 449: {
@@ -3763,34 +3733,7 @@ void Simulator::decodeBranch(SimInstruction* instr) {
         uint32_t bt = instr->rtValue();
         uint32_t ba = instr->raValue();
         uint32_t bb = instr->rbValue();
-        auto getCRBit = [this](uint32_t b) -> bool {
-          uint32_t field = b / 4;
-          uint32_t bit = b % 4;
-          uint8_t fv = getCRField(field);
-          switch (bit) {
-            case 0: return (fv & kCRFieldLT) != 0;
-            case 1: return (fv & kCRFieldGT) != 0;
-            case 2: return (fv & kCRFieldEQ) != 0;
-            case 3: return (fv & kCRFieldSO) != 0;
-          }
-          return false;
-        };
-        auto setCRBit = [this](uint32_t b, bool val) {
-          uint32_t field = b / 4;
-          uint32_t bit = b % 4;
-          uint8_t fv = getCRField(field);
-          uint8_t mask;
-          switch (bit) {
-            case 0: mask = kCRFieldLT; break;
-            case 1: mask = kCRFieldGT; break;
-            case 2: mask = kCRFieldEQ; break;
-            case 3: mask = kCRFieldSO; break;
-            default: mask = 0; break;
-          }
-          if (val) fv |= mask; else fv &= ~mask;
-          setCRField(field, fv);
-        };
-        setCRBit(bt, getCRBit(ba) || getCRBit(bb));
+        SetCRBit(*this, bt, GetCRBit(*this, ba) || GetCRBit(*this, bb));
         break;
       }
       case 417: {
@@ -3798,34 +3741,7 @@ void Simulator::decodeBranch(SimInstruction* instr) {
         uint32_t bt = instr->rtValue();
         uint32_t ba = instr->raValue();
         uint32_t bb = instr->rbValue();
-        auto getCRBit = [this](uint32_t b) -> bool {
-          uint32_t field = b / 4;
-          uint32_t bit = b % 4;
-          uint8_t fv = getCRField(field);
-          switch (bit) {
-            case 0: return (fv & kCRFieldLT) != 0;
-            case 1: return (fv & kCRFieldGT) != 0;
-            case 2: return (fv & kCRFieldEQ) != 0;
-            case 3: return (fv & kCRFieldSO) != 0;
-          }
-          return false;
-        };
-        auto setCRBit = [this](uint32_t b, bool val) {
-          uint32_t field = b / 4;
-          uint32_t bit = b % 4;
-          uint8_t fv = getCRField(field);
-          uint8_t mask;
-          switch (bit) {
-            case 0: mask = kCRFieldLT; break;
-            case 1: mask = kCRFieldGT; break;
-            case 2: mask = kCRFieldEQ; break;
-            case 3: mask = kCRFieldSO; break;
-            default: mask = 0; break;
-          }
-          if (val) fv |= mask; else fv &= ~mask;
-          setCRField(field, fv);
-        };
-        setCRBit(bt, getCRBit(ba) || !getCRBit(bb));
+        SetCRBit(*this, bt, GetCRBit(*this, ba) || !GetCRBit(*this, bb));
         break;
       }
       case 193: {
@@ -3833,34 +3749,7 @@ void Simulator::decodeBranch(SimInstruction* instr) {
         uint32_t bt = instr->rtValue();
         uint32_t ba = instr->raValue();
         uint32_t bb = instr->rbValue();
-        auto getCRBit = [this](uint32_t b) -> bool {
-          uint32_t field = b / 4;
-          uint32_t bit = b % 4;
-          uint8_t fv = getCRField(field);
-          switch (bit) {
-            case 0: return (fv & kCRFieldLT) != 0;
-            case 1: return (fv & kCRFieldGT) != 0;
-            case 2: return (fv & kCRFieldEQ) != 0;
-            case 3: return (fv & kCRFieldSO) != 0;
-          }
-          return false;
-        };
-        auto setCRBit = [this](uint32_t b, bool val) {
-          uint32_t field = b / 4;
-          uint32_t bit = b % 4;
-          uint8_t fv = getCRField(field);
-          uint8_t mask;
-          switch (bit) {
-            case 0: mask = kCRFieldLT; break;
-            case 1: mask = kCRFieldGT; break;
-            case 2: mask = kCRFieldEQ; break;
-            case 3: mask = kCRFieldSO; break;
-            default: mask = 0; break;
-          }
-          if (val) fv |= mask; else fv &= ~mask;
-          setCRField(field, fv);
-        };
-        setCRBit(bt, getCRBit(ba) ^ getCRBit(bb));
+        SetCRBit(*this, bt, GetCRBit(*this, ba) ^ GetCRBit(*this, bb));
         break;
       }
       case 289: {
@@ -3868,34 +3757,7 @@ void Simulator::decodeBranch(SimInstruction* instr) {
         uint32_t bt = instr->rtValue();
         uint32_t ba = instr->raValue();
         uint32_t bb = instr->rbValue();
-        auto getCRBit = [this](uint32_t b) -> bool {
-          uint32_t field = b / 4;
-          uint32_t bit = b % 4;
-          uint8_t fv = getCRField(field);
-          switch (bit) {
-            case 0: return (fv & kCRFieldLT) != 0;
-            case 1: return (fv & kCRFieldGT) != 0;
-            case 2: return (fv & kCRFieldEQ) != 0;
-            case 3: return (fv & kCRFieldSO) != 0;
-          }
-          return false;
-        };
-        auto setCRBit = [this](uint32_t b, bool val) {
-          uint32_t field = b / 4;
-          uint32_t bit = b % 4;
-          uint8_t fv = getCRField(field);
-          uint8_t mask;
-          switch (bit) {
-            case 0: mask = kCRFieldLT; break;
-            case 1: mask = kCRFieldGT; break;
-            case 2: mask = kCRFieldEQ; break;
-            case 3: mask = kCRFieldSO; break;
-            default: mask = 0; break;
-          }
-          if (val) fv |= mask; else fv &= ~mask;
-          setCRField(field, fv);
-        };
-        setCRBit(bt, !(getCRBit(ba) ^ getCRBit(bb)));
+        SetCRBit(*this, bt, !(GetCRBit(*this, ba) ^ GetCRBit(*this, bb)));
         break;
       }
       case 0: {
