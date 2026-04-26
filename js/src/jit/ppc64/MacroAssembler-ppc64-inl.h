@@ -2582,6 +2582,16 @@ void MacroAssembler::branchTestMagic(Condition cond, const Address& valaddr,
   ma_b(c, label);
 }
 
+void MacroAssembler::branchTestMagic(Condition cond, const BaseIndex& valaddr,
+                                     JSWhyMagic why, Label* label) {
+  uint64_t magic = MagicValue(why).asRawBits();
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  loadPtr(valaddr, scratch);
+  Condition c = ma_cmp(scratch, ImmWord(magic), cond);
+  ma_b(c, label);
+}
+
 template <typename T>
 void MacroAssembler::branchTestValue(Condition cond, const T& lhs,
                                      const ValueOperand& rhs, Label* label) {
