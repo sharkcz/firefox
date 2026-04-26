@@ -1193,14 +1193,14 @@ DEF_MEMx(lbzx) DEF_MEMx(lhax) DEF_MEMx(lhzx) DEF_MEMx(lhbrx) DEF_MEMx(lwzx)
     // mean writing to literal-zero, which has no register backing).
     // Rather than emit an invalid encoding silently, assert.
     BufferOffset Assembler::as_stwux(Register rd, Register ra, Register rb) {
-  MOZ_ASSERT(ra != r0);
   spew("stwux\t%3s,%3s,%3s", rd.name(), ra.name(), rb.name());
+  MOZ_ASSERT(ra != r0);
   return writeInst(InstReg(PPC_stwux, rd, ra, rb).encode());
 }
 
 BufferOffset Assembler::as_stdux(Register rd, Register ra, Register rb) {
-  MOZ_ASSERT(ra != r0);
   spew("stdux\t%3s,%3s,%3s", rd.name(), ra.name(), rb.name());
+  MOZ_ASSERT(ra != r0);
   return writeInst(InstReg(PPC_stdux, rd, ra, rb).encode());
 }
 
