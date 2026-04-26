@@ -64,7 +64,6 @@ Same as LA64/RISC-V64; not real gaps.
 7. **POWER8 hardware acquisition** or QEMU-power8 CI — closes the `MOZ_PPC64_FORCE_POWER8=1` test gap.
 8. **Upstream submission** — squash commits into reviewable patch series.
 9. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
-10. **`visitShiftIntPtr` unmasked variable shift count** (suspicious; needs reproducer). `visitShiftI64`'s variable path masks the shift count to 6 bits via `rldicl masked, shift, 0, 58` before `sld/srd/srad`; `visitShiftIntPtr`'s variable path does not. Empirically verified on PPC64LE that `sld r, r, 64` returns 0 (sld uses the low 7 bits of RB; values ≥ 64 yield 0). x64 SHL and ARM64 Lsl/Lsr/Asr both effectively do mod-64 in hardware, so PPC64 is the only architecture where an unmasked variable shift can differ from mod-64 semantics for shift counts ≥ 64. Whether `MShiftIntPtr` ever sees such a count is a MIR contract question — defer until a JS or wasm input that exercises the path is constructed.
 
 ---
 

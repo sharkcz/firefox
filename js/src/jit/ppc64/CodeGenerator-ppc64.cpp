@@ -1195,15 +1195,20 @@ void CodeGenerator::visitShiftIntPtr(LShiftIntPtr* ins) {
     }
   } else {
     Register shiftReg = ToRegister(ins->rhs());
+    // sld/srd/srad use the low 7 bits of the shift count: counts >= 64
+    // produce 0 (sign-fill for srad). Mask to 6 bits for mod-64 semantics.
+    UseScratchRegisterScope temps(masm);
+    Register masked = temps.Acquire();
+    masm.as_rldicl(masked, shiftReg, 0, 58);
     switch (ins->bitop()) {
       case JSOp::Lsh:
-        masm.as_sld(dest, lhs, shiftReg);
+        masm.as_sld(dest, lhs, masked);
         break;
       case JSOp::Rsh:
-        masm.as_srad(dest, lhs, shiftReg);
+        masm.as_srad(dest, lhs, masked);
         break;
       case JSOp::Ursh:
-        masm.as_srd(dest, lhs, shiftReg);
+        masm.as_srd(dest, lhs, masked);
         break;
       default:
         MOZ_CRASH("unexpected shift opcode");
