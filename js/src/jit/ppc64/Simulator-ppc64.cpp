@@ -6153,29 +6153,41 @@ void Simulator::decodeVSX(SimInstruction* instr) {
 // 64-byte aligned block — the JIT must guarantee this when emitting; the sim
 // asserts.
 //
-// Prefix word layout (BE bit numbering from the Power ISA manual):
-//   [0..5]  primary opcode = 1
-//   [6..7]  Type (00 = MLS, 10 = 8LS — only forms we implement)
-//   [8]     R (1 = PC-relative; RA must be 0)
-//   [9..13] reserved (must be 0)
+// Prefix word layout (BE bit numbering from the Power ISA v3.1B manual,
+// §1.6 "Prefixed Instructions" — verified against `as -mpower10` +
+// objdump on Fedora binutils 2.46, see artifacts/probe_p10.s):
+//   [0..5]   primary opcode = 1
+//   [6..7]   Type (00 = 8LS, 10 = MLS — only forms we implement)
+//   [8..10]  reserved (must be 0)
+//   [11]     R (1 = PC-relative; RA must be 0)
+//   [12..13] reserved (must be 0)
 //   [14..31] d0 (high 18 bits of the 34-bit signed immediate)
 //
-// Suffix word (MLS/8LS form):
-//   [0..5]  suffix primary opcode (selects the actual instruction)
-//   [6..10] RT (or RS for stores)
+// Suffix word (MLS/8LS form, GPR-target instructions like paddi/pld):
+//   [0..5]   suffix primary opcode (selects the actual instruction)
+//   [6..10]  RT (or RS for stores)
 //   [11..15] RA
 //   [16..31] d1 (low 16 bits of immediate)
-//   For VSX-targeting forms (plxv), the high TX bit is at [31] (LSB) and
-//   the 5-bit field at [6..10] is XT[0..4]; combined gives a 6-bit VSR.
+//
+// Suffix word (8LS plxv quirk): the suffix opcode field is only 5 bits
+// wide and bit [5] holds TX, the high bit of the 6-bit XT VSR number:
+//   [0..4]   plxv suffix opcode = 11001 (= 25)
+//   [5]      TX
+//   [6..10]  T
+//   [11..15] RA
+//   [16..31] d1
+// Combined: XT = (TX << 5) | T. (Equivalent: full 6-bit field at [0..5]
+// is 0b11001(TX) — values 50 or 51 in our LE bits 31..26.)
 //
 // Combined immediate: SI = sign_extend((d0 << 16) | d1, 34).
 // EA when R=1: address-of-prefix + SI. (RA must be 0.)
 // EA when R=0: (RA == 0 ? 0 : GPR[RA]) + SI.
 //
-// Suffix opcodes implemented here (per Power ISA v3.1B §3.3.x):
-//   MLS / suffix=14  paddi
-//   8LS / suffix=57  pld
-//   8LS / suffix=25  plxv
+// Suffix opcodes implemented here (per Power ISA v3.1B §3.3.x, verified
+// against objdump):
+//   MLS (Type 2) / suffix=14  paddi
+//   8LS (Type 0) / suffix=57  pld
+//   8LS (Type 0) / 5-bit suffix=25, bit 26 = TX  plxv
 //
 // Verification recipe when adding more: assemble with `gcc -mcpu=power10
 // -c` (or clang) and compare the emitted bytes against the encoder; encode
@@ -6191,9 +6203,11 @@ void Simulator::decodePrefixed(SimInstruction* prefix) {
       reinterpret_cast<uint8_t*>(prefix) + SimInstruction::kInstrSize);
 
   uint32_t type = prefix->bits(25, 24);
-  uint32_t R = prefix->bit(23);
+  uint32_t R = prefix->bit(20);
   uint32_t d0 = prefix->bits(17, 0);  // 18 bits
-  uint32_t suffixOpcode = suffix->opcode();
+  uint32_t suffixOp6 = suffix->bits(31, 26);  // 6-bit form (paddi, pld)
+  uint32_t suffixOp5 = suffix->bits(31, 27);  // 5-bit form (plxv)
+  uint32_t plxvTX = suffix->bit(26);
   uint32_t rt = suffix->rtValue();
   uint32_t ra = suffix->raValue();
   uint32_t d1 = suffix->uimm16Value();
@@ -6206,23 +6220,23 @@ void Simulator::decodePrefixed(SimInstruction* prefix) {
   MOZ_ASSERT(!R || ra == 0,
              "POWER10 prefixed R=1 form requires RA=0");
 
-  // Type 0 = MLS, Type 2 = 8LS. Other types are reserved here.
-  if (type == 0 && suffixOpcode == 14) {
-    // paddi RT, RA, SI, R
+  // Type 2 = MLS, Type 0 = 8LS. Other types are reserved here.
+  if (type == 2 && suffixOp6 == 14) {
+    // paddi RT, RA, SI, R (MLS)
     int64_t base = R ? static_cast<int64_t>(prefixAddr)
                      : (ra == 0 ? 0 : getRegister(ra));
     setRegister(rt, base + imm34);
-  } else if (type == 2 && suffixOpcode == 57) {
-    // pld RT, D(RA), R
+  } else if (type == 0 && suffixOp6 == 57) {
+    // pld RT, D(RA), R (8LS)
     uint64_t ea = R ? prefixAddr + static_cast<uint64_t>(imm34)
                     : (ra == 0 ? 0 : getRegister(ra)) +
                           static_cast<uint64_t>(imm34);
     if (!handleWasmSegFault(ea, 8)) {
       setRegister(rt, readDW(ea, prefix));
     }
-  } else if (type == 2 && suffixOpcode == 25) {
-    // plxv XT, D(RA), R — XT is 6-bit (rt | TX<<5); TX is suffix bit 0.
-    int xt = static_cast<int>(rt | (suffix->bit(0) << 5));
+  } else if (type == 0 && suffixOp5 == 25) {
+    // plxv XT, D(RA), R (8LS) — XT = (TX << 5) | T, TX at suffix bit 26.
+    int xt = static_cast<int>(rt | (plxvTX << 5));
     uint64_t ea = R ? prefixAddr + static_cast<uint64_t>(imm34)
                     : (ra == 0 ? 0 : getRegister(ra)) +
                           static_cast<uint64_t>(imm34);
@@ -6233,9 +6247,9 @@ void Simulator::decodePrefixed(SimInstruction* prefix) {
     }
   } else {
     MOZ_CRASH_UNSAFE_PRINTF(
-        "decodePrefixed: unimplemented type=%u suffixOpcode=%u "
+        "decodePrefixed: unimplemented type=%u suffixOp6=%u suffixOp5=%u "
         "(prefix 0x%08x, suffix 0x%08x)",
-        type, suffixOpcode, prefix->instructionBits(),
+        type, suffixOp6, suffixOp5, prefix->instructionBits(),
         suffix->instructionBits());
   }
 
