@@ -925,25 +925,18 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     as_rldicl(dest, src.valueReg(), 0, 64 - JSVAL_TAG_SHIFT);
   }
   void unboxWasmAnyRefGCThingForGCBarrier(const Address& src, Register dest) {
-    UseScratchRegisterScope temps(*this);
-    Register scratch = temps.Acquire();
-    MOZ_ASSERT(scratch != dest);
-    movePtr(ImmWord(wasm::AnyRef::GCThingMask), scratch);
+    static_assert(wasm::AnyRef::TagShift == 2);
     loadPtr(src, dest);
-    as_and_(dest, dest, scratch);
+    as_rldicr(dest, dest, 0, 61);
   }
   void getGCThingValueChunk(const Address& src, Register dest) {
-    UseScratchRegisterScope temps(*this);
-    Register scratch = temps.Acquire();
-    MOZ_ASSERT(scratch != dest);
     loadPtr(src, dest);
-    movePtr(ImmWord(JS::detail::ValueGCThingPayloadChunkMask), scratch);
-    as_and_(dest, dest, scratch);
+    as_rldicl(dest, dest, 0, 17);
+    as_rldicr(dest, dest, 0, 43);
   }
   void getGCThingValueChunk(const ValueOperand& src, Register dest) {
-    MOZ_ASSERT(src.valueReg() != dest);
-    movePtr(ImmWord(JS::detail::ValueGCThingPayloadChunkMask), dest);
-    as_and_(dest, dest, src.valueReg());
+    as_rldicl(dest, src.valueReg(), 0, 17);
+    as_rldicr(dest, dest, 0, 43);
   }
 
   void boxDouble(FloatRegister src, const ValueOperand& dest, FloatRegister) {
@@ -1647,9 +1640,8 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   void j(Label* dest) { jump(dest); }
 
   void getWasmAnyRefGCThingChunk(Register anyref, Register dest) {
-    MOZ_ASSERT(anyref != dest);
-    movePtr(ImmWord(wasm::AnyRef::GCThingChunkMask), dest);
-    as_and_(dest, dest, anyref);
+    static_assert(js::gc::ChunkShift == 20);
+    as_rldicr(dest, anyref, 0, 43);
   }
 
   template <typename T>
