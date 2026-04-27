@@ -5365,6 +5365,10 @@ void MacroAssembler::bitmaskInt32x4(FloatRegister src, Register dest,
 
 void MacroAssembler::bitmaskInt64x2(FloatRegister src, Register dest,
                                     FloatRegister temp) {
+  if (HasPOWER10()) {
+    as_vextractdm(dest, src);
+    return;
+  }
   UseScratchRegisterScope temps(asMasm());
   Register tmp = temps.Acquire();
   as_mfvsrd(dest, src);  // BE dw0 = LE dw1 sign bit
