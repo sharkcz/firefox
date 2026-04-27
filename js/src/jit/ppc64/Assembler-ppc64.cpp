@@ -2391,11 +2391,11 @@ void Assembler::InsertIndexIntoTag(uint8_t* load, uint32_t index) {
 /* static */
 bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
   // Rewrite placeholder instructions with a pool load sequence.
-  // Hint word layout (set by loadFromConstantPool / loadFromPoolFloat64):
+  // Hint word layout (set by loadFromPoolFloat64 / loadFromPoolFloat32 /
+  // loadFromPoolSimd128):
   //   bits 0-15:  pool entry index
-  //   bits 16-20: destination register (GPR code or FPR encoding)
-  //   bits 21-22: load type (PoolLoadGPR64, PoolLoadFPR64, PoolLoadSimd128,
-  //                          PoolLoadFPR32)
+  //   bits 16-20: destination register (FPR encoding)
+  //   bits 21-22: load type (PoolLoadFPR64, PoolLoadSimd128, PoolLoadFPR32)
   //   bits 28-31: sentinel 0xF
 
   uint32_t* inst = (uint32_t*)loadAddr;
@@ -2412,18 +2412,7 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
   int32_t displacement =
       (int32_t)((uint8_t*)constPoolAddr + index * 4 - ((uint8_t*)loadAddr + 4));
 
-  if (loadType == PoolLoadGPR64) {
-    // DS-form ld requires 4-byte aligned offset and 16-bit signed range.
-    MOZ_ASSERT((displacement & 0x3) == 0);
-    MOZ_ASSERT(displacement >= -32768 && displacement < 32768);
-    // [0] bcl 20,0,$+4
-    inst[0] = PPC_bcl_always_plus4;
-    // [1] mflr rD
-    inst[1] = PPC_mfspr | (destReg << 21) | PPC_SPR(spr_lr);
-    // [2] ld rD, displacement(rD)
-    inst[2] =
-        PPC_ld | (destReg << 21) | (destReg << 16) | (displacement & 0xFFFC);
-  } else if (loadType == PoolLoadFPR64 || loadType == PoolLoadFPR32) {
+  if (loadType == PoolLoadFPR64 || loadType == PoolLoadFPR32) {
     // Three emission paths:
     //
     // POWER10 (preferred): plfd/plfs FRT, SI(0), R=1 — single PC-relative

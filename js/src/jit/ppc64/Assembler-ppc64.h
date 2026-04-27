@@ -1165,7 +1165,6 @@ class Assembler : public AssemblerShared {
   // Pool load types encoded in bits 21-22 of pool hint words.
   // Used by InsertIndexIntoTag / PatchConstantPoolLoad.
   enum PoolLoadType {
-    PoolLoadGPR64 = 0,    // ld rD, offset(rBase)
     PoolLoadFPR64 = 1,    // lfd fD, offset(rBase)
     PoolLoadSimd128 = 2,  // addi rBase, rBase, offset; lxvx vsD, 0, rBase
     PoolLoadFPR32 = 3     // lfs fD, offset(rBase) — auto-expands to double
