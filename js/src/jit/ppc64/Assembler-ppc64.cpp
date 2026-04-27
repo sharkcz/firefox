@@ -2530,37 +2530,50 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
       //         RA=0 at LE 20..16, d1 at LE 15..0.
       uint32_t suffix = (25u << 27) | (kTX << 26) | (destReg << 21) | d1;
 
+      // P10 reserves 3 slots; only inst[0..2] are written. Slots 3..4
+      // belong to the next pool entry on P10.
       if (needLeadingNop) {
         inst[0] = NopInst;
         inst[1] = prefix;
         inst[2] = suffix;
-        inst[3] = NopInst;
-        inst[4] = NopInst;
       } else {
         inst[0] = prefix;
         inst[1] = suffix;
         inst[2] = NopInst;
-        inst[3] = NopInst;
-        inst[4] = NopInst;
       }
-    } else {
+    } else if (HasPOWER9()) {
+      // addpcis + addi + lxvx (3 slots) — no LR clobber, no RAS hazard.
+      // Same displacement split as the FP scalar P9 path: target =
+      // (CIA+4) + (hi << 16) + SEXT16(lo). lxvx is X-form indexed (no
+      // immediate offset), so combine the low 16 bits into r16 via addi
+      // before the load.
+      int16_t lo = (int16_t)(displacement & 0xFFFF);
+      int32_t hiAdj = displacement - lo;
+      MOZ_ASSERT((hiAdj & 0xFFFF) == 0);
+      int32_t hi = hiAdj >> 16;
+      MOZ_ASSERT(hi >= -32768 && hi <= 32767);
+      uint32_t Dhi = uint16_t(hi);
       uint32_t baseReg = SavedScratchRegister.code();
-      // [0] bcl 20,0,$+4
+      // [0] addpcis r16, hi
+      inst[0] = (19u << 26) | (baseReg << 21) | ((Dhi >> 1) & 0x1F) << 16 |
+                ((Dhi >> 6) & 0x3FF) << 6 | (2u << 1) | (Dhi & 1u);
+      // [1] addi r16, r16, lo
+      inst[1] = PPC_addi | (baseReg << 21) | (baseReg << 16) | uint16_t(lo);
+      // [2] lxvx vsD, 0, r16  (XT[0:4] in bits 21-25, TX at bit 0)
+      inst[2] = PPC_lxvx | (destReg << 21) | (baseReg << 11) | kTX;
+    } else {
+      // P8 fallback: bcl + mflr + addi + lxvd2x + xxpermdi (5 slots).
+      // Clobbers LR; correctness-only path.
+      uint32_t baseReg = SavedScratchRegister.code();
       inst[0] = PPC_bcl_always_plus4;
       inst[1] = PPC_mfspr | (baseReg << 21) | PPC_SPR(spr_lr);
       inst[2] = PPC_addi | (baseReg << 21) | (baseReg << 16) |
                 (displacement & 0xFFFF);
-      if (HasPOWER9()) {
-        // lxvx XT, RA=0, RB=r16 — XT[0:4] in bits 21-25, TX at bit 0.
-        inst[3] = PPC_lxvx | (destReg << 21) | (baseReg << 11) | kTX;
-        inst[4] = NopInst;
-      } else {
-        // lxvd2x XT, RA=0, RB=r16 — loads in BE order on LE.
-        inst[3] = PPC_lxvd2x | (destReg << 21) | (baseReg << 11) | kTX;
-        // xxpermdi XT, XT, XT, 2 — swap doublewords for LE byte order.
-        inst[4] = PPC_xxpermdi | (destReg << 21) | (destReg << 16) |
-                  (destReg << 11) | (2u << 8) | kAxBxTx_xxpermdi;
-      }
+      // lxvd2x XT, RA=0, RB=r16 — loads in BE order on LE.
+      inst[3] = PPC_lxvd2x | (destReg << 21) | (baseReg << 11) | kTX;
+      // xxpermdi XT, XT, XT, 2 — swap doublewords for LE byte order.
+      inst[4] = PPC_xxpermdi | (destReg << 21) | (destReg << 16) |
+                (destReg << 11) | (2u << 8) | kAxBxTx_xxpermdi;
     }
   } else {
     MOZ_CRASH("PatchConstantPoolLoad: unsupported load type");

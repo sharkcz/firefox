@@ -433,18 +433,32 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     return m_buffer.allocEntry(slots, 1, (uint8_t*)inst, (uint8_t*)&value);
   }
   // Load a 128-bit SIMD constant from the inline constant pool.
-  // 5 instructions: bcl+mflr+addi+lxvx+nop (P9) or
-  //                 bcl+mflr+addi+lxvd2x+xxpermdi (P8).
-  // Pool entry is 4 × 4-byte words = 16 bytes.
-  // Clobbers SavedScratchRegister (r16) as the PC base register and LR.
+  // Per-arch slot reservation -- the patcher writes only the slots
+  // each micro-arch actually needs:
+  //   P8: 5 (bcl + mflr + addi + lxvd2x + xxpermdi)
+  //   P9: 3 (addpcis + addi + lxvx) -- no LR touch, no RAS hazard
+  //   P10: 3 (alignment-safe: prefix + suffix + 1 reserve for the
+  //          (loadAddr & 63) == 60 leading-nop case)
+  // Pool entry is 4 × 4-byte words = 16 bytes. P9 uses
+  // SavedScratchRegister (r16) as the PC base; P10 emits a single
+  // PC-relative plxv with no scratch and no LR touch. Only P8 still
+  // clobbers LR (correctness-only fallback; live by design).
   BufferOffset loadFromPoolSimd128(FloatRegister dest,
                                    const SimdConstant& v) {
+    size_t slots;
+    if (HasPOWER10()) {
+      slots = 3;
+    } else if (HasPOWER9()) {
+      slots = 3;
+    } else {
+      slots = 5;
+    }
     // Simd128 encoding is 32-63; mask to 5 bits for hint.
     // PatchConstantPoolLoad sets TX bit unconditionally for Simd128.
     uint32_t hint = ((uint32_t(dest.encoding()) & 0x1F) << 16) |
                     (uint32_t(PoolLoadSimd128) << 21) | 0xF0000000;
     uint32_t inst[5] = {hint, NopInst, NopInst, NopInst, NopInst};
-    return m_buffer.allocEntry(5, 4, (uint8_t*)inst, (uint8_t*)v.bytes());
+    return m_buffer.allocEntry(slots, 4, (uint8_t*)inst, (uint8_t*)v.bytes());
   }
   void movePtr(wasm::SymbolicAddress imm, Register dest) {
     BufferOffset bo = emitLoad64Stanza(dest, (uint64_t)-1);
