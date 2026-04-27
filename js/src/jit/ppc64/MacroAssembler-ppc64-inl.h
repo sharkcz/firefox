@@ -5334,6 +5334,10 @@ void MacroAssembler::bitmaskInt8x16(FloatRegister src, Register dest,
 
 void MacroAssembler::bitmaskInt16x8(FloatRegister src, Register dest,
                                     FloatRegister temp) {
+  if (HasPOWER10()) {
+    as_vextracthm(dest, src);
+    return;
+  }
   // Same recipe as bitmaskInt8x16 but ctl picks halfword MSBs:
   // BE bit (14-2i)*8 for lane i, plus 8 ignore-bytes (high bit set).
   int8_t ctl[16] = {112, 96, 80, 64, 48, 32, 16,    0,
