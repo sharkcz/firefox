@@ -1335,6 +1335,14 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   }
 
   FaultingCodeOffset load32(const Address& address, Register dest) {
+    // lwa is DS-form (14-bit displacement × 4 = 16-bit-signed effective
+    // range, 4-byte alignment required). lwax is X-form indexed, no
+    // alignment constraint. Both sign-extend in one instruction; only
+    // the misaligned 16-bit-fitting case still needs lwz + extsw.
+    if (is_intN(address.offset, 16) && (address.offset & 3) == 0) {
+      return FaultingCodeOffset(
+          as_lwa(dest, address.base, address.offset).getOffset());
+    }
     if (is_intN(address.offset, 16)) {
       FaultingCodeOffset fco(
           as_lwz(dest, address.base, address.offset).getOffset());
@@ -1345,14 +1353,16 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     Register scratch = temps.Acquire();
     MOZ_ASSERT(scratch != dest);
     movePtr(ImmWord(address.offset), scratch);
-    FaultingCodeOffset fco(as_lwzx(dest, address.base, scratch).getOffset());
-    as_extsw(dest, dest);
-    return fco;
+    return FaultingCodeOffset(as_lwax(dest, address.base, scratch).getOffset());
   }
   FaultingCodeOffset load32(const BaseIndex& address, Register dest) {
     UseScratchRegisterScope temps(*this);
     Register scratch = temps.Acquire();
     computeScaledAddress(address, scratch);
+    if (is_intN(address.offset, 16) && (address.offset & 3) == 0) {
+      return FaultingCodeOffset(
+          as_lwa(dest, scratch, address.offset).getOffset());
+    }
     if (is_intN(address.offset, 16)) {
       FaultingCodeOffset fco(as_lwz(dest, scratch, address.offset).getOffset());
       as_extsw(dest, dest);
@@ -1361,19 +1371,15 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     MOZ_ASSERT(scratch != dest);
     movePtr(ImmWord(address.offset), dest);
     as_add(scratch, scratch, dest);
-    FaultingCodeOffset fco(as_lwz(dest, scratch, 0).getOffset());
-    as_extsw(dest, dest);
-    return fco;
+    return FaultingCodeOffset(as_lwa(dest, scratch, 0).getOffset());
   }
   void load32(AbsoluteAddress address, Register dest) {
     movePtr(ImmWord((uintptr_t)address.addr), dest);
-    as_lwz(dest, dest, 0);
-    as_extsw(dest, dest);
+    as_lwa(dest, dest, 0);
   }
   void load32(wasm::SymbolicAddress address, Register dest) {
     movePtr(address, dest);
-    as_lwz(dest, dest, 0);
-    as_extsw(dest, dest);
+    as_lwa(dest, dest, 0);
   }
   template <typename S>
   void load32Unaligned(const S& src, Register dest) {

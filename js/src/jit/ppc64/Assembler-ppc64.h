@@ -526,6 +526,9 @@ enum PPCOpcodes {
   PPC_lwa = 0xE8000002,
   PPC_lwarx = 0x7C000028,
   PPC_lwz = 0x80000000,
+  // X-form sign-extending word load (opcode 31, XO=341). Single-insn
+  // equivalent of lwzx + extsw.
+  PPC_lwax = 0x7C0002AA,
   PPC_lwzx = 0x7C00002E,
   PPC_lwbrx = 0x7C00042C,
   PPC_mcrxrx = 0x7C000480,
@@ -1652,6 +1655,8 @@ class Assembler : public AssemblerShared {
   BufferOffset as_lhzx(Register rd, Register ra, Register rb);
   BufferOffset as_lhbrx(Register rd, Register ra, Register rb);
   BufferOffset as_lwzx(Register rd, Register ra, Register rb);
+  // X-form sign-extending word load. Single-insn equivalent of lwzx + extsw.
+  BufferOffset as_lwax(Register rd, Register ra, Register rb);
   BufferOffset as_lwbrx(Register rd, Register ra, Register rb);
   BufferOffset as_lwarx(Register rd, Register ra, Register rb);
   BufferOffset as_lbarx(Register rd, Register ra, Register rb);
