@@ -64,7 +64,7 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
 7. **Upstream submission** — squash commits into reviewable patch series.
 8. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
 9. **POWER9 vector FP16 paths** — scalar `xscvdphp`/`xscvhpdp` shipped (commit `771f4502ccdd`); vector `xvcvsphp`/`xvcvhpsp` still unused. Wasm SIMD has no FP16 ops today; revisit if/when the spec adds them.
-10. **POWER10 single-insn bitmask collapse** — DONE for all four lane widths. `bitmaskInt{8x16,16x8,32x4,64x2}` are `HasPOWER10()`-gated to emit `vextract{b,h,w,d}m` directly (1 insn), with vbpermq fallback (i8x16/i16x8/i32x4) or open-coded fallback (i64x2) on P8/P9. Commits `716afb91fe80` (i8x16, also lands emitters + sim decoder), `974f3869c98c` (i16x8), `0e30e4638855` (i32x4), `3565bc8d34cb` (i64x2). All four validated under `obj-sim-ppc64 MOZ_PPC64_FORCE_POWER10=1` and on real POWER9 silicon (fallback path). Sim vbpermq regression fix: commit `69466410cce4`.
+10. **POWER10 single-insn bitmask collapse** — DONE for all four lane widths, with uniform shape on both paths: `HasPOWER10()` → `vextract{b,h,w,d}m` (1 insn); else `loadConstantSimd128 + vbpermq + mfvsrd` (4 insns). Commits `716afb91fe80` (i8x16, also lands emitters + sim decoder), `974f3869c98c` (i16x8), `0e30e4638855` (i32x4), `3565bc8d34cb` (i64x2 P10 gate), `bd1088a41f99` (i64x2 fallback migration to vbpermq). All four validated under `obj-sim-ppc64 MOZ_PPC64_FORCE_POWER10=1` and on real POWER9 silicon (fallback path). Sim vbpermq regression fix: commit `69466410cce4`.
 
 ### External (non-JIT) issues affecting PPC64
 
