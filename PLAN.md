@@ -50,7 +50,7 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
 
 ### Capability predicates returning `false`
 
-- `SupportsFloat{64,32}To16` — POWER8 lacks FP16 hardware; POWER9 has scalar `xscvdphp`/`xscvhpdp` and vector `xvcvsphp`/`xvcvhpsp` (verified empirically against binutils + `.machine power9`) but the JIT doesn't yet emit them, so the predicates return `false` on both micro-arches. Tracked as a perf opportunity below.
+- `SupportsFloat{64,32}To16` — runtime-gated on `HasPOWER9()` since the P9 native FP16 paths landed (xscvdphp / xscvhpdp + lhz/sth + mtvsrwz/mfvsrd). POWER8 keeps the false predicate (no hardware). Vector path (`xvcvsphp`/`xvcvhpsp`) not yet emitted — no current consumer.
 - `specializeBitselectConstantMaskAsShuffle`, `specializeForConstantRhs`, `canRelaxBitselect`, `canPmaddubsw` — x86-specific MIR fusions; not real gaps. Same as LA64/RISC-V64.
 
 ### Tracked but deferred
@@ -325,5 +325,4 @@ JetStream 3's argon2-wasm was a pre-existing Ion-only miscompile (fixed, commit 
 | Constant pools | Phases 1-4b + Phase 5 (P9 addpcis) | DONE |
 | Simd128 VR-namespace | Phases 1.0 / 1.1 / 1.2 / 2.0 / 2.1 / 2.2 | DONE |
 | Full-port correctness audit | 5-category sweep | DONE |
-| PR Review HIGH-1..HIGH-13 | 22 findings | CLOSED |
 | JSPI | `wasm_jspi` whitelist + red-zone page-rounding | DONE |

@@ -84,11 +84,22 @@ void MacroAssembler::moveGPRToFloat32(Register src, FloatRegister dest) {
 }
 
 void MacroAssembler::moveFloat16ToGPR(FloatRegister src, Register dest) {
-  MOZ_CRASH("Not supported for this target");
+  MOZ_ASSERT(HasPOWER9());
+  // src has FP16 in dw0 bits 48:63; rest of dw0 is 0 (per xscvdphp /
+  // lxsihzx / mtvsrwz contract). mfvsrd reads dw0 → dest = 0x...0000_HHHH.
+  // Mask defensively in case a future caller hands us a non-canonical FP16.
+  as_mfvsrd(dest, src);
+  as_rldicl(dest, dest, 0, 48);  // clrldi 48: keep low 16 bits
 }
 
 void MacroAssembler::moveGPRToFloat16(Register src, FloatRegister dest) {
-  MOZ_CRASH("Not supported for this target");
+  MOZ_ASSERT(HasPOWER9());
+  // mtvsrwz zeros dw0 word 0 and copies src's low 32 to dw0 word 1; mask
+  // src to its low 16 first so dw0 bits 32:47 stay zero (canonical FP16).
+  UseScratchRegisterScope temps(*this);
+  Register scratch = temps.Acquire();
+  as_rldicl(scratch, src, 0, 48);  // clrldi 48: keep only low 16
+  as_mtvsrwz(dest, scratch);
 }
 
 void MacroAssembler::move8ZeroExtend(Register src, Register dest) {
@@ -2929,14 +2940,31 @@ FaultingCodeOffset MacroAssembler::storeDouble(FloatRegister src,
 }
 
 FaultingCodeOffset MacroAssembler::storeFloat16(FloatRegister src,
-                                                const Address& dest, Register) {
-  MOZ_CRASH("PPC64: float16 not supported");
+                                                const Address& dest,
+                                                Register temp) {
+  MOZ_ASSERT(HasPOWER9());
+  // src holds FP16 in dw0 bits 48:63. Extract via mfvsrd (whole dw0 → temp,
+  // FP16 in low 16) and store the low 16 via sth — sth ignores the upper
+  // bits of the source GPR, so no masking needed.
+  as_mfvsrd(temp, src);
+  if (is_intN(dest.offset, 16)) {
+    return FaultingCodeOffset(as_sth(temp, dest.base, dest.offset).getOffset());
+  }
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  movePtr(ImmWord(dest.offset), scratch);
+  return FaultingCodeOffset(as_sthx(temp, dest.base, scratch).getOffset());
 }
 
 FaultingCodeOffset MacroAssembler::storeFloat16(FloatRegister src,
                                                 const BaseIndex& dest,
-                                                Register) {
-  MOZ_CRASH("PPC64: float16 not supported");
+                                                Register temp) {
+  MOZ_ASSERT(HasPOWER9());
+  as_mfvsrd(temp, src);
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  computeEffectiveAddress(dest, scratch);
+  return FaultingCodeOffset(as_sth(temp, scratch, 0).getOffset());
 }
 
 void MacroAssembler::memoryBarrier(MemoryBarrier barrier) {

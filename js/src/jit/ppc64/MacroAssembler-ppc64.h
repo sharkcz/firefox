@@ -120,16 +120,6 @@ class MacroAssemblerPPC64 : public Assembler {
  protected:
   MacroAssembler& asMasm();
   const MacroAssembler& asMasm() const;
-
- public:
-  FaultingCodeOffset loadFloat16(const Address& addr, FloatRegister dest,
-                                 Register) {
-    MOZ_CRASH("Not supported for this target");
-  }
-  FaultingCodeOffset loadFloat16(const BaseIndex& src, FloatRegister dest,
-                                 Register) {
-    MOZ_CRASH("Not supported for this target");
-  }
 };
 
 class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
@@ -171,6 +161,32 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   void convertUInt32ToFloat32(Register src, FloatRegister dest);
   void convertDoubleToFloat32(FloatRegister src, FloatRegister dest) {
     as_frsp(dest, src);
+  }
+  // POWER9 FP16 conversions (1 insn each). Caller must have verified
+  // HasPOWER9() — SupportsFloat{64,32}To16 gates that. PPC64 FPRs hold
+  // doubles internally; an "FP32-in-FPR" is just the FP32 value stored
+  // as exact FP64, so xscvdphp/xscvhpdp work for both FP32↔FP16 and
+  // FP64↔FP16 (FP16 fits exactly in FP32 which fits exactly in FP64).
+  void convertDoubleToFloat16(FloatRegister src, FloatRegister dest) {
+    MOZ_ASSERT(HasPOWER9());
+    as_xscvdphp(dest, src);
+  }
+  void convertFloat16ToDouble(FloatRegister src, FloatRegister dest) {
+    MOZ_ASSERT(HasPOWER9());
+    as_xscvhpdp(dest, src);
+  }
+  void convertFloat32ToFloat16(FloatRegister src, FloatRegister dest) {
+    MOZ_ASSERT(HasPOWER9());
+    as_xscvdphp(dest, src);
+  }
+  void convertFloat16ToFloat32(FloatRegister src, FloatRegister dest) {
+    MOZ_ASSERT(HasPOWER9());
+    as_xscvhpdp(dest, src);
+  }
+  void convertInt32ToFloat16(Register src, FloatRegister dest) {
+    MOZ_ASSERT(HasPOWER9());
+    convertInt32ToFloat32(src, dest);
+    convertFloat32ToFloat16(dest, dest);
   }
   void convertDoubleToInt32(FloatRegister src, Register dest, Label* fail,
                             bool negativeZeroCheck = true);
@@ -214,20 +230,34 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   }
   void convertUInt64ToDouble(Register src, FloatRegister dest);
 
-  void convertDoubleToFloat16(FloatRegister src, FloatRegister dest) {
-    MOZ_CRASH("Not supported for this target");
+  // POWER9 FP16 load: 16-bit zero-extend into temp, mtvsrwz to dest.
+  // mtvsrwz zeros dw0 word 0 and copies temp's low 32 to dw0 word 1; since
+  // lhz already zero-extends to 64 bits, dw0 lands as 0x...0000_HHHH.
+  FaultingCodeOffset loadFloat16(const Address& addr, FloatRegister dest,
+                                 Register temp) {
+    MOZ_ASSERT(HasPOWER9());
+    FaultingCodeOffset fco;
+    if (is_intN(addr.offset, 16)) {
+      fco = FaultingCodeOffset(as_lhz(temp, addr.base, addr.offset).getOffset());
+    } else {
+      UseScratchRegisterScope temps(*this);
+      Register scratch = temps.Acquire();
+      movePtr(ImmWord(addr.offset), scratch);
+      fco = FaultingCodeOffset(as_lhzx(temp, addr.base, scratch).getOffset());
+    }
+    as_mtvsrwz(dest, temp);
+    return fco;
   }
-  void convertFloat16ToDouble(FloatRegister src, FloatRegister dest) {
-    MOZ_CRASH("Not supported for this target");
-  }
-  void convertFloat32ToFloat16(FloatRegister src, FloatRegister dest) {
-    MOZ_CRASH("Not supported for this target");
-  }
-  void convertFloat16ToFloat32(FloatRegister src, FloatRegister dest) {
-    MOZ_CRASH("Not supported for this target");
-  }
-  void convertInt32ToFloat16(Register src, FloatRegister dest) {
-    MOZ_CRASH("Not supported for this target");
+  FaultingCodeOffset loadFloat16(const BaseIndex& src, FloatRegister dest,
+                                 Register temp) {
+    MOZ_ASSERT(HasPOWER9());
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    computeEffectiveAddress(src, scratch);
+    FaultingCodeOffset fco =
+        FaultingCodeOffset(as_lhz(temp, scratch, 0).getOffset());
+    as_mtvsrwz(dest, temp);
+    return fco;
   }
 
   // ===============================================================

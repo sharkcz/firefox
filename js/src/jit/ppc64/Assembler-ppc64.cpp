@@ -1415,6 +1415,37 @@ BufferOffset Assembler::as_xscvspdpn(FloatRegister xt, FloatRegister xb) {
   return writeInst(XX2Form(PPC_xscvspdpn, xt.encoding(), xb.encoding()));
 }
 
+// POWER9 (ISA 3.0) scalar FP16 conversions. The UIM disambiguator is
+// already in PPC_xscvdphp / PPC_xscvhpdp; XX2Form's bits16to20 default
+// of 0 leaves it intact.
+BufferOffset Assembler::as_xscvdphp(FloatRegister xt, FloatRegister xb) {
+  spew("xscvdphp\t%3s,%3s", xt.name(), xb.name());
+  return writeInst(XX2Form(PPC_xscvdphp, xt.encoding(), xb.encoding()));
+}
+
+BufferOffset Assembler::as_xscvhpdp(FloatRegister xt, FloatRegister xb) {
+  spew("xscvhpdp\t%3s,%3s", xt.name(), xb.name());
+  return writeInst(XX2Form(PPC_xscvhpdp, xt.encoding(), xb.encoding()));
+}
+
+// POWER9 (ISA 3.0) FP16 load/store, X-form indexed. lxsihzx loads
+// 16 bits into VSR dword 0 word 1's low halfword (zeroing the rest);
+// stxsihx stores from there. The XT[5]/XS[5] bit travels via the
+// X-form's TX/SX bit at instruction bit 0.
+BufferOffset Assembler::as_lxsihzx(FloatRegister xt, Register ra, Register rb) {
+  spew("lxsihzx\t%3s,%3s,%3s", xt.name(), ra.name(), rb.name());
+  return writeInst(PPC_lxsihzx | (xt.encoding() & 31) << 21 |
+                   ra.code() << 16 | rb.code() << 11 |
+                   ((xt.encoding() >> 5) & 1));
+}
+
+BufferOffset Assembler::as_stxsihx(FloatRegister xs, Register ra, Register rb) {
+  spew("stxsihx\t%3s,%3s,%3s", xs.name(), ra.name(), rb.name());
+  return writeInst(PPC_stxsihx | (xs.encoding() & 31) << 21 |
+                   ra.code() << 16 | rb.code() << 11 |
+                   ((xs.encoding() >> 5) & 1));
+}
+
 // XX3-form, FPR-space only (encoding 0..31 → VSR0..31, all AX/BX/TX = 0).
 // Java/JavaScript-style scalar max/min — semantics verified to match
 // ECMA-262 Math.max/Math.min including ±0 and NaN propagation. POWER9-only.

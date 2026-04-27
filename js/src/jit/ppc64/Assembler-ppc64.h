@@ -748,6 +748,16 @@ enum PPCOpcodes {
   PPC_xscvdpspn = 0xF000042C,
   PPC_xscvspdp = 0xF0000524,
   PPC_xscvspdpn = 0xF000052C,
+  // POWER9 (ISA 3.0) scalar FP16 conversions, XX2-form. The UIM
+  // disambiguator is baked into the constant (xscvdphp=17, xscvhpdp=16).
+  // Encodings cross-checked against binutils with `.machine power9`.
+  PPC_xscvdphp = 0xF011056C,
+  PPC_xscvhpdp = 0xF010056C,
+  // POWER9 (ISA 3.0) scalar FP16 load/store, X-form (opcode 31).
+  // lxsihzx zero-extends; stxsihx writes 16 bits from VSR dword 0
+  // word 1's low halfword.
+  PPC_lxsihzx = 0x7C00065A,
+  PPC_stxsihx = 0x7C00075A,
   // POWER9 scalar VSX max/min with Java/JavaScript semantics — handles
   // ±0 and NaN identically to Math.max/Math.min in ECMA-262 (verified
   // empirically against the JS shell across 19 corner cases).
@@ -1795,6 +1805,12 @@ class Assembler : public AssemblerShared {
   BufferOffset as_xscvspdp(FloatRegister xt, FloatRegister xb);
   BufferOffset as_xscvdpspn(FloatRegister xt, FloatRegister xb);
   BufferOffset as_xscvspdpn(FloatRegister xt, FloatRegister xb);
+  // POWER9 (ISA 3.0) scalar FP16 conversions.
+  BufferOffset as_xscvdphp(FloatRegister xt, FloatRegister xb);
+  BufferOffset as_xscvhpdp(FloatRegister xt, FloatRegister xb);
+  // POWER9 (ISA 3.0) scalar FP16 load/store, X-form indexed.
+  BufferOffset as_lxsihzx(FloatRegister xt, Register ra, Register rb);
+  BufferOffset as_stxsihx(FloatRegister xs, Register ra, Register rb);
 
   // VSX SIMD load/store (X-form, indexed).
   BufferOffset as_lxvx(FloatRegister xt, Register ra, Register rb);
@@ -2078,8 +2094,10 @@ class Assembler : public AssemblerShared {
   static bool SupportsWasmSimd() { return true; }
   static bool SupportsUnalignedAccesses() { return true; }
   static bool SupportsFastUnalignedFPAccesses() { return true; }
-  static bool SupportsFloat64To16() { return false; }
-  static bool SupportsFloat32To16() { return false; }
+  // POWER9 has scalar FP16 hardware (xscvdphp/xscvhpdp); POWER8 doesn't.
+  // Runtime-gate like x86's SupportsFloat32To16 (which keys off F16C).
+  static bool SupportsFloat64To16() { return HasPOWER9(); }
+  static bool SupportsFloat32To16() { return HasPOWER9(); }
   static bool HasRoundInstruction(RoundingMode mode) {
     // PPC64 has friz (trunc), frip (ceil), frim (floor), which are all correct.
     // frin (round-to-nearest) does NOT implement proper IEEE banker's rounding
