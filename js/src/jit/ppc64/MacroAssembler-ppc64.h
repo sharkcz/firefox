@@ -143,11 +143,23 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     as_fcfid(dest, dest);
   }
   void convertInt32ToDouble(const Address& src, FloatRegister dest) {
-    UseScratchRegisterScope temps(*this);
-    Register scratch = temps.Acquire();
-    load32(src, scratch);
-    as_extsw(scratch, scratch);
-    as_mtvsrd(dest, scratch);
+    // lfiwax (P7+): FPR.dw[0] = sign_ext_64(MEM[addr, 4]). X-form indexed
+    // — no immediate offset, so when offset != 0 we add it into a scratch
+    // first. Replaces lwz + extsw + mtvsrd with lfiwax (one insn) plus
+    // optional address add.
+    if (src.offset == 0) {
+      as_lfiwax(dest, r0, src.base);
+    } else {
+      UseScratchRegisterScope temps(*this);
+      Register scratch = temps.Acquire();
+      if (is_intN(src.offset, 16)) {
+        as_addi(scratch, src.base, src.offset);
+      } else {
+        movePtr(ImmWord(src.offset), scratch);
+        as_add(scratch, src.base, scratch);
+      }
+      as_lfiwax(dest, r0, scratch);
+    }
     as_fcfid(dest, dest);
   }
   void convertInt32ToDouble(const BaseIndex& src, FloatRegister dest) {
