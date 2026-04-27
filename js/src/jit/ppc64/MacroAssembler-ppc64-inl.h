@@ -2943,28 +2943,27 @@ FaultingCodeOffset MacroAssembler::storeFloat16(FloatRegister src,
                                                 const Address& dest,
                                                 Register temp) {
   MOZ_ASSERT(HasPOWER9());
-  // src holds FP16 in dw0 bits 48:63. Extract via mfvsrd (whole dw0 → temp,
-  // FP16 in low 16) and store the low 16 via sth — sth ignores the upper
-  // bits of the source GPR, so no masking needed.
-  as_mfvsrd(temp, src);
-  if (is_intN(dest.offset, 16)) {
-    return FaultingCodeOffset(as_sth(temp, dest.base, dest.offset).getOffset());
+  // stxsihx writes the FP16 (sitting in dw0 low 16 bits of src) directly
+  // to memory in a single instruction — symmetric with lxsihzx.
+  Register addrReg = dest.base;
+  if (dest.offset != 0) {
+    if (is_intN(dest.offset, 16)) {
+      as_addi(temp, dest.base, dest.offset);
+    } else {
+      movePtr(ImmWord(dest.offset), temp);
+      as_add(temp, dest.base, temp);
+    }
+    addrReg = temp;
   }
-  UseScratchRegisterScope temps(asMasm());
-  Register scratch = temps.Acquire();
-  movePtr(ImmWord(dest.offset), scratch);
-  return FaultingCodeOffset(as_sthx(temp, dest.base, scratch).getOffset());
+  return FaultingCodeOffset(as_stxsihx(src, r0, addrReg).getOffset());
 }
 
 FaultingCodeOffset MacroAssembler::storeFloat16(FloatRegister src,
                                                 const BaseIndex& dest,
                                                 Register temp) {
   MOZ_ASSERT(HasPOWER9());
-  as_mfvsrd(temp, src);
-  UseScratchRegisterScope temps(asMasm());
-  Register scratch = temps.Acquire();
-  computeEffectiveAddress(dest, scratch);
-  return FaultingCodeOffset(as_sth(temp, scratch, 0).getOffset());
+  computeEffectiveAddress(dest, temp);
+  return FaultingCodeOffset(as_stxsihx(src, r0, temp).getOffset());
 }
 
 void MacroAssembler::memoryBarrier(MemoryBarrier barrier) {
