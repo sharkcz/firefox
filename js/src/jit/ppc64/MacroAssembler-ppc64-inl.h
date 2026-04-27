@@ -5329,17 +5329,13 @@ void MacroAssembler::bitmaskInt8x16(FloatRegister src, Register dest,
 
 void MacroAssembler::bitmaskInt16x8(FloatRegister src, Register dest,
                                     FloatRegister temp) {
-  UseScratchRegisterScope temps(asMasm());
-  Register tmp = temps.Acquire();
-  xs_li(dest, 0);
-  for (unsigned i = 0; i < 8; i++) {
-    unsignedExtractLaneInt16x8(i, src, tmp);
-    x_srdi(tmp, tmp, 15);
-    if (i > 0) {
-      x_sldi(tmp, tmp, i);
-    }
-    as_or_(dest, dest, tmp);
-  }
+  // Same recipe as bitmaskInt8x16 but ctl picks halfword MSBs:
+  // BE bit (14-2i)*8 for lane i, plus 8 ignore-bytes (high bit set).
+  int8_t ctl[16] = {112, 96, 80, 64, 48, 32, 16,    0,
+                    -128, -128, -128, -128, -128, -128, -128, -128};
+  loadConstantSimd128(SimdConstant::CreateX16(ctl), temp);
+  as_vbpermq(temp.encoding() & 31, src.encoding() & 31, temp.encoding() & 31);
+  as_mfvsrd(dest, temp);
 }
 
 void MacroAssembler::bitmaskInt32x4(FloatRegister src, Register dest,
