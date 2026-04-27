@@ -885,8 +885,12 @@ void LIRGenerator::visitWasmBinarySimd128(MWasmBinarySimd128* ins) {
   MOZ_ASSERT(ins->type() == MIRType::Simd128);
   LDefinition temp0 = LDefinition::BogusTemp();
   LDefinition temp1 = LDefinition::BogusTemp();
-  if (ins->simdOp() == wasm::SimdOp::I64x2Mul ||
-      ins->simdOp() == wasm::SimdOp::F32x4Min ||
+  // mulInt64x2 (i64x2.mul) routes through GPRs (mfvsrd/mulld/mtvsrd) and
+  // uses an internal ScratchSimd128 + GPR scratches; its FloatRegister
+  // temp1/temp2 parameters are inherited from the shared ARM64+PPC64
+  // signature but unused on PPC64. Only FP min/max need SIMD temps for
+  // the wasm NaN-canonicalisation dance.
+  if (ins->simdOp() == wasm::SimdOp::F32x4Min ||
       ins->simdOp() == wasm::SimdOp::F32x4Max ||
       ins->simdOp() == wasm::SimdOp::F64x2Min ||
       ins->simdOp() == wasm::SimdOp::F64x2Max) {
