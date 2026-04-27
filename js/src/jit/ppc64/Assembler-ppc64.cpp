@@ -2464,6 +2464,8 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
     } else if (HasPOWER9()) {
       // Split displacement into addpcis hi field and lfd/lfs lo field so that
       //   target = (CIA + 4) + (hi << 16) + SEXT16(lo).
+      // Only 2 slots are reserved on P9 (loadFromPoolFloat{32,64} above);
+      // do NOT touch inst[2], it belongs to the next entry.
       int16_t lo = (int16_t)(displacement & 0xFFFF);
       int32_t hiAdj = displacement - lo;
       MOZ_ASSERT((hiAdj & 0xFFFF) == 0);
@@ -2475,9 +2477,6 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
                 ((Dhi >> 6) & 0x3FF) << 6 | (2u << 1) | (Dhi & 1u);
       // [1] lfd/lfs fD, lo(r16)
       inst[1] = loadOp | (destReg << 21) | (baseReg << 16) | (uint16_t(lo));
-      // [2] nop — reserves the third placeholder slot that the non-pool path
-      // would have used. Keeps the emitted size identical to POWER8's stanza.
-      inst[2] = NopInst;
     } else {
       MOZ_ASSERT(displacement >= -32768 && displacement < 32768);
       // [0] bcl 20,0,$+4
