@@ -5318,17 +5318,13 @@ void MacroAssembler::popcntInt8x16(FloatRegister src, FloatRegister dest) {
 
 void MacroAssembler::bitmaskInt8x16(FloatRegister src, Register dest,
                                     FloatRegister temp) {
-  UseScratchRegisterScope temps(asMasm());
-  Register tmp = temps.Acquire();
-  xs_li(dest, 0);
-  for (unsigned i = 0; i < 16; i++) {
-    unsignedExtractLaneInt8x16(i, src, tmp);
-    x_srdi(tmp, tmp, 7);
-    if (i > 0) {
-      x_sldi(tmp, tmp, i);
-    }
-    as_or_(dest, dest, tmp);
-  }
+  // POWER8+ vbpermq-based bitmask: ctl[i] = (15-i)*8 produces the wasm-spec
+  // bitmap (bit i = MSB of LE lane i) in dw0 low 16 bits.
+  int8_t ctl[16] = {120, 112, 104, 96, 88, 80, 72, 64,
+                     56,  48,  40, 32, 24, 16,  8,  0};
+  loadConstantSimd128(SimdConstant::CreateX16(ctl), temp);
+  as_vbpermq(temp.encoding() & 31, src.encoding() & 31, temp.encoding() & 31);
+  as_mfvsrd(dest, temp);
 }
 
 void MacroAssembler::bitmaskInt16x8(FloatRegister src, Register dest,

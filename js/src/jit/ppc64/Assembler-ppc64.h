@@ -704,6 +704,10 @@ enum PPCOpcodes {
   PPC_vmsumshm = 0x10000028,
   PPC_vmsumuhm = 0x10000026,
   PPC_vperm = 0x1000002B,
+  // VX-form, opcode 4, XO=0x54C. Per-byte bit-permute of a 128-bit value;
+  // result 16-bit bitmap lands in dw0 low 16 bits, recoverable via mfvsrd.
+  // Available on POWER8+ (ISA 2.07).
+  PPC_vbpermq = 0x1000054C,
   PPC_vpopcntb = 0x10000703,
   PPC_vsl = 0x100001C4,
   PPC_vslb = 0x10000104,
@@ -2022,6 +2026,8 @@ class Assembler : public AssemblerShared {
   BufferOffset as_vmulouw(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vpopcntb(uint8_t vrt, uint8_t vrb);
   BufferOffset as_vperm(uint8_t vrt, uint8_t vra, uint8_t vrb, uint8_t vrc);
+  // POWER8+ (ISA 2.07). VX-form bit-permute. See PPC_vbpermq comment.
+  BufferOffset as_vbpermq(uint8_t vrt, uint8_t vra, uint8_t vrb);
 
   // VA-form ternary VMX instructions.
   BufferOffset as_vmladduhm(uint8_t vrt, uint8_t vra, uint8_t vrb, uint8_t vrc);

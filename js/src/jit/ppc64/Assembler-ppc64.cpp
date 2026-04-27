@@ -1714,6 +1714,9 @@ DEF_VMX_VVV(vcmpneb)
 DEF_VMX_VVV(vcmpneh)
 DEF_VMX_VVV(vcmpnew)
 
+// POWER8+ (ISA 2.07). vbpermq RT,RA,RB: bit-permute quadword.
+DEF_VMX_VVV(vbpermq)
+
 #undef DEF_VMX_VVV
 
 // VC-form record forms: same as VX-form above with Rc bit (bit 10 LSB) set.
