@@ -288,6 +288,9 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       }
     } else if (is_intN(address.offset, 16)) {
       as_addi(dest, address.base, address.offset);
+    } else if (HasPOWER10() && is_intN(address.offset, 34)) {
+      // Single-insn 34-bit-signed reg+imm add. Avoids the scratch GPR.
+      as_paddi(dest, address.base, address.offset, /*R=*/false);
     } else {
       UseScratchRegisterScope temps(*this);
       Register scratch = temps.Acquire();
@@ -301,6 +304,8 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     if (address.offset) {
       if (is_intN(address.offset, 16)) {
         as_addi(dest, dest, address.offset);
+      } else if (HasPOWER10() && is_intN(address.offset, 34)) {
+        as_paddi(dest, dest, address.offset, /*R=*/false);
       } else {
         UseScratchRegisterScope temps(*this);
         Register scratch = temps.Acquire();
