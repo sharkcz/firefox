@@ -91,10 +91,9 @@ void MacroAssemblerPPC64Compat::loadInt32OrDouble(const BaseIndex& addr,
 
 void MacroAssemblerPPC64Compat::convertUInt32ToDouble(Register src,
                                                       FloatRegister dest) {
-  UseScratchRegisterScope temps(*this);
-  Register scratch = temps.Acquire();
-  as_rldicl(scratch, src, 0, 32);  // clear upper 32 bits
-  as_mtvsrd(dest, scratch);
+  // mtvsrwz: VSR[dest].dw0 = zero_ext_64(src[32:63]); P8+ (ISA 2.07).
+  // Replaces rldicl + mtvsrd (2 insns + scratch) with 1 insn.
+  as_mtvsrwz(dest, src);
   as_fcfid(dest, dest);
 }
 
