@@ -609,20 +609,23 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   }
 
   // Set dest = 1 if CR0 satisfies cond, else dest = 0.
-  // Uses isel: if CR bit set, pick ra; else pick rb.
+  // Uses isel: if CR bit set, pick ra; else pick rb. PPC's "RA-as-zero"
+  // rule only applies to RA, so the BranchOnClear path (where RA holds 0
+  // and RB holds 1) can drop the dest=0 load by encoding RA=r0.
   void ma_cmp_set(Register dest, Condition cond) {
     UseScratchRegisterScope temps(*this);
     Register scratch = temps.Acquire();
     xs_li(scratch, 1);
-    xs_li(dest, 0);
-    // isel selects ra when CR bit is set, rb when clear.
-    // Strip synthetic flags to get the base condition byte.
     uint32_t base = uint32_t(cond) & 0xff;
     uint32_t setbase = (base & ~BranchOptionMask) | BranchOnSet;
     if ((base & BranchOptionMask) == BranchOnSet) {
+      // RA=scratch(=1), RB must hold 0.
+      xs_li(dest, 0);
       as_isel(dest, scratch, dest, setbase, cr0);
     } else {
-      as_isel(dest, dest, scratch, setbase, cr0);
+      // RA=0 (via r0 sentinel), RB=scratch(=1). 1 insn fewer than the
+      // BranchOnSet path.
+      as_isel0(dest, r0, scratch, setbase, cr0);
     }
   }
 
@@ -630,14 +633,15 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     UseScratchRegisterScope temps(*this);
     Register scratch = temps.Acquire();
     xs_li(scratch, 1);
-    xs_li(dest, 0);
     uint32_t base = uint32_t(cond) & 0xff;
     bool hasUnorderedFlag = uint32_t(cond) & DoubleConditionUnordered;
     uint32_t setbase = (base & ~BranchOptionMask) | BranchOnSet;
     if ((base & BranchOptionMask) == BranchOnSet) {
+      xs_li(dest, 0);
       as_isel(dest, scratch, dest, setbase, cr0);
     } else {
-      as_isel(dest, dest, scratch, setbase, cr0);
+      // r0-as-zero on RA: skip the dest=0 load.
+      as_isel0(dest, r0, scratch, setbase, cr0);
     }
     if (hasUnorderedFlag) {
       // Condition includes unordered (NaN): force dest=1 when SO is set.
