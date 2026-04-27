@@ -99,10 +99,8 @@ void MacroAssemblerPPC64Compat::convertUInt32ToDouble(Register src,
 
 void MacroAssemblerPPC64Compat::convertUInt32ToFloat32(Register src,
                                                        FloatRegister dest) {
-  UseScratchRegisterScope temps(*this);
-  Register scratch = temps.Acquire();
-  as_rldicl(scratch, src, 0, 32);  // clear upper 32 bits
-  as_mtvsrd(dest, scratch);
+  // mtvsrwz + fcfids; same recipe as convertUInt32ToDouble.
+  as_mtvsrwz(dest, src);
   as_fcfids(dest, dest);
 }
 
