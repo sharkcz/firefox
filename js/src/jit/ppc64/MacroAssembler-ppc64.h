@@ -230,11 +230,20 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     as_fcfids(dest, dest);
   }
   void convertInt32ToFloat32(const Address& src, FloatRegister dest) {
-    UseScratchRegisterScope temps(*this);
-    Register scratch = temps.Acquire();
-    load32(src, scratch);
-    as_extsw(scratch, scratch);
-    as_mtvsrd(dest, scratch);
+    // lfiwax + fcfids; same recipe as convertInt32ToDouble(Address).
+    if (src.offset == 0) {
+      as_lfiwax(dest, r0, src.base);
+    } else {
+      UseScratchRegisterScope temps(*this);
+      Register scratch = temps.Acquire();
+      if (is_intN(src.offset, 16)) {
+        as_addi(scratch, src.base, src.offset);
+      } else {
+        movePtr(ImmWord(src.offset), scratch);
+        as_add(scratch, src.base, scratch);
+      }
+      as_lfiwax(dest, r0, scratch);
+    }
     as_fcfids(dest, dest);
   }
   void convertUInt64ToDouble(Register src, FloatRegister dest);
