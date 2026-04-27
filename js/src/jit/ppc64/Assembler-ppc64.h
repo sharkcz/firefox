@@ -708,6 +708,13 @@ enum PPCOpcodes {
   // result 16-bit bitmap lands in dw0 low 16 bits, recoverable via mfvsrd.
   // Available on POWER8+ (ISA 2.07).
   PPC_vbpermq = 0x1000054C,
+  // POWER10 (ISA 3.1) Vector Extract Mask. VX-form, opcode 4, XO=0x642,
+  // with UIM at bits 11..15 selecting lane width: 8=byte, 9=halfword,
+  // 10=word, 11=doubleword. RT is a GPR (low N bits = wasm bitmask).
+  PPC_vextractbm = 0x10080642,
+  PPC_vextracthm = 0x10090642,
+  PPC_vextractwm = 0x100A0642,
+  PPC_vextractdm = 0x100B0642,
   PPC_vpopcntb = 0x10000703,
   PPC_vsl = 0x100001C4,
   PPC_vslb = 0x10000104,
@@ -2028,6 +2035,11 @@ class Assembler : public AssemblerShared {
   BufferOffset as_vperm(uint8_t vrt, uint8_t vra, uint8_t vrb, uint8_t vrc);
   // POWER8+ (ISA 2.07). VX-form bit-permute. See PPC_vbpermq comment.
   BufferOffset as_vbpermq(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  // POWER10 (ISA 3.1) Vector Extract Mask. RT is a GPR.
+  BufferOffset as_vextractbm(Register rt, FloatRegister vrb);
+  BufferOffset as_vextracthm(Register rt, FloatRegister vrb);
+  BufferOffset as_vextractwm(Register rt, FloatRegister vrb);
+  BufferOffset as_vextractdm(Register rt, FloatRegister vrb);
 
   // VA-form ternary VMX instructions.
   BufferOffset as_vmladduhm(uint8_t vrt, uint8_t vra, uint8_t vrb, uint8_t vrc);

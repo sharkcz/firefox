@@ -5189,6 +5189,41 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       }
       setVRBytes(vrt, r); break;
 
+    // === POWER10 vextract{b,h,w,d}m (XO=1602=0x642) ===
+    // RT (GPR) gets the wasm-spec bitmask in low 16/8/4/2 bits. UIM at
+    // bits 11..15 (= sim `vra`) selects lane width: 8=byte, 9=halfword,
+    // 10=word, 11=doubleword.
+    case 1602: {
+      uint64_t result = 0;
+      switch (vra) {
+        case 8:  // vextractbm: 16 byte lanes
+          for (int i = 0; i < 16; i++) {
+            if (b[i] & 0x80) result |= (1ULL << i);
+          }
+          break;
+        case 9:  // vextracthm: 8 halfword lanes; MSB lives at byte 2i+1
+          for (int i = 0; i < 8; i++) {
+            if (b[2 * i + 1] & 0x80) result |= (1ULL << i);
+          }
+          break;
+        case 10:  // vextractwm: 4 word lanes; MSB at byte 4i+3
+          for (int i = 0; i < 4; i++) {
+            if (b[4 * i + 3] & 0x80) result |= (1ULL << i);
+          }
+          break;
+        case 11:  // vextractdm: 2 dword lanes; MSB at byte 8i+7
+          for (int i = 0; i < 2; i++) {
+            if (b[8 * i + 7] & 0x80) result |= (1ULL << i);
+          }
+          break;
+        default:
+          MOZ_CRASH_UNSAFE_PRINTF("decodeVMX XO=1602: unknown UIM %u", vra);
+      }
+      // vrt is the GPR target (RT field at bits 6..10).
+      setRegister(int(vrt), int64_t(result));
+      goto vmx_done;  // Skip the trailing setVRBytes used by VR-targeting ops.
+    }
+
     // === POWER8+ vbpermq (XO=1356=0x54C): per-byte bit permute ===
     // For each i in 0..15, take VRB BE-byte i (= sim b[15-i]); if its
     // high bit is set, perm[i]=0; else perm[i] = bit at BE position

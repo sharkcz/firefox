@@ -5318,6 +5318,11 @@ void MacroAssembler::popcntInt8x16(FloatRegister src, FloatRegister dest) {
 
 void MacroAssembler::bitmaskInt8x16(FloatRegister src, Register dest,
                                     FloatRegister temp) {
+  if (HasPOWER10()) {
+    // Single-instruction collapse on POWER10.
+    as_vextractbm(dest, src);
+    return;
+  }
   // POWER8+ vbpermq-based bitmask: ctl[i] = (15-i)*8 produces the wasm-spec
   // bitmap (bit i = MSB of LE lane i) in dw0 low 16 bits.
   int8_t ctl[16] = {120, 112, 104, 96, 88, 80, 72, 64,

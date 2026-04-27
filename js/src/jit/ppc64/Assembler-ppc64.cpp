@@ -1976,6 +1976,22 @@ BufferOffset Assembler::as_plfs(FloatRegister frt, Register ra, int64_t imm34,
   return bo;
 }
 
+// POWER10 (ISA 3.1) Vector Extract Mask. RT (GPR) gets the wasm-spec
+// bitmask (one bit per lane MSB) directly in low 16/8/4/2 bits. UIM
+// is baked into PPC_vextract{b,h,w,d}m (8/9/10/11). Caller must have
+// verified HasPOWER10().
+#define DEF_VEXTRACT_M(op)                                                 \
+  BufferOffset Assembler::as_##op(Register rt, FloatRegister vrb) {        \
+    spew(#op "\t%s,vr%u", rt.name(), uint32_t(vrb.encoding() & 31));       \
+    return writeInst(PPC_##op | (uint32_t(rt.code()) << 21) |              \
+                     ((uint32_t(vrb.encoding()) & 31) << 11));             \
+  }
+DEF_VEXTRACT_M(vextractbm)
+DEF_VEXTRACT_M(vextracthm)
+DEF_VEXTRACT_M(vextractwm)
+DEF_VEXTRACT_M(vextractdm)
+#undef DEF_VEXTRACT_M
+
 // VMX binary VX-form pack/merge (re-use DEF_VMX_VVV pattern).
 #define DEF_VMX_VVV(op)                                                    \
   BufferOffset Assembler::as_##op(uint8_t vrt, uint8_t vra, uint8_t vrb) { \
