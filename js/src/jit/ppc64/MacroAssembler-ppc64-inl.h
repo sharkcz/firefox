@@ -5369,20 +5369,14 @@ void MacroAssembler::bitmaskInt64x2(FloatRegister src, Register dest,
     as_vextractdm(dest, src);
     return;
   }
-  UseScratchRegisterScope temps(asMasm());
-  Register tmp = temps.Acquire();
-  as_mfvsrd(dest, src);  // BE dw0 = LE dw1 sign bit
-  x_srdi(dest, dest, 63);
-  if (HasPOWER9()) {
-    as_mfvsrld(tmp, src);
-  } else {
-    as_xxpermdi(temp, src, src, 2);
-    as_mfvsrd(tmp, temp);
-  }
-  x_srdi(tmp, tmp, 63);
-  // dest bit 1 = LE lane 1 sign, tmp bit 0 = LE lane 0 sign
-  x_sldi(dest, dest, 1);
-  as_or_(dest, dest, tmp);
+  // Same recipe as the other bitmask variants. ctl picks dword MSBs:
+  // BE bit 64 for lane 0, BE bit 0 for lane 1, plus 14 ignore-bytes.
+  int8_t ctl[16] = {64,    0,
+                    -128, -128, -128, -128, -128, -128, -128,
+                    -128, -128, -128, -128, -128, -128, -128};
+  loadConstantSimd128(SimdConstant::CreateX16(ctl), temp);
+  as_vbpermq(temp.encoding() & 31, src.encoding() & 31, temp.encoding() & 31);
+  as_mfvsrd(dest, temp);
 }
 
 void MacroAssembler::compareInt64x2(Assembler::Condition cond,
