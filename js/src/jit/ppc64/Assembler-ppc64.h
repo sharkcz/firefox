@@ -505,6 +505,10 @@ enum PPCOpcodes {
   PPC_fnmsub = 0xFC00003C,
   PPC_fmadd = 0xFC00003A,
   PPC_isel = 0x7C00001E,
+  // POWER10 (ISA 3.1). RT = (CR[BI]==1) ? 1 : 0. XO=384 at bits 21-30.
+  PPC_setbc = 0x7C000300,
+  // POWER10 (ISA 3.1). RT = (CR[BI]==0) ? 1 : 0. XO=416.
+  PPC_setbcr = 0x7C000340,
   PPC_lbarx = 0x7C000068,
   PPC_lbz = 0x88000000,
   PPC_lbzx = 0x7C0000AE,
@@ -1677,6 +1681,9 @@ class Assembler : public AssemblerShared {
   BufferOffset as_stwcx(Register rd, Register ra, Register rb);
 
   // Integer select.
+  // POWER10 (ISA 3.1). Set RT = 1/0 based on a CR bit.
+  BufferOffset as_setbc(Register rt, uint16_t bc, CRegisterID cr);
+  BufferOffset as_setbcr(Register rt, uint16_t bc, CRegisterID cr);
   BufferOffset as_isel(Register rt, Register ra, Register rb, uint16_t rc,
                        CRegisterID cr = cr0);
   BufferOffset as_isel0(Register rt, Register ra, Register rb, uint16_t rc,

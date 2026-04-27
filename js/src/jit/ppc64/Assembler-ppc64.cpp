@@ -1223,6 +1223,20 @@ BufferOffset Assembler::as_isel0(Register rt, Register ra, Register rb,
                    rb.code() << 11 | nbc << 6);
 }
 
+BufferOffset Assembler::as_setbc(Register rt, uint16_t bc, CRegisterID cr) {
+  spew("setbc\t%3s,cr%d:0x%02x", rt.name(), cr, bc);
+  MOZ_ASSERT((bc < 0x40) && ((bc & 0x0f) == 0x0c));
+  uint16_t nbc = (bc >> 4) + (cr << 2);
+  return writeInst(PPC_setbc | (rt.code() << 21) | (nbc << 16));
+}
+
+BufferOffset Assembler::as_setbcr(Register rt, uint16_t bc, CRegisterID cr) {
+  spew("setbcr\t%3s,cr%d:0x%02x", rt.name(), cr, bc);
+  MOZ_ASSERT((bc < 0x40) && ((bc & 0x0f) == 0x0c));
+  uint16_t nbc = (bc >> 4) + (cr << 2);
+  return writeInst(PPC_setbcr | (rt.code() << 21) | (nbc << 16));
+}
+
 // --- FP compare ---
 
 BufferOffset Assembler::as_fcmpo(CRegisterID cr, FloatRegister ra,

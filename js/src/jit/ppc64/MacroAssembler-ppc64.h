@@ -609,39 +609,55 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   }
 
   // Set dest = 1 if CR0 satisfies cond, else dest = 0.
-  // Uses isel: if CR bit set, pick ra; else pick rb. PPC's "RA-as-zero"
-  // rule only applies to RA, so the BranchOnClear path (where RA holds 0
-  // and RB holds 1) can drop the dest=0 load by encoding RA=r0.
+  // POWER10: setbc/setbcr (1 insn). P8/P9: isel-based path with the
+  // r0-as-zero trick on the BranchOnClear half.
   void ma_cmp_set(Register dest, Condition cond) {
+    uint32_t base = uint32_t(cond) & 0xff;
+    uint32_t setbase = (base & ~BranchOptionMask) | BranchOnSet;
+    if (HasPOWER10()) {
+      if ((base & BranchOptionMask) == BranchOnSet) {
+        as_setbc(dest, setbase, cr0);
+      } else {
+        as_setbcr(dest, setbase, cr0);
+      }
+      return;
+    }
     UseScratchRegisterScope temps(*this);
     Register scratch = temps.Acquire();
     xs_li(scratch, 1);
-    uint32_t base = uint32_t(cond) & 0xff;
-    uint32_t setbase = (base & ~BranchOptionMask) | BranchOnSet;
     if ((base & BranchOptionMask) == BranchOnSet) {
-      // RA=scratch(=1), RB must hold 0.
       xs_li(dest, 0);
       as_isel(dest, scratch, dest, setbase, cr0);
     } else {
-      // RA=0 (via r0 sentinel), RB=scratch(=1). 1 insn fewer than the
-      // BranchOnSet path.
       as_isel0(dest, r0, scratch, setbase, cr0);
     }
   }
 
   void ma_cmp_set_dbl(Register dest, DoubleCondition cond) {
-    UseScratchRegisterScope temps(*this);
-    Register scratch = temps.Acquire();
-    xs_li(scratch, 1);
     uint32_t base = uint32_t(cond) & 0xff;
     bool hasUnorderedFlag = uint32_t(cond) & DoubleConditionUnordered;
     uint32_t setbase = (base & ~BranchOptionMask) | BranchOnSet;
-    if ((base & BranchOptionMask) == BranchOnSet) {
-      xs_li(dest, 0);
-      as_isel(dest, scratch, dest, setbase, cr0);
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    if (HasPOWER10()) {
+      if ((base & BranchOptionMask) == BranchOnSet) {
+        as_setbc(dest, setbase, cr0);
+      } else {
+        as_setbcr(dest, setbase, cr0);
+      }
+      // Fixup paths below still need scratch=1 for the SO-isel.
+      if (hasUnorderedFlag || ((base & BranchOptionMask) != BranchOnSet &&
+                               cond != DoubleOrdered)) {
+        xs_li(scratch, 1);
+      }
     } else {
-      // r0-as-zero on RA: skip the dest=0 load.
-      as_isel0(dest, r0, scratch, setbase, cr0);
+      xs_li(scratch, 1);
+      if ((base & BranchOptionMask) == BranchOnSet) {
+        xs_li(dest, 0);
+        as_isel(dest, scratch, dest, setbase, cr0);
+      } else {
+        as_isel0(dest, r0, scratch, setbase, cr0);
+      }
     }
     if (hasUnorderedFlag) {
       // Condition includes unordered (NaN): force dest=1 when SO is set.

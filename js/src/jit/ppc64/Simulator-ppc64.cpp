@@ -2930,6 +2930,26 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       setCRField(bf, field);
       break;
     }
+    case 384:
+    case 416: {
+      // POWER10 setbc/setbcr: RT = (CR[BI]==N) ? 1 : 0
+      // BI at bits 11..15; xo=384 (setbc, N=1), xo=416 (setbcr, N=0).
+      uint32_t bi = instr->raValue();
+      uint32_t crField = bi / 4;
+      uint32_t crBit = bi % 4;
+      uint8_t crFieldVal = getCRField(crField);
+      bool bitSet;
+      switch (crBit) {
+        case 0: bitSet = (crFieldVal & kCRFieldLT) != 0; break;
+        case 1: bitSet = (crFieldVal & kCRFieldGT) != 0; break;
+        case 2: bitSet = (crFieldVal & kCRFieldEQ) != 0; break;
+        case 3: bitSet = (crFieldVal & kCRFieldSO) != 0; break;
+        default: bitSet = false; break;
+      }
+      bool want = (xo == 384) ? bitSet : !bitSet;
+      setRegister(rt, want ? 1 : 0);
+      break;
+    }
 
     // --- Indexed loads ---
     case 21: {
