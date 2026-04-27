@@ -5189,6 +5189,36 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       }
       setVRBytes(vrt, r); break;
 
+    // === POWER8+ vbpermq (XO=1356=0x54C): per-byte bit permute ===
+    // For each i in 0..15, take VRB BE-byte i (= sim b[15-i]); if its
+    // high bit is set, perm[i]=0; else perm[i] = bit at BE position
+    // (low 7 bits) of VRA. ISA says perm[0..15] go into VRT.dw[1] low
+    // 16 bits, but on real LE silicon the bitmap is observable in dw[0]
+    // low 16 bits — i.e., recoverable via mfvsrd. Match that observable
+    // behaviour: write the bitmap into sim bytes[8..9] (where mfvsrd
+    // reads dw[0] from), zero the rest.
+    case 1356: {
+      uint8_t perm[16];
+      for (int k = 0; k < 16; k++) {
+        uint8_t ctl = b[15 - k];
+        if (ctl & 0x80) {
+          perm[k] = 0;
+        } else {
+          int p = ctl & 0x7F;
+          int le_idx = 15 - (p / 8);
+          int bit_in_byte = 7 - (p % 8);
+          perm[k] = (a[le_idx] >> bit_in_byte) & 1;
+        }
+      }
+      uint8_t lo = 0, hi = 0;
+      for (int k = 0; k < 8; k++) hi = (hi << 1) | perm[k];
+      for (int k = 8; k < 16; k++) lo = (lo << 1) | perm[k];
+      for (int i = 0; i < 16; i++) r[i] = 0;
+      r[8] = lo;
+      r[9] = hi;
+      setVRBytes(vrt, r); break;
+    }
+
     // VA-form ops vmladduhm (XO=34), vsel (XO=42), vperm (XO=43) are
     // peeled off in the pre-dispatch above (see "VA-form pre-dispatch"
     // comment near the top of this function), since the 11-bit XO
