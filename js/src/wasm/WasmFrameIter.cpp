@@ -905,6 +905,16 @@ static void GenerateCallableEpilogue(MacroAssembler& masm, unsigned framePushed,
   masm.loadPtr(Address(StackPointer, Frame::returnAddressOffset()),
                js::jit::r0);
   masm.loadPtr(Address(StackPointer, Frame::callerFPOffset()), FramePointer);
+
+  // Fence the pool BEFORE capturing poppedFP. PoppedFP is a static 8
+  // (mtlr + addi); enterNoPool itself can emit insertNopFill() and a
+  // preemptive finishPool() at its top edge, so any leading insertions
+  // must land before poppedFP — not between poppedFP and *ret. A pool
+  // flush inside the 2-insn window would otherwise extend *ret - poppedFP
+  // and trip the post-condition assertion below. P9 routes FP constants
+  // through the pool so flushes are more frequent than on P8 (the
+  // assertion was historically silent on P8 but reproducible on P9 dbgopt).
+  masm.enterNoPool(2);
   poppedFP = masm.currentOffset();
 
   // Move RA into LR BEFORE popping the Frame. If the order were addi/mtlr,
@@ -917,6 +927,7 @@ static void GenerateCallableEpilogue(MacroAssembler& masm, unsigned framePushed,
   masm.xs_mtlr(js::jit::r0);
   masm.addToStackPtr(Imm32(sizeof(Frame)));
   *ret = masm.currentOffset();
+  masm.leaveNoPool();
   masm.as_blr();
 
 #elif defined(JS_CODEGEN_ARM64)

@@ -1402,6 +1402,12 @@ class Assembler : public AssemblerShared {
     MOZ_ASSERT(!isFinished);
     m_buffer.flushPool();
   }
+  // Inhibit pool flushes for the next maxInst instructions. Mirrors the
+  // ARM/ARM64 wrappers; lets shared code (e.g. WasmFrameIter epilogues
+  // that need static byte distances between currentOffset() captures)
+  // fence a small instruction window without reaching into m_buffer.
+  void enterNoPool(size_t maxInst) { m_buffer.enterNoPool(maxInst); }
+  void leaveNoPool() { m_buffer.leaveNoPool(); }
   void finish();
   bool appendRawCode(const uint8_t* code, size_t numBytes);
   bool reserve(size_t size);
