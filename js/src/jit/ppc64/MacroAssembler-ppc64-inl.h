@@ -2943,19 +2943,15 @@ FaultingCodeOffset MacroAssembler::storeFloat16(FloatRegister src,
                                                 const Address& dest,
                                                 Register temp) {
   MOZ_ASSERT(HasPOWER9());
-  // stxsihx writes the FP16 (sitting in dw0 low 16 bits of src) directly
-  // to memory in a single instruction — symmetric with lxsihzx.
-  Register addrReg = dest.base;
-  if (dest.offset != 0) {
-    if (is_intN(dest.offset, 16)) {
-      as_addi(temp, dest.base, dest.offset);
-    } else {
-      movePtr(ImmWord(dest.offset), temp);
-      as_add(temp, dest.base, temp);
-    }
-    addrReg = temp;
+  if (dest.offset == 0) {
+    return FaultingCodeOffset(as_stxsihx(src, r0, dest.base).getOffset());
   }
-  return FaultingCodeOffset(as_stxsihx(src, r0, addrReg).getOffset());
+  if (is_intN(dest.offset, 16)) {
+    as_addi(temp, dest.base, dest.offset);
+    return FaultingCodeOffset(as_stxsihx(src, r0, temp).getOffset());
+  }
+  movePtr(ImmWord(dest.offset), temp);
+  return FaultingCodeOffset(as_stxsihx(src, dest.base, temp).getOffset());
 }
 
 FaultingCodeOffset MacroAssembler::storeFloat16(FloatRegister src,

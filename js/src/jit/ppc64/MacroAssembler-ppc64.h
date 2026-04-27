@@ -246,17 +246,15 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   FaultingCodeOffset loadFloat16(const Address& addr, FloatRegister dest,
                                  Register temp) {
     MOZ_ASSERT(HasPOWER9());
-    Register addrReg = addr.base;
-    if (addr.offset != 0) {
-      if (is_intN(addr.offset, 16)) {
-        as_addi(temp, addr.base, addr.offset);
-      } else {
-        movePtr(ImmWord(addr.offset), temp);
-        as_add(temp, addr.base, temp);
-      }
-      addrReg = temp;
+    if (addr.offset == 0) {
+      return FaultingCodeOffset(as_lxsihzx(dest, r0, addr.base).getOffset());
     }
-    return FaultingCodeOffset(as_lxsihzx(dest, r0, addrReg).getOffset());
+    if (is_intN(addr.offset, 16)) {
+      as_addi(temp, addr.base, addr.offset);
+      return FaultingCodeOffset(as_lxsihzx(dest, r0, temp).getOffset());
+    }
+    movePtr(ImmWord(addr.offset), temp);
+    return FaultingCodeOffset(as_lxsihzx(dest, addr.base, temp).getOffset());
   }
   FaultingCodeOffset loadFloat16(const BaseIndex& src, FloatRegister dest,
                                  Register temp) {
