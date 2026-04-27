@@ -3379,6 +3379,22 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       memcpy(reinterpret_cast<void*>(ea), buf, 16);
       break;
     }
+    case 813: {
+      // lxsihzx XT, RA, RB: P9 (ISA 3.0). Load halfword to VSR & zero,
+      // indexed. MEM(EA, 2) (LE-natural halfword) is placed in dw[0]
+      // low 16 bits; the rest of the VSR is zeroed. In sim LE-byte
+      // storage, that is bytes[8..9] (low byte at bytes[8]).
+      uint64_t ea = XFormEA(this, instr);
+      if (handleWasmSegFault(ea, 2)) break;
+      int xt = int(instr->rtValue() | (instr->bit(0) << 5));
+      uint16_t halfword = readH(ea, instr);
+      uint8_t buf[16];
+      memset(buf, 0, 16);
+      buf[8] = (uint8_t)(halfword & 0xFF);
+      buf[9] = (uint8_t)((halfword >> 8) & 0xFF);
+      setVSR128(xt, buf);
+      break;
+    }
     case 844: {
       // lxvd2x: XT = MEM((RA|0)+RB, 16) with BE-DW byte ordering.
       // Memory bytes 0-7 land in BE-DW0 (= LE bytes 8-15); memory

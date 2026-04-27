@@ -239,34 +239,29 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   }
   void convertUInt64ToDouble(Register src, FloatRegister dest);
 
-  // POWER9 FP16 load: 16-bit zero-extend into temp, mtvsrwz to dest.
-  // mtvsrwz zeros dw0 word 0 and copies temp's low 32 to dw0 word 1; since
-  // lhz already zero-extends to 64 bits, dw0 lands as 0x...0000_HHHH.
+  // POWER9 FP16 load: lxsihzx writes the 2 memory bytes directly into
+  // dw[0] low 16 bits with the rest zeroed — matching the layout that
+  // xscvhpdp expects, in a single instruction.
   FaultingCodeOffset loadFloat16(const Address& addr, FloatRegister dest,
                                  Register temp) {
     MOZ_ASSERT(HasPOWER9());
-    FaultingCodeOffset fco;
-    if (is_intN(addr.offset, 16)) {
-      fco = FaultingCodeOffset(as_lhz(temp, addr.base, addr.offset).getOffset());
-    } else {
-      UseScratchRegisterScope temps(*this);
-      Register scratch = temps.Acquire();
-      movePtr(ImmWord(addr.offset), scratch);
-      fco = FaultingCodeOffset(as_lhzx(temp, addr.base, scratch).getOffset());
+    Register addrReg = addr.base;
+    if (addr.offset != 0) {
+      if (is_intN(addr.offset, 16)) {
+        as_addi(temp, addr.base, addr.offset);
+      } else {
+        movePtr(ImmWord(addr.offset), temp);
+        as_add(temp, addr.base, temp);
+      }
+      addrReg = temp;
     }
-    as_mtvsrwz(dest, temp);
-    return fco;
+    return FaultingCodeOffset(as_lxsihzx(dest, r0, addrReg).getOffset());
   }
   FaultingCodeOffset loadFloat16(const BaseIndex& src, FloatRegister dest,
                                  Register temp) {
     MOZ_ASSERT(HasPOWER9());
-    UseScratchRegisterScope temps(*this);
-    Register scratch = temps.Acquire();
-    computeEffectiveAddress(src, scratch);
-    FaultingCodeOffset fco =
-        FaultingCodeOffset(as_lhz(temp, scratch, 0).getOffset());
-    as_mtvsrwz(dest, temp);
-    return fco;
+    computeEffectiveAddress(src, temp);
+    return FaultingCodeOffset(as_lxsihzx(dest, r0, temp).getOffset());
   }
 
   // ===============================================================
