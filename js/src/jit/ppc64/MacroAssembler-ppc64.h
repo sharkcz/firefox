@@ -225,10 +225,8 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     bind(&notNaN);
   }
   void convertInt32ToFloat32(Register src, FloatRegister dest) {
-    UseScratchRegisterScope temps(*this);
-    Register scratch = temps.Acquire();
-    as_extsw(scratch, src);
-    as_mtvsrd(dest, scratch);
+    // mtvsrwa + fcfids; same recipe as convertInt32ToDouble(Register).
+    as_mtvsrwa(dest, src);
     as_fcfids(dest, dest);
   }
   void convertInt32ToFloat32(const Address& src, FloatRegister dest) {
