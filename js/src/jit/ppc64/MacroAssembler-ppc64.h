@@ -206,23 +206,14 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   void convertFloat32ToInt32(FloatRegister src, Register dest, Label* fail,
                              bool negativeZeroCheck = true);
   void convertFloat32ToDouble(FloatRegister src, FloatRegister dest) {
-    // PPC FPRs always hold double-precision values internally, so a
-    // single-to-double "promotion" is normally a no-op. However,
-    // signaling NaNs (sNaN) must be quieted: the wasm spec requires
-    // f64.promote_f32 of any NaN to produce an arithmetic NaN (quiet bit
-    // set), and other architectures' fcvt instructions do this implicitly.
-    // PPC64's xscvspdpn preserves sNaN payloads, so we must canonicalize.
-    if (src != dest) {
-      as_fmr(dest, src);
-    }
-    Label notNaN;
-    as_fcmpu(dest, dest);
-    ma_b(DoubleOrdered, &notNaN);
-    UseScratchRegisterScope temps(*this);
-    Register scratch = temps.Acquire();
-    movePtr(ImmWord(0x7FF8000000000000ULL), scratch);
-    as_mtvsrd(dest, scratch);
-    bind(&notNaN);
+    // PPC64 FPRs hold every FP32 value in its FP64-equivalent representation,
+    // so f64.promote_f32 is conceptually a no-op except that wasm requires
+    // sNaN inputs to be quieted. frsp (Round to Single-Precision) is the
+    // identity for SP-representable inputs but applies IEEE NaN-quieting as
+    // a side effect, replacing the prior fmr + fcmpu + branch + canonical-
+    // NaN-load (5+ insns + scratch GPR) with a single instruction. Result
+    // matches what x86 vcvtss2sd / ARM fcvt produce.
+    as_frsp(dest, src);
   }
   void convertInt32ToFloat32(Register src, FloatRegister dest) {
     // mtvsrwa + fcfids; same recipe as convertInt32ToDouble(Register).
