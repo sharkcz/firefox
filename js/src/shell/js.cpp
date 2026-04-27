@@ -7895,11 +7895,6 @@ static void SingleStepCallback(void* arg, jit::Simulator* sim, void* pc) {
   state.fp = (void*)sim->getRegister(jit::Simulator::fp);
   // see WasmTailCallFPScratchReg and CollapseWasmFrameFast
   state.tempFP = (void*)sim->getRegister(jit::Simulator::t3);
-#  elif defined(JS_SIMULATOR_RISCV64)
-  state.sp = (void*)sim->getRegister(jit::Simulator::sp);
-  state.lr = (void*)sim->getRegister(jit::Simulator::ra);
-  state.fp = (void*)sim->getRegister(jit::Simulator::fp);
-  state.tempFP = (void*)sim->getRegister(jit::Simulator::t4);
 #  elif defined(JS_SIMULATOR_PPC64)
   state.sp = (void*)sim->getRegister(jit::Simulator::sp);
   state.lr = (void*)sim->getLR();
