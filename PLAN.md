@@ -16,7 +16,7 @@
 | Suite | POWER9 | POWER8 (forced) |
 |---|---|---|
 | Release (GCC), full jit-tests | PASSED ALL | PASSED ALL |
-| `wasm/` (`--jitflags=ion`), 6080 tests | PASSED ALL | PASSED ALL |
+| `wasm/` (`--jitflags=ion`), 6090 tests | PASSED ALL | PASSED ALL |
 | `wasm/js-promise-integration/`, 42 tests | PASSED ALL | PASSED ALL |
 | `wasm/simd`, 191 tests | PASSED ALL | PASSED ALL |
 | Full `jstests` (JSPI on) | 54,398 / 54,398 | 54,398 / 54,398 |
