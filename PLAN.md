@@ -26,7 +26,18 @@
 
 **Browser (POWER9):** JetStream 3.0 browser = 37.05 pts. SM-shell JetStream = 36.82 pts (P9) / 35.50 pts (P8 forced). The ~3.6 % gap is the `min/maxDouble` fallback, rem/mod fallback, and a few P8-slower SIMD paths. Speedometer 3.1, Google Maps, Google Earth all run to completion.
 
-**Known pre-existing failure:** `gc/oomInRegExp2.js` under Ion (`--baseline-eager`/`--ion-eager`) — PPC64-specific double-free in BaselineCompile teardown under OOM simulation. Exists at every checkpoint; production paths unaffected. **Deferred.**
+**Known pre-existing PPC64-P9-dbgopt failures (under `--jitflags=all`):**
+
+Five tests fail deterministically (10/10 runs) on `obj-sm-dbgopt` POWER9 default; pass 10/10 under `MOZ_PPC64_FORCE_POWER8=1` AND on native ARM64 dbgopt with same flags. Production paths unaffected (these all need debug builds + aggressive jitflags + simulated OOM/range stress). Two distinct root causes:
+
+| Test (variant) | Symptom | Root cause | Status |
+|---|---|---|---|
+| `asm.js/testBullet.js --asmjs` | `PoppedFP == *ret - poppedFP` assert at WasmFrameIter.cpp | Pool flush in callable epilogue between `poppedFP` and `*ret` capture | **FIXED** (commit `f46c237eaf60`, `enterNoPool` fence) |
+| `gc/oomInRegExp2.js` (Ion) | Double-free at BaselineCompile teardown | PPC64-specific Assembler/buffer destructor heap corruption under simulated OOM | Open — same root cause as the three below |
+| `promise/unhandled-rejections-oom.js` (3 variants: `--baseline-eager`, `--ion-eager+aggressive`, `--ion-eager+more-compartments`) | `double free or corruption` / `malloc(): invalid size` | Same as `gc/oomInRegExp2.js` — verified by gdb backtrace ending in `~AssemblerBuffer` → `~Vector` → `_int_free_merge_chunk` from `BaselineCompile` | Open |
+| `large-arraybuffers/jit-bounds-checks.js --ion-eager --ion-check-range-analysis ...` | SIGSEGV at `lwa` from address `0x143_9FAC50` | JIT loads from a fabricated absolute address that doesn't correspond to any live runtime field. Smells like a 32-bit PPC64 op leaving garbage in the high half (cf. `feedback_compareExchange_sign_extend.md`) — pattern is `0x100000000 \| 0x439FAC50`. Source-side caller not yet identified. | Open — see "Open Opportunities" below |
+
+The OOM-cluster bug surfaces as deterministic heap corruption when an Assembler is destroyed while OOM is being simulated inside `BaselineCompile`. Three concurrent jitflag variants of the same `oomTest` produce identical-shape backtraces, so it's one bug, not three.
 
 **Post-merge clean rebuild status:** jit-test 13626/13626 PASS, wasm/ subset 5201/5201 PASS, identical on POWER9 default and `MOZ_PPC64_FORCE_POWER8=1`. (See `feedback_clean_rebuild_after_merge.md` for the 2026-04-26 stale-binary lesson and `feedback_obj_dir_pieces.md` for the obj-dir mozconfig caveat.)
 
@@ -57,15 +68,17 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
 
 1. **Compare-exchange-fail-path reservation leak** (PR Review MED). Three workarounds evaluated; all pessimise the success path. Hazard is narrow per ISA.
 2. **`EmitCallIC` uses `R2.scratchReg()`** — plausibly safe per IC convention, needs deeper audit.
-3. **Audit items with no observed miscompile** — `cmp8Set`/`cmp16Set` Eq/NEq style, `branchTruncateFloat32MaybeModUint32` fallible behaviour, `mulHighUnsigned32`/`lshiftPtr`/`rshiftPtr` extension/mask. (Note: `compareExchange` sign-extend is canonical PPC64 behaviour per `feedback_compareExchange_sign_extend.md` — not part of this list.)
-4. **POWER10 hardware validation** — `HasPOWER10()` + emitters (`paddi`/`pld`/`plxv`/`plfd`/`plfs`) + JIT call sites are shipped and exercised end-to-end under `obj-sim-ppc64` with `MOZ_PPC64_FORCE_POWER10=1`. Real-silicon validation still blocked on hardware access. See "POWER10 prefix-instruction work" below.
-5. **POWER8 hardware acquisition** or QEMU-power8 CI — closes the `MOZ_PPC64_FORCE_POWER8=1` test gap.
-6. **Sim coverage gap for POWER9 codegen** — `obj-sim-ppc64` validates P8 fallbacks only; flipping `sPOWER9Detected=true` under sim trips ~40 wasm/simd tests on undecoded P9 instructions. Surfaced 2026-04-27 by the initial `MOZ_PPC64_FORCE_POWER10` cascade. Workaround: env var only sets P10, not P9. Closing this would let us validate the P9 codegen path under sim.
-7. **Upstream submission** — squash commits into reviewable patch series.
-8. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
-9. **POWER9 vector FP16 paths** — scalar `xscvdphp`/`xscvhpdp` shipped (commit `771f4502ccdd`); vector `xvcvsphp`/`xvcvhpsp` still unused. Wasm SIMD has no FP16 ops today; revisit if/when the spec adds them.
-10. **POWER10 single-insn bitmask collapse** — DONE for all four lane widths, with uniform shape on both paths: `HasPOWER10()` → `vextract{b,h,w,d}m` (1 insn); else `loadConstantSimd128 + vbpermq + mfvsrd` (4 insns). Commits `716afb91fe80` (i8x16, also lands emitters + sim decoder), `974f3869c98c` (i16x8), `0e30e4638855` (i32x4), `3565bc8d34cb` (i64x2 P10 gate), `bd1088a41f99` (i64x2 fallback migration to vbpermq). All four validated under `obj-sim-ppc64 MOZ_PPC64_FORCE_POWER10=1` and on real POWER9 silicon (fallback path). Sim vbpermq regression fix: commit `69466410cce4`.
-11. **Patchable load64 stanza LR-clobber removal** — DONE on POWER9+ via
+3. **Audit items with no observed miscompile** — `cmp8Set`/`cmp16Set` Eq/NEq style, `branchTruncateFloat32MaybeModUint32` fallible behaviour, `mulHighUnsigned32`/`lshiftPtr`/`rshiftPtr` extension/mask. (Note: `compareExchange` sign-extend is canonical PPC64 behaviour per `feedback_compareExchange_sign_extend.md` — not part of this list.) **The `large-arraybuffers/jit-bounds-checks.js --ion-check-range-analysis` SIGSEGV (see Status section) is most likely a manifestation of one of these — the load address `0x143_9FAC50 = 0x100000000 | 0x439FAC50` has the shape "low 32 bits from one source, stray '1' from another" that matches a 32-bit op leaving garbage in the high half. The exact PPC64 codegen helper hasn't been pinpointed yet (active investigation).**
+
+4. **PPC64 BaselineCompile teardown heap corruption under simulated OOM** — fires in `~AssemblerBuffer` → `~Vector<uint8_t>` → `_int_free_merge_chunk`. Reproducible via `oomTest(..., {keepFailing: true})` (`promise/unhandled-rejections-oom.js`) AND `gc/oomInRegExp2.js`. Same backtrace shape on three different jitflag variants → one bug, not three. Likely a missed bookkeeping path on a fallible `Vector::infallibleAppend` after a fallible append failed, or pool-entry handling that survives the fail-fast path leaving inconsistent state. Production paths unaffected (real JIT compiles either succeed cleanly or fail-clean — no `keepFailing` simulation).
+5. **POWER10 hardware validation** — `HasPOWER10()` + emitters (`paddi`/`pld`/`plxv`/`plfd`/`plfs`) + JIT call sites are shipped and exercised end-to-end under `obj-sim-ppc64` with `MOZ_PPC64_FORCE_POWER10=1`. Real-silicon validation still blocked on hardware access. See "POWER10 prefix-instruction work" below.
+6. **POWER8 hardware acquisition** or QEMU-power8 CI — closes the `MOZ_PPC64_FORCE_POWER8=1` test gap.
+7. **Sim coverage gap for POWER9 codegen** — `obj-sim-ppc64` validates P8 fallbacks only; flipping `sPOWER9Detected=true` under sim trips ~40 wasm/simd tests on undecoded P9 instructions. Surfaced 2026-04-27 by the initial `MOZ_PPC64_FORCE_POWER10` cascade. Workaround: env var only sets P10, not P9. Closing this would let us validate the P9 codegen path under sim.
+8. **Upstream submission** — squash commits into reviewable patch series.
+9. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
+10. **POWER9 vector FP16 paths** — scalar `xscvdphp`/`xscvhpdp` shipped (commit `771f4502ccdd`); vector `xvcvsphp`/`xvcvhpsp` still unused. Wasm SIMD has no FP16 ops today; revisit if/when the spec adds them.
+11. **POWER10 single-insn bitmask collapse** — DONE for all four lane widths, with uniform shape on both paths: `HasPOWER10()` → `vextract{b,h,w,d}m` (1 insn); else `loadConstantSimd128 + vbpermq + mfvsrd` (4 insns). Commits `716afb91fe80` (i8x16, also lands emitters + sim decoder), `974f3869c98c` (i16x8), `0e30e4638855` (i32x4), `3565bc8d34cb` (i64x2 P10 gate), `bd1088a41f99` (i64x2 fallback migration to vbpermq). All four validated under `obj-sim-ppc64 MOZ_PPC64_FORCE_POWER10=1` and on real POWER9 silicon (fallback path). Sim vbpermq regression fix: commit `69466410cce4`.
+12. **Patchable load64 stanza LR-clobber removal** — DONE on POWER9+ via
     `addpcis` instead of POWER10 `pld`. Cross-checking against the ISA found
     that `addpcis + ld + b` (3 dynamic insns, 2 dynamic loads) on P9+ wins
     over both the original P8 `mflr/bcl/mflr/mtlr/ld/b` (6 insns + LR
