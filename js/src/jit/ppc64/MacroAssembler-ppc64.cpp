@@ -1110,8 +1110,15 @@ void MacroAssembler::patchCall(uint32_t callerOffset, uint32_t calleeOffset) {
 void MacroAssembler::patchFarJump(CodeOffset farJump, uint32_t targetOffset) {
   Instruction* inst =
       (Instruction*)m_buffer.getInst(BufferOffset(farJump.offset()));
-  // Extract the register from inst[2] (mflr rD) at bits 21-25.
-  Register reg = Register::FromCode((inst[2].encode() >> 21) & 0x1f);
+  // Extract the destination register from the existing stanza. Both shapes
+  // encode rD at LE bits [21..25] of their first "register-touching" slot:
+  // P8 = mflr rD at [2], P9+ = addpcis rD at [0]. Major opcode of slot [0]
+  // distinguishes (31 = mfspr, 19 = addpcis).
+  uint32_t i0 = inst[0].encode();
+  uint32_t regCode = (((i0 >> 26) & 0x3f) == 19)
+                         ? ((i0 >> 21) & 0x1f)
+                         : ((inst[2].encode() >> 21) & 0x1f);
+  Register reg = Register::FromCode(regCode);
   WriteLoad64Instructions(inst, reg, LabelBase::INVALID_OFFSET);
   addLongJump(BufferOffset(farJump.offset()), BufferOffset(targetOffset));
 }

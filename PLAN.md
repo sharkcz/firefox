@@ -65,7 +65,42 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
 8. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
 9. **POWER9 vector FP16 paths** — scalar `xscvdphp`/`xscvhpdp` shipped (commit `771f4502ccdd`); vector `xvcvsphp`/`xvcvhpsp` still unused. Wasm SIMD has no FP16 ops today; revisit if/when the spec adds them.
 10. **POWER10 single-insn bitmask collapse** — DONE for all four lane widths, with uniform shape on both paths: `HasPOWER10()` → `vextract{b,h,w,d}m` (1 insn); else `loadConstantSimd128 + vbpermq + mfvsrd` (4 insns). Commits `716afb91fe80` (i8x16, also lands emitters + sim decoder), `974f3869c98c` (i16x8), `0e30e4638855` (i32x4), `3565bc8d34cb` (i64x2 P10 gate), `bd1088a41f99` (i64x2 fallback migration to vbpermq). All four validated under `obj-sim-ppc64 MOZ_PPC64_FORCE_POWER10=1` and on real POWER9 silicon (fallback path). Sim vbpermq regression fix: commit `69466410cce4`.
-11. **POWER10 patchable load64 stanza shrink (`mov(CodeLabel*, Register)`)** — current stanza is 8 instruction slots (`mflr r0; bcl; mflr rD; mtlr r0; ld rD,16(rD); b; .quad`). On POWER10 this collapses to 4 slots: `pld rD, +8, R=1` (PC-relative load doubleword, 2 prefixed slots) + inline `.quad` (2 slots). Side benefit: eliminates the `bcl + mflr + mtlr` LR-clobber that risks RAS-predictor thrash (see PLAN.md note about the loadConstantDouble RAS lesson). **Why deferred:** stanza size is interlocked with `kNoPoolPatchableBranchInsns = kNoPoolLoad64StanzaInsns + 2`, so going to a per-arch variable budget requires updating long-branch resolvers and the patcher (`WriteLoad64Instructions` / `UpdateLoad64Value`) to handle two distinct shapes. Call-site frequency is low (trampolines and one-time patchable code, not hot JS/wasm execution), so the cost/benefit is weaker than other shipped P10 wins. Real-silicon validation also matters here for RAS-interaction confirmation.
+11. **Patchable load64 stanza LR-clobber removal** — DONE on POWER9+ via
+    `addpcis` instead of POWER10 `pld`. Cross-checking against the ISA found
+    that `addpcis + ld + b` (3 dynamic insns, 2 dynamic loads) on P9+ wins
+    over both the original P8 `mflr/bcl/mflr/mtlr/ld/b` (6 insns + LR
+    clobber + RAS thrash) AND the originally-planned P10 `pld + .quad`
+    shrink. Reasons P9 addpcis is preferred over P10 pld:
+    - **Broader applicability:** P9+ vs P10+. Every PPC64 box we ship to
+      gets the win; P10 silicon validation is still gated on hardware.
+    - **No 64-byte boundary rule:** `pld`'s prefix-suffix-must-stay-in-the-
+      same-64-byte-block rule (ISA 3.1 §1.6.4) interacts badly with the
+      JitCode allocator's 16-byte alignment — emit-time stanzas can't
+      predict runtime alignment, so P10 pld would need either a ~6 %
+      runtime-aware fallback path or a CodeAlignment bump to 64. addpcis
+      is a regular 4-byte instruction with no boundary rule.
+    - **Same in-memory size:** keeping the 8-slot footprint avoids the
+      `kNoPoolPatchableBranchInsns = kNoPoolLoad64StanzaInsns + 2` interlock
+      problem that was the original deferral reason.
+    - **Same LR-clobber elimination:** addpcis is a pure ALU op — no LR
+      mutation, no RAS push. The "loadConstantDouble RAS lesson" (PLAN.md
+      "Constant-pool and FP-constant path") is the same lesson that drives
+      this win.
+
+    Stanza shapes (both shapes share `.quad` at slots [6..7] so
+    `ExtractLoad64Value` / `UpdateLoad64Value` are byte-identical):
+    - **POWER9+ (preferred):** `addpcis rD,0; ld rD,20(rD); b .+24; nop;
+      nop; nop; .quad`
+    - **POWER8 (fallback):** existing `mflr r0; bcl; mflr rD; mtlr r0; ld
+      rD,16(rD); b; .quad`
+
+    Distinguished at patch time by `inst[0]`'s major opcode (31 = mfspr/P8
+    vs 19 = addpcis/P9+); the four shape-aware patcher consumers
+    (`WriteLoad64Instructions`, `UpdateLoad64Value`, `ToggleCall`,
+    `Assembler::bind`'s pre-existing-stanza check, `MacroAssembler::patchFarJump`)
+    handle both shapes. Verified on POWER9 silicon (192.168.1.247): wasm
+    jit-test 6177/6177 PASS on default, 6177/6177 PASS on
+    `MOZ_PPC64_FORCE_POWER8=1`.
 
 ### External (non-JIT) issues affecting PPC64
 

@@ -2178,6 +2178,11 @@ void Assembler::as_break(uint32_t code) {
 // Label binding, retarget, and code label processing.
 // ========================================================================
 
+// Forward-declared shape helpers; full definitions and the layout
+// commentary live with the WriteLoad64Instructions section below.
+static bool IsAddpcisLoad64Stanza(uint32_t enc0);
+static uint8_t Load64StanzaDestReg(Instruction* inst0);
+
 InstImm Assembler::invertBranch(InstImm branch, BOffImm16 skipOffset) {
   // Flip the BO condition-true/condition-false bit (bit 24).
   uint32_t data = branch.encode();
@@ -2191,8 +2196,12 @@ void Assembler::bind(InstImm* inst, uintptr_t branch, uintptr_t target) {
   intptr_t offset = target - branch;
   Instruction* i0 = (Instruction*)inst;
 
-  if (i0->next()->encode() == PPC_bcl_always_plus4) {
-    // Pre-existing long stanza (load64 literal pool, bcl marker at [1]).
+  if (i0->next()->encode() == PPC_bcl_always_plus4 ||
+      IsAddpcisLoad64Stanza(i0->encode())) {
+    // Pre-existing long stanza, either P8 (mflr + bcl marker at [1]) or
+    // P9+ (addpcis at [0]; major opcode 19). Either way, just register
+    // the long jump — the stanza's .quad at [6..7] gets patched later
+    // via UpdateLoad64Value.
     addLongJump(BufferOffset(branch), BufferOffset(target));
     return;
   }
@@ -2626,6 +2635,43 @@ void Assembler::PatchShortRangeBranchToVeneer(PPCBuffer*, unsigned rangeIdx,
   MOZ_CRASH("PatchShortRangeBranchToVeneer: should not be called");
 }
 
+// Two stanza shapes share the same 8-slot footprint and the same .quad
+// location at slots [6..7] (so ExtractLoad64Value / UpdateLoad64Value are
+// shape-agnostic):
+//
+//   POWER8 (no addpcis):
+//     [0] mflr r0
+//     [1] bcl 20,0,.+4         (LR := pc of [2])
+//     [2] mflr rD
+//     [3] mtlr r0
+//     [4] ld rD, 16(rD)
+//     [5] b .+12
+//     [6..7] .quad VALUE
+//
+//   POWER9+ (addpcis):
+//     [0] addpcis rD, 0        (rD := NIA = pc of [1])
+//     [1] ld rD, 20(rD)        (rD := mem[pc_of_[1] + 20] = mem[slot[6]])
+//     [2] b .+24
+//     [3..5] NOP, NOP, NOP
+//     [6..7] .quad VALUE
+//
+// The P9+ form drops the bcl/mflr/mtlr LR-bounce (no RAS thrash) and runs
+// 2 dynamic insns instead of 6. Distinguished at patch time by inst[0]'s
+// major opcode: 31 = mfspr (P8) vs 19 = addpcis (P9+).
+static bool IsAddpcisLoad64Stanza(uint32_t enc0) {
+  return ((enc0 >> 26) & 0x3f) == 19;
+}
+
+// Extract the destination register from a load64 stanza in either shape.
+// P8 stores rD in `mflr rD` at slot [2]; P9+ stores rD in `addpcis rD, 0`
+// at slot [0]. Both encode RT at LE bits [21..25].
+static uint8_t Load64StanzaDestReg(Instruction* inst0) {
+  if (IsAddpcisLoad64Stanza(inst0->encode())) {
+    return (inst0[0].encode() >> 21) & 0x1f;
+  }
+  return (inst0[2].encode() >> 21) & 0x1f;
+}
+
 /* static */
 void Assembler::WriteLoad64Instructions(Instruction* inst0, Register reg,
                                         uint64_t value) {
@@ -2634,30 +2680,44 @@ void Assembler::WriteLoad64Instructions(Instruction* inst0, Register reg,
   Instruction* i3 = i2->next();
   Instruction* i4 = i3->next();
   Instruction* i5 = i4->next();
-
-  // [0] mflr r0
-  inst0->setData(PPC_mfspr | (r0.code() << 21) | PPC_SPR(spr_lr));
-  // [1] bcl 20,0,.+4
-  i1->setData(PPC_bcl_always_plus4);
-  // [2] mflr rD
-  i2->setData(PPC_mfspr | (reg.code() << 21) | PPC_SPR(spr_lr));
-  // [3] mtlr r0
-  i3->setData(PPC_mtspr | (r0.code() << 21) | PPC_SPR(spr_lr));
-  // [4] ld rD, 16(rD)
-  i4->setData(PPC_ld | (reg.code() << 21) | (reg.code() << 16) | 16);
-  // [5] b .+12
-  i5->setData(PPC_b | (12 & 0x03FFFFFC));
-
-  // [6..7] .quad VALUE (store as two 32-bit words, little-endian order)
   Instruction* i6 = i5->next();
-  i6->setData((uint32_t)(value & 0xFFFFFFFF));  // low 32 at lower addr
   Instruction* i7 = i6->next();
-  i7->setData((uint32_t)(value >> 32));  // high 32 at higher addr
+
+  if (HasPOWER9()) {
+    // [0] addpcis rD, 0   (DX-form: opcode=19, XO=2, all D fields = 0)
+    inst0->setData(0x4C000004u | (uint32_t(reg.code()) << 21));
+    // [1] ld rD, 20(rD)   (rD := *(slot[1] + 20) = *(slot[6]) = .quad)
+    i1->setData(PPC_ld | (uint32_t(reg.code()) << 21) |
+                (uint32_t(reg.code()) << 16) | 20);
+    // [2] b .+24          (skip slots [3..7] to land at slot [8])
+    i2->setData(PPC_b | (24 & 0x03FFFFFC));
+    // [3..5] NOP filler — unreachable but kept aligned for the patcher.
+    i3->setData(NopInst);
+    i4->setData(NopInst);
+    i5->setData(NopInst);
+  } else {
+    // [0] mflr r0
+    inst0->setData(PPC_mfspr | (r0.code() << 21) | PPC_SPR(spr_lr));
+    // [1] bcl 20,0,.+4
+    i1->setData(PPC_bcl_always_plus4);
+    // [2] mflr rD
+    i2->setData(PPC_mfspr | (reg.code() << 21) | PPC_SPR(spr_lr));
+    // [3] mtlr r0
+    i3->setData(PPC_mtspr | (r0.code() << 21) | PPC_SPR(spr_lr));
+    // [4] ld rD, 16(rD)
+    i4->setData(PPC_ld | (reg.code() << 21) | (reg.code() << 16) | 16);
+    // [5] b .+12
+    i5->setData(PPC_b | (12 & 0x03FFFFFC));
+  }
+
+  // [6..7] .quad VALUE (low 32 at lower addr, high 32 at higher addr).
+  i6->setData((uint32_t)(value & 0xFFFFFFFF));
+  i7->setData((uint32_t)(value >> 32));
 }
 
 /* static */
 uint64_t Assembler::ExtractLoad64Value(Instruction* inst0) {
-  // The 8-byte value is at inst0[6..7].
+  // The 8-byte value is at inst0[6..7] in both shapes.
   Instruction* i6 = inst0 + 6;
   Instruction* i7 = inst0 + 7;
 
@@ -2668,13 +2728,13 @@ uint64_t Assembler::ExtractLoad64Value(Instruction* inst0) {
 
 /* static */
 void Assembler::UpdateLoad64Value(Instruction* inst0, uint64_t value) {
-  // Verify inst0 is actually the start of a load64 stanza.
-  // [0] must be mflr r0 = PPC_mfspr | (r0 << 21) | PPC_SPR(spr_lr)
-  // [1] must be bcl 20,lt,$+4 (the PPC_bcl_always_plus4 encoding).
-  MOZ_ASSERT(inst0[1].encode() == PPC_bcl_always_plus4,
+  // Sanity-check that inst0 is the start of a load64 stanza in either shape.
+  // P8: inst0[1] == bcl 20,0,.+4. P9+: inst0[0] is addpcis (major opcode 19).
+  MOZ_ASSERT(inst0[1].encode() == PPC_bcl_always_plus4 ||
+                 IsAddpcisLoad64Stanza(inst0->encode()),
              "UpdateLoad64Value: inst0 is not a load64 stanza");
 
-  // Just write the 8-byte data at inst0[6..7].
+  // .quad lives at inst0[6..7] in both shapes.
   Instruction* i6 = inst0 + 6;
   Instruction* i7 = inst0 + 7;
 
@@ -2733,23 +2793,27 @@ void Assembler::PatchDataWithValueCheck(CodeLocationLabel label,
 // ToggleCall toggles the call portion of a toggledCall stanza.
 // Layout: 8 load64 instructions + mtctr + bctrl (10 total).
 // We toggle the last two instructions (mtctr/bctrl vs nop/nop).
-// The register is extracted from inst[2] (mflr rD) at bits 21-25.
+// The destination register is extracted via Load64StanzaDestReg, which
+// handles both the P8 (mflr-rD at slot [2]) and P9+ (addpcis-rD at slot
+// [0]) shapes.
 
 /* static */
 void Assembler::ToggleCall(CodeLocationLabel inst_, bool enabled) {
-  DebugOnly<Instruction*> i0 = (Instruction*)inst_.raw();
-  Instruction* i2 = (Instruction*)(inst_.raw() + 2 * sizeof(uint32_t));
+  Instruction* i0 = (Instruction*)inst_.raw();
   Instruction* i8 = (Instruction*)(inst_.raw() + 8 * sizeof(uint32_t));
   Instruction* i9 = (Instruction*)(inst_.raw() + 9 * sizeof(uint32_t));
 
-  MOZ_ASSERT(i0->encode() == (PPC_mfspr | (r0.code() << 21) | PPC_SPR(spr_lr)));
+  // Accept either P8 stanza (mflr r0 at slot [0]) or P9+ stanza (addpcis at
+  // slot [0]; major opcode 19).
+  MOZ_ASSERT(i0->encode() == (PPC_mfspr | (r0.code() << 21) | PPC_SPR(spr_lr)) ||
+                 IsAddpcisLoad64Stanza(i0->encode()));
 
   // ToggleCall is idempotent across the same `enabled` value: re-enabling
   // an already-enabled site (or re-disabling a disabled one) is a no-op.
   // Mozilla's debugger machinery may legitimately toggle the same call site
   // multiple times in the same direction (e.g. setting both a breakpoint
   // and a frame.onStep on the same script).
-  Register scratch = Register::FromCode((i2->encode() >> 21) & 0x1f);
+  Register scratch = Register::FromCode(Load64StanzaDestReg(i0));
   uint32_t mtctr = PPC_mtspr | (scratch.code() << 21) | PPC_SPR(spr_ctr);
   uint32_t bctrl = (uint32_t)PPC_bctr | (uint32_t)LinkB;
   if (enabled) {

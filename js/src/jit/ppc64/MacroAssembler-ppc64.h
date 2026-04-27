@@ -31,8 +31,13 @@ inline bool is_uintN(uint64_t x, unsigned n) {
 // the emitting call site for the exact layout.
 //
 // kNoPoolLoad64StanzaInsns (8): emitLoad64Stanza body — 8 NOPs that
-//   WriteLoad64Instructions later overwrites in place with the 5-insn
-//   lis/ori/rldimi/oris/ori sequence (unused trailing slots stay NOP).
+//   WriteLoad64Instructions later overwrites in place. Two shapes share
+//   the same 8-slot footprint with the .quad fixed at slots [6..7]:
+//     - POWER9+ (HasPOWER9()): addpcis + ld + b + 3 NOPs (2 dynamic insns,
+//       no LR clobber). Preferred path.
+//     - POWER8 fallback: mflr/bcl/mflr/mtlr/ld/b LR-bouncing sequence
+//       (6 dynamic insns, RAS-thrashing — kept only because P8 has no
+//       addpcis).
 //
 // kNoPoolPatchableBranchInsns (10): patchable far call / jump /
 //   unconditional branch. Three alternative shapes, all fitting the
