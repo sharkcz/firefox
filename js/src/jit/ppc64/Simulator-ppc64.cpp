@@ -3225,6 +3225,18 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       setRegister(instr->raValue(), val);
       break;
     }
+    case 211: {
+      // mtvsrwa XT, RA: XT.DW0 = sign_ext_64(RA[32:63]); XT.DW1 = 0.
+      // POWER8+ (ISA 2.07). Combines extsw + mtvsrd. LE layout: bytes
+      // 8-15 ← sign-extended low 32 of RA; bytes 0-7 ← 0.
+      int xt = int(instr->rtValue() | (instr->bit(0) << 5));
+      uint8_t bytes[16];
+      int64_t val = (int64_t)(int32_t)getRegister(instr->raValue());
+      memset(bytes, 0, 8);
+      memcpy(bytes + 8, &val, 8);
+      setVSR128(xt, bytes);
+      break;
+    }
     case 179: {
       // mtvsrd XT, RA: XT.DW0 = RA; XT.DW1 = 0.
       // LE layout: bytes 8-15 ← RA, bytes 0-7 ← 0.

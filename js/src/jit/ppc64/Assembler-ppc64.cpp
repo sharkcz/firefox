@@ -1380,6 +1380,11 @@ BufferOffset Assembler::as_mtvsrd(FloatRegister xt, Register ra) {
   return writeInst(XX1Form(PPC_mtvsrd, xt.encoding(), ra.code(), 0));
 }
 
+BufferOffset Assembler::as_mtvsrwa(FloatRegister xt, Register ra) {
+  spew("mtvsrwa\t%3s,%3s", xt.name(), ra.name());
+  return writeInst(XX1Form(PPC_mtvsrwa, xt.encoding(), ra.code(), 0));
+}
+
 BufferOffset Assembler::as_mtvsrws(FloatRegister xt, Register ra) {
   spew("mtvsrws\t%3s,%3s", xt.name(), ra.name());
   return writeInst(XX1Form(PPC_mtvsrws, xt.encoding(), ra.code(), 0));

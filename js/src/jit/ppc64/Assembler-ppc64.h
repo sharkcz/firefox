@@ -541,6 +541,9 @@ enum PPCOpcodes {
   PPC_mtfsb1 = 0xFC00004C,
   PPC_mtfsfi = 0xFC00010C,
   PPC_mtvsrd = 0x7C000166,
+  // POWER8+ (ISA 2.07). VSR[XT].dw[0] = sign_ext_64(RA[32:63]).
+  // XO=211 at bits 21-30. Combines extsw + mtvsrd into one insn.
+  PPC_mtvsrwa = 0x7C0001A6,
   PPC_mtvsrws = 0x7C000326,
   PPC_mtvsrwz = 0x7C0001E6,
   PPC_mtspr = 0x7C0003A6,
@@ -1803,6 +1806,8 @@ class Assembler : public AssemblerShared {
   // VSX (FPR-only subset).
   BufferOffset as_mfvsrd(Register ra, FloatRegister xs);
   BufferOffset as_mtvsrd(FloatRegister xs, Register ra);
+  // POWER8+ (ISA 2.07). Sign-extending move of RA's low 32 bits to FPR.
+  BufferOffset as_mtvsrwa(FloatRegister xs, Register ra);
   BufferOffset as_mtvsrwz(FloatRegister xs, Register ra);
   BufferOffset as_mtvsrws(FloatRegister xs, Register ra);
   BufferOffset as_xxbrd(FloatRegister xt, FloatRegister xb);

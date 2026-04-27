@@ -137,10 +137,9 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     as_rlwinm(dest, src, 0, 31, 31);
   }
   void convertInt32ToDouble(Register src, FloatRegister dest) {
-    UseScratchRegisterScope temps(*this);
-    Register scratch = temps.Acquire();
-    as_extsw(scratch, src);
-    as_mtvsrd(dest, scratch);
+    // mtvsrwa: VSR[dest].dw0 = sign_ext_64(src[32:63]); P8+ (ISA 2.07).
+    // Replaces extsw + mtvsrd (2 insns + scratch GPR) with 1 insn.
+    as_mtvsrwa(dest, src);
     as_fcfid(dest, dest);
   }
   void convertInt32ToDouble(const Address& src, FloatRegister dest) {
