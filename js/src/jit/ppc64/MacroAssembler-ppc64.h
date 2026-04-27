@@ -839,13 +839,12 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
   }
   void push(Register reg) { as_stdu(reg, StackPointer, -8); }
   void push(FloatRegister reg) {
-    // Always allocate 8 bytes on stack, but store in the correct format
-    // so that loadFloat32/loadDouble reads back the right value.
-    as_addi(StackPointer, StackPointer, -8);
+    // stfdu/stfsu fuses the SP decrement and the FP store: EA=SP-8,
+    // MEM[EA]=reg, SP=EA. 1 insn instead of addi+stfd/stfs.
     if (reg.isSingle()) {
-      as_stfs(reg, StackPointer, 0);
+      as_stfsu(reg, StackPointer, -8);
     } else {
-      as_stfd(reg, StackPointer, 0);
+      as_stfdu(reg, StackPointer, -8);
     }
   }
   void pop(Register reg) {
