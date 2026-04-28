@@ -503,12 +503,20 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
 
   void jump(Label* label) {
     if (label->bound()) {
+      // Open the no-pool window BEFORE computing the displacement. The
+      // enterNoPool() call itself can trigger a pool flush, which advances
+      // currentOffset(). Computing the displacement against the pre-flush
+      // offset and then emitting the b at the post-flush offset would land
+      // the branch (poolSize) bytes past the intended target.
+      m_buffer.enterNoPool(2);
       int32_t offset = label->offset() - currentOffset();
       if (JOffImm26::IsInRange(offset)) {
         as_b(offset);
         writeInst(NopInst);
+        m_buffer.leaveNoPool();
         return;
       }
+      m_buffer.leaveNoPool();
       // Long jump to bound label.
       BufferOffset bo =
           emitLoad64Stanza(SecondScratchReg, LabelBase::INVALID_OFFSET);
