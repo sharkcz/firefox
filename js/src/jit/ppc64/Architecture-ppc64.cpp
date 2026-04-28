@@ -125,16 +125,16 @@ void ComputePPC64Flags() {
   sDCacheLineSize = dcache ? dcache : 32;
   sICacheLineSize = icache ? icache : 32;
 #endif
-  // FORCE_POWER10 opts into P10 prefixed-instruction paths. Useful under
-  // the simulator (Simulator-ppc64.cpp decodes paddi/pld/plxv); on real
-  // silicon below P10 it is a foot-gun because the CPU will trap.
-  // Deliberately does NOT also set sPOWER9Detected: real P10 hardware
-  // gets the P9 bit from hwcap2 above, but under the sim the P9 codegen
-  // paths have their own coverage gap (some P9-only insns aren't
-  // decoded yet), so flipping P9 on cascades into unrelated failures.
-  // On real hardware the override is a foot-gun anyway; on sim, isolate
-  // P10 from P9 so the new prefix-decode path can be validated cleanly.
-  // Outside the JS_SIMULATOR guard so the sim can opt in via env.
+  // FORCE_POWER9/10 opt into the corresponding ISA fast paths. Useful under
+  // the simulator; on real silicon below the gated level they are foot-guns
+  // because the CPU will trap on undefined ops. Outside the JS_SIMULATOR
+  // guard so the sim can opt in via env. P9 and P10 forces are decoupled —
+  // setting P10 does not implicitly set P9; the caller decides whether to
+  // exercise both paths.
+  const char* forceP9 = getenv("MOZ_PPC64_FORCE_POWER9");
+  if (forceP9 && forceP9[0] == '1') {
+    sPOWER9Detected = true;
+  }
   const char* forceP10 = getenv("MOZ_PPC64_FORCE_POWER10");
   if (forceP10 && forceP10[0] == '1') {
     sPOWER10Detected = true;

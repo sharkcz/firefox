@@ -2569,6 +2569,55 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       break;
     }
 
+    // --- POWER9 modulo (ISA 3.0) ---
+    // Result of "undefined" division (rb_val == 0, or signed INT_MIN / -1)
+    // is implementation-defined per Power ISA; matching the divX behaviour
+    // above, we yield 0 in those cases. Rc has no encoding for these ops.
+    case 779: {
+      // modsw: RT = RA % RB (signed, 32-bit)
+      int32_t ra_val = I32(getRegister(ra));
+      int32_t rb_val = I32(getRegister(rb));
+      if (rb_val == 0 || (ra_val == INT32_MIN && rb_val == -1)) {
+        setRegister(rt, 0);
+      } else {
+        setRegister(rt, (int64_t)(ra_val % rb_val));
+      }
+      break;
+    }
+    case 267: {
+      // moduw: RT = RA % RB (unsigned, 32-bit)
+      uint32_t ra_val = U32(getRegister(ra));
+      uint32_t rb_val = U32(getRegister(rb));
+      if (rb_val == 0) {
+        setRegister(rt, 0);
+      } else {
+        setRegister(rt, (int64_t)(ra_val % rb_val));
+      }
+      break;
+    }
+    case 777: {
+      // modsd: RT = RA % RB (signed, 64-bit)
+      int64_t ra_val = getRegister(ra);
+      int64_t rb_val = getRegister(rb);
+      if (rb_val == 0 || (ra_val == INT64_MIN && rb_val == -1)) {
+        setRegister(rt, 0);
+      } else {
+        setRegister(rt, ra_val % rb_val);
+      }
+      break;
+    }
+    case 265: {
+      // modud: RT = RA % RB (unsigned, 64-bit)
+      uint64_t ra_val = U64(getRegister(ra));
+      uint64_t rb_val = U64(getRegister(rb));
+      if (rb_val == 0) {
+        setRegister(rt, 0);
+      } else {
+        setRegister(rt, I64(ra_val % rb_val));
+      }
+      break;
+    }
+
     // --- Logical ---
     case 28: {
       // and: RA = RS & RB
@@ -3296,13 +3345,15 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       break;
     }
     case 403: {
-      // mtvsrws XT, RA: each half of DW0 carries the low 32 bits of
-      // RA; XT.DW1 = 0. LE: bytes 8..15 = (lo<<32)|lo; bytes 0..7 = 0.
+      // mtvsrws XT, RA (POWER9): splat low 32 bits of RA into all four
+      // word elements of XT. ISA 3.0B §7.6.3.6. The same 32-bit value
+      // appears in lanes 0..3, so the byte layout is identical in LE
+      // and BE — bytes 0..15 = lo | lo | lo | lo.
       int xt = int(instr->rtValue() | (instr->bit(0) << 5));
       uint8_t bytes[16];
       uint32_t lo = U32(getRegister(instr->raValue()));
       uint64_t val = ((uint64_t)lo << 32) | lo;
-      memset(bytes, 0, 8);
+      memcpy(bytes, &val, 8);
       memcpy(bytes + 8, &val, 8);
       setVSR128(xt, bytes);
       break;
@@ -3837,6 +3888,24 @@ void Simulator::decodeBranch(SimInstruction* instr) {
         // PPC_stop (0x4C0002E4) decoded as XL-form opcode 19, XL=370.
         // This is our kCallRedirInstr. Handle via softwareInterrupt.
         softwareInterrupt(instr);
+        break;
+      }
+      case 2: {
+        // POWER9 addpcis rT, D (DX-form). Computes rT = (CIA + 4) +
+        // (sext16(D) << 16). The 16-bit signed displacement D is split
+        // across three sub-fields:
+        //   d0 = bits LE 6..15 (10 bits) — D[15:6]
+        //   d1 = bits LE 16..20 (5 bits)  — D[5:1]
+        //   d2 = bit  LE 0      (1 bit)   — D[0]
+        // (Mirrors the encoder in Assembler-ppc64.cpp:as_addpcis.)
+        uint32_t rt = instr->rtValue();
+        uint32_t d0 = instr->bits(15, 6);
+        uint32_t d1 = instr->bits(20, 16);
+        uint32_t d2 = instr->bit(0);
+        int16_t D = (int16_t)((d0 << 6) | (d1 << 1) | d2);
+        int64_t cia = reinterpret_cast<int64_t>(instr);
+        setRegister(rt, cia + SimInstruction::kInstrSize +
+                            (static_cast<int64_t>(D) << 16));
         break;
       }
       default:
@@ -5579,9 +5648,15 @@ void Simulator::decodeVSX(SimInstruction* instr) {
     // FPR 0..31 and the post-splat fbits in splatX4 never reached the
     // vector lanes.
     case 265: {
-      // xscvdpsp: double→single with sNaN quieting. BE word 0 of XT
-      // gets the result; other words undefined (we mirror HW and
-      // also set DW1 to 0). Wasm f32.demote_f64 uses this.
+      // xscvdpsp: double→single with sNaN quieting. Power ISA says
+      // result lands at XT[0:31] (BE word 0 = LE bytes 12..15) and
+      // XT[32:127] is "undefined". Real POWER9 silicon (verified with
+      // inline-asm probe on 192.168.1.247) actually duplicates the
+      // result into BE word 1 as well, so the bytes at LE 8..11 hold
+      // the same single. The JIT's replaceLaneFloat32x4 lowering
+      // depends on this: it follows xscvdpspn with `xxinsertw …, 12`,
+      // which reads XB.word[1] (LE bytes 8..11). Zeroing those bytes
+      // here would silently lose the single under sim. Mirror HW.
       int xt = int(rt | (instr->bit(0) << 5));
       int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
       uint8_t bb[16];
@@ -5597,18 +5672,21 @@ void Simulator::decodeVSX(SimInstruction* instr) {
       if ((fbits & 0x7F800000u) == 0x7F800000u && (fbits & 0x007FFFFFu) != 0) {
         fbits |= 0x00400000u;
       }
-      // Result: BE word 0 of XT = fbits → LE bytes 12..15 = fbits.
       uint8_t out[16];
-      memset(out, 0, 16);
-      out[12] = (uint8_t)(fbits);
-      out[13] = (uint8_t)(fbits >> 8);
-      out[14] = (uint8_t)(fbits >> 16);
-      out[15] = (uint8_t)(fbits >> 24);
+      memset(out, 0, 8);
+      // BE word 1 (LE 8..11) and BE word 0 (LE 12..15) both = fbits.
+      for (int off : {8, 12}) {
+        out[off]     = (uint8_t)(fbits);
+        out[off + 1] = (uint8_t)(fbits >> 8);
+        out[off + 2] = (uint8_t)(fbits >> 16);
+        out[off + 3] = (uint8_t)(fbits >> 24);
+      }
       setVSR128(xt, out);
       break;
     }
     case 267: {
-      // xscvdpspn: same as xscvdpsp but non-signaling.
+      // xscvdpspn: same as xscvdpsp but non-signaling. Same HW-observed
+      // word-1 duplication (see xscvdpsp comment above).
       int xt = int(rt | (instr->bit(0) << 5));
       int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
       uint8_t bb[16];
@@ -5621,11 +5699,13 @@ void Simulator::decodeVSX(SimInstruction* instr) {
       uint32_t fbits;
       memcpy(&fbits, &result, sizeof(fbits));
       uint8_t out[16];
-      memset(out, 0, 16);
-      out[12] = (uint8_t)(fbits);
-      out[13] = (uint8_t)(fbits >> 8);
-      out[14] = (uint8_t)(fbits >> 16);
-      out[15] = (uint8_t)(fbits >> 24);
+      memset(out, 0, 8);
+      for (int off : {8, 12}) {
+        out[off]     = (uint8_t)(fbits);
+        out[off + 1] = (uint8_t)(fbits >> 8);
+        out[off + 2] = (uint8_t)(fbits >> 16);
+        out[off + 3] = (uint8_t)(fbits >> 24);
+      }
       setVSR128(xt, out);
       break;
     }
@@ -5809,6 +5889,35 @@ void Simulator::decodeVSX(SimInstruction* instr) {
         result[i * 4 + 3] = (uint8_t)((word >> 24) & 0xFF);
       }
       setVSR128(xt, result);
+      break;
+    }
+
+    case 180: {
+      // xxspltib XT, IMM8 (POWER9, ISA 3.0): splat 8-bit immediate to
+      // all 16 bytes of XT. IMM8 occupies PPC bits 11-18 = LE bits
+      // 13-20; TX bit at LE bit 0 selects upper VSR half.
+      uint32_t imm8 = instr->bits(20, 13);
+      int xt = int(instr->rtValue() | (instr->bit(0) << 5));
+      uint8_t xt_bytes[16];
+      memset(xt_bytes, (uint8_t)imm8, 16);
+      setVSR128(xt, xt_bytes);
+      break;
+    }
+    case 181: {
+      // xxinsertw XT, XB, UIM (POWER9, ISA 3.0): copy XB[32..63] (the
+      // low 32 bits of XB's BE doubleword 0, which lives at LE bytes
+      // 8-11 of XB) into XT at BE byte position UIM. UIM ∈ {0,4,8,12};
+      // dest occupies XT LE bytes (12-UIM)..(15-UIM). Other bytes of
+      // XT are preserved. UIM at PPC bits 11-15 = LE bits 16-20; TX/BX
+      // at LE bits 0/1.
+      uint32_t uim = instr->bits(20, 16);
+      int xt = int(instr->rtValue() | (instr->bit(0) << 5));
+      int xb = int(instr->rbValue() | (instr->bit(1) << 5));
+      uint8_t xb_bytes[16], xt_bytes[16];
+      getVSR128(xb, xb_bytes);
+      getVSR128(xt, xt_bytes);
+      memcpy(xt_bytes + (12 - uim), xb_bytes + 8, 4);
+      setVSR128(xt, xt_bytes);
       break;
     }
 
