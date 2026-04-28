@@ -538,12 +538,10 @@ CodeOffset MacroAssembler::call(Register reg) {
 }
 CodeOffset MacroAssembler::call(Label* label) {
   if (label->bound()) {
-    // Open the no-pool window BEFORE computing the displacement. The
-    // enterNoPool() call itself may trigger a pending pool flush, which
-    // advances currentOffset(). Computing the displacement against the
-    // pre-flush offset and then emitting the bl at the post-flush
-    // position would overshoot the target by poolSize bytes. Same shape
-    // of bug as the one fixed in jump(Label*) (commit d6248beadc3a).
+    // Open the no-pool window BEFORE computing the displacement.
+    // enterNoPool() can itself trigger a pending pool flush, advancing
+    // currentOffset(). A pre-flush displacement emitted at the post-flush
+    // position would overshoot the target by poolSize bytes.
     m_buffer.enterNoPool(kNoPoolPatchableBranchInsns);
     int32_t offset = label->offset() - currentOffset();
     // Call instruction goes at inst[9] in the 10-word stanza.
