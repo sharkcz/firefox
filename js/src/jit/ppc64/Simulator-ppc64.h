@@ -242,6 +242,14 @@ class Simulator {
   bool getXEROV() const { return (XER_ >> kXEROVBit) & 1; }
   void setXEROV(bool v) {
     XER_ = (XER_ & ~(1ull << kXEROVBit)) | ((uint64_t)v << kXEROVBit);
+    // Mirror to OV32. Real POWER9 silicon sets OV32 == OV for both 32-bit
+    // and 64-bit overflow ops (verified empirically: mulldo(2, 2^62)
+    // produces OV=OV32=1; mulldo(2^30, 4) produces OV=OV32=0). The JIT's
+    // POWER9 Overflow path is `mulldo + mcrxrx + bc Overflow`, where
+    // mcrxrx places OV32 in the GT slot and the Overflow condition tests
+    // GT — so OV32 must be live or no-overflow is reported even when
+    // OV=1. Without this mirror, BigInt fast-path mul silently wraps.
+    XER_ = (XER_ & ~(1ull << kXEROV32Bit)) | ((uint64_t)v << kXEROV32Bit);
     if (v) setXERSO(true);
   }
   bool getXERCA() const { return (XER_ >> kXERCABit) & 1; }
