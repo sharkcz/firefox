@@ -1,4 +1,6 @@
-// |jit-test| skip-if: true; reason: benchmark only, not a correctness test
+// |jit-test| skip-if: true
+//
+// Benchmark only, not a correctness test. Invoke manually as shown below.
 //
 // Microbenchmark for wasm compare+select fusion on PPC64.
 //
