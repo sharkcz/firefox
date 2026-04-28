@@ -735,7 +735,7 @@ def default_wasm_jspi(
         return
 
     if simulator:
-        return simulator[0] in ("arm64", "arm", "loong64", "mips64", "riscv64")
+        return simulator[0] in ("arm64", "arm", "loong64", "mips64", "ppc64", "riscv64")
 
     if target.cpu in (
         "x86_64",
@@ -776,10 +776,11 @@ def wasm_jspi(value, jit_enabled, simulator, no_experimental, target):
         "arm",
         "loong64",
         "mips64",
+        "ppc64",
         "riscv64",
     ):
         die(
-            "--enable-wasm-jspi is only supported for arm64/arm/loong64/mips64/riscv64 simulators"
+            "--enable-wasm-jspi is only supported for arm64/arm/loong64/mips64/ppc64/riscv64 simulators"
         )
 
     if target.cpu in (
