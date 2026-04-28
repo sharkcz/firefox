@@ -342,6 +342,14 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     writeInst(NopInst);
     writeInst(NopInst);
     m_buffer.leaveNoPool();
+    // If any of the 8 writeInst calls hit OOM, only some of the stanza
+    // was reserved in the buffer. WriteLoad64Instructions writes 32 bytes
+    // unconditionally, so calling it here would overflow the Vector's
+    // backing store and corrupt the next heap chunk's metadata, surfacing
+    // later as a malloc-detected free-time crash.
+    if (m_buffer.oom()) {
+      return bo;
+    }
     WriteLoad64Instructions((Instruction*)editSrc(bo), dest, value);
     return bo;
   }
