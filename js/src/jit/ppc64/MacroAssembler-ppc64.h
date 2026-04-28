@@ -574,6 +574,13 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       }
     }
     if (label->bound()) {
+      // Open the no-pool window BEFORE computing the displacement. Same
+      // hazard as jump(): enterNoPool may itself flush a pending pool,
+      // advancing currentOffset(); the bc must emit with a displacement
+      // computed against the post-flush offset. Budget covers max 6
+      // instructions: POWER8 Overflow XER ops (3) + cror (1) + bc (1) +
+      // nop (1) for the worst-case DoubleCondition+Overflow short path.
+      m_buffer.enterNoPool(6);
       // For DoubleCondition, as_bc emits cror/crandc before the bc
       // instruction, advancing currentOffset() by 4. Account for this
       // in the offset calculation.
@@ -585,8 +592,10 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       if (BOffImm16::IsInRange(offset)) {
         as_bc((int16_t)offset, cond);
         writeInst(NopInst);
+        m_buffer.leaveNoPool();
         return;
       }
+      m_buffer.leaveNoPool();
       // Long conditional branch for bound label.
       // XER ops(0-3) + cror(0-1) + bc(1) + stanza(8) + mtctr(1) + bctr(1).
       // P8 Overflow: mfxer+rlwinm+mtcrf+bc+stanza+mtctr+bctr = 14 max.
