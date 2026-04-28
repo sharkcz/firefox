@@ -16,6 +16,7 @@
 #include "jit/ppc64/Assembler-ppc64.h"
 #include "js/Conversions.h"
 #include "threading/LockGuard.h"
+#include "vm/Float16.h"
 #include "vm/JSContext.h"
 #include "vm/Runtime.h"
 #include "wasm/WasmInstance.h"
@@ -5757,6 +5758,43 @@ void Simulator::decodeVSX(SimInstruction* instr) {
       uint8_t out[16];
       memset(out, 0, 8);
       for (int i = 0; i < 8; i++) out[8 + i] = (uint8_t)(dbits >> (i * 8));
+      setVSR128(xt, out);
+      break;
+    }
+    case 347: {
+      // FP16 scalar conversions (POWER9, XX2-form). Both share XO9=347;
+      // disambiguated by the 5-bit A immediate (sim bits 20..16):
+      //   A=16 -> xscvhpdp  (FP16 -> FP64)
+      //   A=17 -> xscvdphp  (FP64 -> FP16)
+      // Half placement (verified empirically on real POWER9): the FP16
+      // value lives at LE bytes 8..9 of the VSR (= BE bits 48..63 of
+      // dword[0]), with the rest of dword[0] zeroed. This matches the
+      // lxsihzx layout already used by the JIT.
+      uint32_t aImm = (instr->instructionBits() >> 16) & 0x1F;
+      int xt = int(rt | (instr->bit(0) << 5));
+      int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
+      uint8_t bb[16], out[16];
+      getVSR128(xb, bb);
+      memset(out, 0, 16);
+      if (aImm == 17) {
+        // xscvdphp: read FP64 from BE 0..63 of XB (LE bytes 8..15),
+        // convert to FP16, place at LE bytes 8..9 of XT.
+        double d;
+        memcpy(&d, bb + 8, 8);
+        uint16_t h = js::float16(d).toRawBits();
+        out[8] = (uint8_t)(h & 0xFF);
+        out[9] = (uint8_t)((h >> 8) & 0xFF);
+      } else if (aImm == 16) {
+        // xscvhpdp: read FP16 from LE bytes 8..9 of XB, convert to FP64,
+        // place at LE bytes 8..15 of XT.
+        uint16_t h = (uint16_t)bb[8] | ((uint16_t)bb[9] << 8);
+        double d = static_cast<double>(js::float16::fromRawBits(h));
+        memcpy(out + 8, &d, 8);
+      } else {
+        MOZ_CRASH_UNSAFE_PRINTF(
+            "decodeVSX XO=347 with unexpected A=%u (instr 0x%08x)",
+            aImm, instr->instructionBits());
+      }
       setVSR128(xt, out);
       break;
     }
