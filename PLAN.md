@@ -49,7 +49,7 @@ The OOM-cluster bug surfaces as deterministic heap corruption when an Assembler 
 
 ## Open Opportunities
 
-Correctness items = none outstanding. Everything below is performance or code hygiene.
+Correctness items: one outstanding (item #5, BaselineCompile teardown heap corruption under simulated OOM — dbgopt-only, surfaces as 4 test variants of the same root cause). All other items below are performance, code hygiene, validation infrastructure, or external blockers.
 
 ### Defensive NYI defaults (not real gaps)
 
