@@ -65,7 +65,7 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
 
 ### Tracked but deferred
 
-1. **Compare-exchange-fail-path reservation leak** (PR Review MED). Three workarounds evaluated; all pessimise the success path. Hazard is narrow per ISA.
+1. **Compare-exchange-fail-path reservation leak** (PR Review MED) — **AUDITED 2026-04-28, no action.** PPC64's larx/stcx CAS branches out on the `cmp NotEqual` path without clearing the reservation. ARM64's ldxr/stxr CAS in `js/src/jit/arm64/MacroAssembler-arm64.cpp` line 2755 follows the **same pattern** (`b.ne done` on FAIL without `Clrex` or a fake `stxr`), and ARM64 is the mature reference backend. Per LL/SC ISA semantics, an unmatched `lr`/`larx` is benign — the next `lr`/`larx` on the same hardware thread, a context switch, or any reservation-granule invalidation clears it. The three previously-evaluated workarounds (extra `stcx.`, fake-failing `stcx.`, explicit barrier) all pessimise the much-more-common SUCCESS path to address a non-issue. Closing as "no real bug, behaviour matches ARM64".
 2. **`EmitCallIC` uses `R2.scratchReg()`** — plausibly safe per IC convention, needs deeper audit.
 3. **Audit items with no observed miscompile** — `cmp8Set`/`cmp16Set` Eq/NEq style, `branchTruncateFloat32MaybeModUint32` fallible behaviour, `mulHighUnsigned32`/`lshiftPtr`/`rshiftPtr` extension/mask. (Note: `compareExchange` sign-extend is canonical PPC64 behaviour per `feedback_compareExchange_sign_extend.md` — not part of this list.)
 
