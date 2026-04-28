@@ -5772,6 +5772,52 @@ void Simulator::decodeVSX(SimInstruction* instr) {
       break;
     }
 
+    // === XX3-form scalar: xsmaxjdp / xsminjdp (POWER9) ===
+    //
+    // Power ISA v3.0B §7.6.1 xs{max,min}jdp XT, XA, XB. Scalar inputs at
+    // BE bits 0..63 of XA / XB (= LE bytes 8..15); result lands at BE
+    // 0..63 of XT (upper bits "undefined" per ISA).
+    //
+    // Empirically verified on real POWER9 with both lxsdx- and lfd-path
+    // probes; semantics match ECMA-262 Math.{max,min} / wasm f64.{max,min}:
+    //   - NaN: if A is NaN return A; else if B is NaN return B. sNaN
+    //     payload preserved bit-for-bit (NOT quieted).
+    //   - ±0 tie: signed-zero ordering. xsmaxjdp returns +0 for any
+    //     mix of (-0, +0); xsminjdp returns -0.
+    //   - Otherwise: standard IEEE max / min.
+    case 288: case 289:    // xsmaxjdp  (XO8=144 → 9-bit 288/289)
+    case 304: case 305: {  // xsminjdp  (XO8=152 → 9-bit 304/305)
+      int xa = int(instr->raValue() | (instr->bit(2) << 5));
+      int xb = int(instr->rbValue() | (instr->bit(1) << 5));
+      int xt = int(instr->rtValue() | (instr->bit(0) << 5));
+      uint8_t ab[16], bb[16], out[16];
+      getVSR128(xa, ab);
+      getVSR128(xb, bb);
+      double a, b;
+      memcpy(&a, ab + 8, 8);
+      memcpy(&b, bb + 8, 8);
+      bool isMax = (xo >> 1) == 144;
+      double r;
+      if (std::isnan(a)) {
+        r = a;
+      } else if (std::isnan(b)) {
+        r = b;
+      } else if (a == 0.0 && b == 0.0) {
+        // Signed-zero ordering: max picks +0, min picks -0.
+        if (isMax) {
+          r = std::signbit(a) ? b : a;
+        } else {
+          r = std::signbit(a) ? a : b;
+        }
+      } else {
+        r = isMax ? std::max(a, b) : std::min(a, b);
+      }
+      memset(out, 0, 8);
+      memcpy(out + 8, &r, 8);
+      setVSR128(xt, out);
+      break;
+    }
+
     // --- VSX XX3-form: xxpermdi ---
     //
     // Power ISA v3.0B §7.6.1 xxpermdi XT, XA, XB, DM:
@@ -5894,9 +5940,9 @@ void Simulator::decodeVSX(SimInstruction* instr) {
 
     case 180: {
       // xxspltib XT, IMM8 (POWER9, ISA 3.0): splat 8-bit immediate to
-      // all 16 bytes of XT. IMM8 occupies PPC bits 11-18 = LE bits
-      // 13-20; TX bit at LE bit 0 selects upper VSR half.
-      uint32_t imm8 = instr->bits(20, 13);
+      // all 16 bytes of XT. The encoder writes `imm8 << 11`, so IMM8
+      // occupies LE bits 11..18; TX bit at LE bit 0 selects upper VSR.
+      uint32_t imm8 = instr->bits(18, 11);
       int xt = int(instr->rtValue() | (instr->bit(0) << 5));
       uint8_t xt_bytes[16];
       memset(xt_bytes, (uint8_t)imm8, 16);
