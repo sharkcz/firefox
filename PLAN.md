@@ -33,8 +33,8 @@ All five originally-failing tests are now fixed. Documented here for the audit t
 | Test (variant) | Symptom | Root cause | Status |
 |---|---|---|---|
 | `asm.js/testBullet.js --asmjs` | `PoppedFP == *ret - poppedFP` assert at WasmFrameIter.cpp | Pool flush in callable epilogue between `poppedFP` and `*ret` capture | **FIXED** (commit `f46c237eaf60`, `enterNoPool` fence) |
-| `gc/oomInRegExp2.js` (Ion) + `promise/unhandled-rejections-oom.js` (3 variants) | `double free or corruption` / `malloc(): invalid size` at `~AssemblerBuffer` → `~Vector` → `_int_free_merge_chunk` | `emitLoad64Stanza` always wrote 32 bytes via `WriteLoad64Instructions` (in-place patch), but under simulated OOM the 8 placeholder `writeInst` calls could have reserved fewer bytes. Tail of the patch spilled past the Vector's mCapacity, corrupting the next heap chunk's metadata; libc detected the corruption when ~Vector freed the chunk on the bail-out path. | **FIXED** — bail out before `WriteLoad64Instructions` if `m_buffer.oom()` is set |
-| `large-arraybuffers/jit-bounds-checks.js --ion-eager --ion-check-range-analysis ...` | SIGSEGV at `lwa` from address shaped `0x100000000 \| 0xXXXXAC50` | `MacroAssembler::jump(Label*)` bound short path captured `currentOffset()` *before* `as_b()`'s pool flush, then emitted the b at the post-flush position with the pre-flush displacement. Branch landed (poolSize) bytes past the intended target — exactly at the rldimi of the next 5-insn imm-construction stanza. Subsequent loop iterations entered mid-stanza with stale low half in the destination register. | **FIXED** (commit `d6248beadc3a`, jump() opens `enterNoPool` window before computing displacement) |
+| `gc/oomInRegExp2.js` (Ion) + `promise/unhandled-rejections-oom.js` (3 variants) | `double free or corruption` / `malloc(): invalid size` at `~AssemblerBuffer` → `~Vector` → `_int_free_merge_chunk` | `emitLoad64Stanza` always wrote 32 bytes via `WriteLoad64Instructions` (in-place patch), but under simulated OOM the 8 placeholder `writeInst` calls could have reserved fewer bytes. Tail of the patch spilled past the Vector's mCapacity, corrupting the next heap chunk's metadata; libc detected the corruption when ~Vector freed the chunk on the bail-out path. | **FIXED** (commit `a3ecac304fcb`, bail out of `emitLoad64Stanza` before `WriteLoad64Instructions` if `m_buffer.oom()`) |
+| `large-arraybuffers/jit-bounds-checks.js --ion-eager --ion-check-range-analysis ...` | SIGSEGV at `lwa` from address shaped `0x100000000 \| 0xXXXXAC50` | `MacroAssembler::jump(Label*)` bound short path captured `currentOffset()` *before* `as_b()`'s pool flush, then emitted the b at the post-flush position with the pre-flush displacement. Branch landed (poolSize) bytes past the intended target — exactly at the rldimi of the next 5-insn imm-construction stanza. Subsequent loop iterations entered mid-stanza with stale low half in the destination register. | **FIXED** (commits `d6248beadc3a` for `jump`, `366dffd353ec` for `call` + `ma_b` audit follow-up — open the `enterNoPool` window before computing displacement) |
 
 The OOM-cluster bug was deterministic heap corruption when an Assembler was destroyed after a simulated OOM aborted `BaselineCompile`. Four concurrent jitflag variants (oomInRegExp2 + 3 unhandled-rejections-oom variants) all hit the same root cause in `emitLoad64Stanza`: the in-place `WriteLoad64Instructions` patch wrote 32 bytes regardless of how many of the preceding 8 `writeInst` calls had succeeded under OOM. Tail of the patch spilled past the buffer's reserved capacity, corrupting the next heap chunk's metadata; libc surfaced the corruption when `~Vector` later freed the buffer.
 
@@ -63,64 +63,14 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
 - `SupportsFloat{64,32}To16` — runtime-gated on `HasPOWER9()` since the P9 native FP16 paths landed (xscvdphp / xscvhpdp + lhz/sth + mtvsrwz/mfvsrd). POWER8 keeps the false predicate (no hardware). Vector path (`xvcvsphp`/`xvcvhpsp`) not yet emitted — no current consumer.
 - `specializeBitselectConstantMaskAsShuffle`, `specializeForConstantRhs`, `canRelaxBitselect`, `canPmaddubsw` — x86-specific MIR fusions; not real gaps. Same as LA64/RISC-V64.
 
-### Tracked but deferred
+### Truly open
 
-1. **Compare-exchange-fail-path reservation leak** (PR Review MED) — **AUDITED 2026-04-28, no action.** PPC64's larx/stcx CAS branches out on the `cmp NotEqual` path without clearing the reservation. ARM64's ldxr/stxr CAS in `js/src/jit/arm64/MacroAssembler-arm64.cpp` line 2755 follows the **same pattern** (`b.ne done` on FAIL without `Clrex` or a fake `stxr`), and ARM64 is the mature reference backend. Per LL/SC ISA semantics, an unmatched `lr`/`larx` is benign — the next `lr`/`larx` on the same hardware thread, a context switch, or any reservation-granule invalidation clears it. The three previously-evaluated workarounds (extra `stcx.`, fake-failing `stcx.`, explicit barrier) all pessimise the much-more-common SUCCESS path to address a non-issue. Closing as "no real bug, behaviour matches ARM64".
-2. **`EmitCallIC` uses `R2.scratchReg()`** — **AUDITED 2026-04-28, no action.** PPC64's `EmitCallIC` in `js/src/jit/ppc64/SharedICHelpers-ppc64.h:38` is identical in shape to the LOONG64, RISCV64, and MIPS-shared versions — same comment text ("R2 won't be active when we call ICs, so we can use it as scratch"), same `R2.scratchReg()` use, same call shape. This is the documented IC ABI: at the moment EmitCallIC fires, the JS Value `R2` is dead. Idiomatic and shared across all the LL/SC-style backends. Not a bug.
-3. **Audit items with no observed miscompile — AUDITED 2026-04-28, no action.**
-   - `cmp8Set`/`cmp16Set` Eq/NEq style: signed sign-extension on both sides of the compare preserves equality semantics; for the unsigned-condition branch the code already takes a zero-extend path. Correct.
-   - `branchTruncateFloat32/DoubleMaybeModUint32` fallible behaviour: `fctidz` saturation triggers the `fail` label on overflow, where the caller falls back to a slow `JS::ToInt32` ABI call that handles all values correctly. Same shape as LOONG64. Correct.
-   - `mulHighUnsigned32`: PPC64 ends with `extsw` (sign-extend) where ARM64/RISCV64/x64 use a logical shift right (zero-extend). This matches the documented PPC64 convention "32-bit ops produce canonical sign-extended int32 in a 64-bit register" (see `feedback_compareExchange_sign_extend.md`). All current callers (`udiv32ByConstant`, `umod32ByConstant` in `MacroAssembler.cpp`) immediately do `rshift32` and use only the low 32 bits, so the divergence has no observable effect. Same per-arch convention as compareExchange. Not a bug.
-   - `lshiftPtr`/`rshiftPtr`: 64-bit shifts via `sld`/`srd`. Power ISA defines these to read shift count from low 6 bits and produce 0 when bit 57 of the shift register is set, so out-of-range shifts are already correctly handled in hardware. No explicit mask or extension needed.
-
-4. **`MacroAssembler::jump(Label*)` displacement vs constant-pool flush — FIXED 2026-04-28** (commit `d6248beadc3a`). Bound short path computed `int32_t offset = label->offset() - currentOffset()` *before* `as_b()`. `as_b → writeInst` could trigger a pending pool flush that emitted a guard branch + 12 bytes of pool data, advancing the buffer by 16 bytes. The actual `b` then landed 16 bytes past the intended source with the pre-flush displacement, so it overshot its target by 16 bytes — directly into the rldimi of the next 5-insn imm-construction stanza. Subsequent loop iterations entered the stanza mid-way, leaving the destination register's low half stale (e.g. `INT32_MIN+1` from a recent `MAssertRange` constant-compare against `0x80000001`), and the `lwa` faulted on `0x100000000 | <staleLow>`. Fix: enter the no-pool window first, recompute displacement against the (now stable) `currentOffset`, then emit. Verified 10/10 deterministic pass on `large-arraybuffers/jit-bounds-checks.js --ion-eager --ion-check-range-analysis`, plus full `wasm/` jit-tests clean on POWER9 default.
-
-   **Cross-cutting lesson — displacement capture must be inside the same flush-quiet window as the emit.** Whenever a per-arch backend has a buffer that auto-flushes constant pools on `writeInst`, any code that (a) reads `currentOffset()` to compute a relative displacement and (b) calls a write helper that may trigger a flush before the actual instruction lands, has the same off-by-poolSize hazard. Audit checklist for similar patterns: every callsite of `as_b(int32_t)`, `as_bc(int16_t, ...)`, and any `as_*` that takes a pre-computed PC-relative offset, in any backend whose buffer is `IonAssemblerBufferWithConstantPools`. Note that opening the `enterNoPool` window *itself* may flush the pool — you must read `currentOffset()` *after* `enterNoPool`, never before. Same shape of bug surfaced once before (`f46c237eaf60`, wasm callable epilogue PoppedFP window).
-
-5. **PPC64 BaselineCompile teardown heap corruption under simulated OOM — FIXED 2026-04-28**. `emitLoad64Stanza` emitted 8 NOP placeholders inside `enterNoPool/leaveNoPool`, then patched all 32 bytes in place via `WriteLoad64Instructions`. Under `oomTest({keepFailing: true})`, partway through the 8 writeInst calls the buffer's `reserve()` would fail and m_oom got set, but the in-place patch still wrote 32 bytes — including bytes past the buffer's actual mCapacity, into the next heap chunk's header. Symptom surfaced later as `double free or corruption (!prev)` at `~AssemblerBuffer → ~Vector<uint8_t> → _int_free_merge_chunk` on the bail-out path. Fix: skip `WriteLoad64Instructions` when `m_buffer.oom()` is set.
-6. **POWER10 hardware validation** — `HasPOWER10()` + emitters (`paddi`/`pld`/`plxv`/`plfd`/`plfs`) + JIT call sites are shipped and exercised end-to-end under `obj-sim-ppc64` with `MOZ_PPC64_FORCE_POWER10=1`. Real-silicon validation still blocked on hardware access. See "POWER10 prefix-instruction work" below.
-7. **POWER8 hardware acquisition** or QEMU-power8 CI — closes the `MOZ_PPC64_FORCE_POWER8=1` test gap.
-8. **Sim coverage gap for POWER9 codegen** — `obj-sim-ppc64` validates P8 fallbacks only; flipping `sPOWER9Detected=true` under sim trips ~40 wasm/simd tests on undecoded P9 instructions. Surfaced 2026-04-27 by the initial `MOZ_PPC64_FORCE_POWER10` cascade. Workaround: env var only sets P10, not P9. Closing this would let us validate the P9 codegen path under sim.
-9. **Upstream submission** — squash commits into reviewable patch series.
-10. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
-11. **POWER9 vector FP16 paths** — scalar `xscvdphp`/`xscvhpdp` shipped (commit `771f4502ccdd`); vector `xvcvsphp`/`xvcvhpsp` still unused. Wasm SIMD has no FP16 ops today; revisit if/when the spec adds them.
-12. **POWER10 single-insn bitmask collapse** — DONE for all four lane widths, with uniform shape on both paths: `HasPOWER10()` → `vextract{b,h,w,d}m` (1 insn); else `loadConstantSimd128 + vbpermq + mfvsrd` (4 insns). Commits `716afb91fe80` (i8x16, also lands emitters + sim decoder), `974f3869c98c` (i16x8), `0e30e4638855` (i32x4), `3565bc8d34cb` (i64x2 P10 gate), `bd1088a41f99` (i64x2 fallback migration to vbpermq). All four validated under `obj-sim-ppc64 MOZ_PPC64_FORCE_POWER10=1` and on real POWER9 silicon (fallback path). Sim vbpermq regression fix: commit `69466410cce4`.
-13. **Patchable load64 stanza LR-clobber removal** — DONE on POWER9+ via
-    `addpcis` instead of POWER10 `pld`. Cross-checking against the ISA found
-    that `addpcis + ld + b` (3 dynamic insns, 2 dynamic loads) on P9+ wins
-    over both the original P8 `mflr/bcl/mflr/mtlr/ld/b` (6 insns + LR
-    clobber + RAS thrash) AND the originally-planned P10 `pld + .quad`
-    shrink. Reasons P9 addpcis is preferred over P10 pld:
-    - **Broader applicability:** P9+ vs P10+. Every PPC64 box we ship to
-      gets the win; P10 silicon validation is still gated on hardware.
-    - **No 64-byte boundary rule:** `pld`'s prefix-suffix-must-stay-in-the-
-      same-64-byte-block rule (ISA 3.1 §1.6.4) interacts badly with the
-      JitCode allocator's 16-byte alignment — emit-time stanzas can't
-      predict runtime alignment, so P10 pld would need either a ~6 %
-      runtime-aware fallback path or a CodeAlignment bump to 64. addpcis
-      is a regular 4-byte instruction with no boundary rule.
-    - **Same in-memory size:** keeping the 8-slot footprint avoids the
-      `kNoPoolPatchableBranchInsns = kNoPoolLoad64StanzaInsns + 2` interlock
-      problem that was the original deferral reason.
-    - **Same LR-clobber elimination:** addpcis is a pure ALU op — no LR
-      mutation, no RAS push. The "loadConstantDouble RAS lesson" (PLAN.md
-      "Constant-pool and FP-constant path") is the same lesson that drives
-      this win.
-
-    Stanza shapes (both shapes share `.quad` at slots [6..7] so
-    `ExtractLoad64Value` / `UpdateLoad64Value` are byte-identical):
-    - **POWER9+ (preferred):** `addpcis rD,0; ld rD,20(rD); b .+24; nop;
-      nop; nop; .quad`
-    - **POWER8 (fallback):** existing `mflr r0; bcl; mflr rD; mtlr r0; ld
-      rD,16(rD); b; .quad`
-
-    Distinguished at patch time by `inst[0]`'s major opcode (31 = mfspr/P8
-    vs 19 = addpcis/P9+); the four shape-aware patcher consumers
-    (`WriteLoad64Instructions`, `UpdateLoad64Value`, `ToggleCall`,
-    `Assembler::bind`'s pre-existing-stanza check, `MacroAssembler::patchFarJump`)
-    handle both shapes. Verified on POWER9 silicon (192.168.1.247): wasm
-    jit-test 6177/6177 PASS on default, 6177/6177 PASS on
-    `MOZ_PPC64_FORCE_POWER8=1`.
+1. **POWER10 hardware validation** — `HasPOWER10()` + emitters (`paddi`/`pld`/`plxv`/`plfd`/`plfs`) + JIT call sites are shipped and exercised end-to-end under `obj-sim-ppc64` with `MOZ_PPC64_FORCE_POWER10=1`. Real-silicon validation still blocked on hardware access. See "POWER10 prefix-instruction work" below.
+2. **POWER8 hardware acquisition** or QEMU-power8 CI — closes the `MOZ_PPC64_FORCE_POWER8=1` test gap.
+3. **Sim coverage gap for POWER9 codegen** — `obj-sim-ppc64` validates P8 fallbacks only; flipping `sPOWER9Detected=true` under sim trips ~40 wasm/simd tests on undecoded P9 instructions. Surfaced 2026-04-27 by the initial `MOZ_PPC64_FORCE_POWER10` cascade. Workaround: env var only sets P10, not P9. Closing this would let us validate the P9 codegen path under sim.
+4. **Upstream submission** — squash commits into reviewable patch series.
+5. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
+6. **POWER9 vector FP16 paths** — scalar `xscvdphp`/`xscvhpdp` shipped (commit `771f4502ccdd`); vector `xvcvsphp`/`xvcvhpsp` still unused. Wasm SIMD has no FP16 ops today; revisit if/when the spec adds them.
 
 ### External (non-JIT) issues affecting PPC64
 
@@ -147,6 +97,36 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
 ### Investigated and closed
 
 - **`Overflow` condition POWER9 vs POWER8 OV/OV32.** Originally flagged as a divergence (`mcrxrx` places OV32 at GT vs POWER8 fallback placing OV at GT). Empirical sweep on POWER9 silicon shows `mulldo` always sets OV32 = OV (`mulldo` has no separate "32-bit subset" semantics on the implementations tested), so `branchMulPtr` — the only `ma_b(Overflow,...)` caller in the JIT — gets the right answer on both micro-arches. The OV-vs-OV32 divergence does manifest for `addo`/`subfo`, but those never reach the XER OV path: `branchAddPtr`/`branchSubPtr` Overflow case uses manual sign-overflow XOR detection. No exposure today, no fix needed. Test cases in the empirical sweep: `mulldo (1<<32)*(1<<32)` LT=GT=1, `mulldo 2*INT64_MAX` LT=GT=1; `addo (1<<62)+(1<<62)` LT=1 GT=0 confirms divergence exists for addo, just not used.
+
+- **`MacroAssembler::jump(Label*)` displacement vs constant-pool flush — FIXED 2026-04-28** (commits `d6248beadc3a` for `jump`, `366dffd353ec` for `call` + `ma_b` audit follow-up). Bound-short branch helpers computed `int32_t offset = label->offset() - currentOffset()` *before* `as_b()` / `as_bc()`. The first writeInst could trigger a pending pool flush that emitted a guard branch + 12 bytes of pool data, advancing the buffer by 16 bytes. The actual `b`/`bc` then landed 16 bytes past the intended source with the pre-flush displacement, so it overshot its target by 16 bytes — directly into the rldimi of the next 5-insn imm-construction stanza. Subsequent loop iterations entered the stanza mid-way, leaving the destination register's low half stale (e.g. `INT32_MIN+1` from a recent `MAssertRange` constant-compare against `0x80000001`), and the `lwa` faulted on `0x100000000 | <staleLow>`. Fix: enter the no-pool window first, recompute displacement against the (now stable) `currentOffset`, then emit. Audit pass found two sibling sites (`call` and `ma_b`) and they got the same fix.
+
+  **Cross-cutting lesson — displacement capture must be inside the same flush-quiet window as the emit.** Whenever a per-arch backend has a buffer that auto-flushes constant pools on `writeInst`, any code that (a) reads `currentOffset()` to compute a relative displacement and (b) calls a write helper that may trigger a flush before the actual instruction lands, has the same off-by-poolSize hazard. Audit checklist for similar patterns: every callsite of `as_b(int32_t)`, `as_bc(int16_t, ...)`, and any `as_*` that takes a pre-computed PC-relative offset, in any backend whose buffer is `IonAssemblerBufferWithConstantPools`. Note that opening the `enterNoPool` window *itself* may flush the pool — you must read `currentOffset()` *after* `enterNoPool`, never before. Same shape of bug surfaced once before (`f46c237eaf60`, wasm callable epilogue PoppedFP window).
+
+- **`emitLoad64Stanza` 32-byte in-place patch overflow under simulated OOM — FIXED 2026-04-28** (commit `a3ecac304fcb`). The helper emitted 8 NOP placeholders inside `enterNoPool/leaveNoPool`, then patched all 32 bytes in place via `WriteLoad64Instructions`. Under `oomTest({keepFailing: true})`, partway through the 8 writeInst calls the buffer's `reserve()` would fail and `m_oom` got set, but the in-place patch still wrote 32 bytes — including bytes past the buffer's actual `mCapacity`, into the next heap chunk's header. Symptom surfaced later as `double free or corruption (!prev)` at `~AssemblerBuffer → ~Vector<uint8_t> → _int_free_merge_chunk` on the bail-out path. Fix: skip `WriteLoad64Instructions` when `m_buffer.oom()` is set. **Cross-cutting lesson:** any helper that lays down placeholders and then patches them in place must check `m_buffer.oom()` after the placeholder loop — if any placeholder failed to reserve, the in-place patch will overflow.
+
+- **Compare-exchange-fail-path reservation leak (was PR-Review MED) — AUDITED 2026-04-28, no action.** PPC64's larx/stcx CAS branches out on the `cmp NotEqual` path without clearing the reservation. ARM64's ldxr/stxr CAS in `js/src/jit/arm64/MacroAssembler-arm64.cpp` line 2755 follows the **same pattern** (`b.ne done` on FAIL without `Clrex` or a fake `stxr`), and ARM64 is the mature reference backend. Per LL/SC ISA semantics, an unmatched `lr`/`larx` is benign — the next `lr`/`larx` on the same hardware thread, a context switch, or any reservation-granule invalidation clears it. The three previously-evaluated workarounds (extra `stcx.`, fake-failing `stcx.`, explicit barrier) all pessimise the much-more-common SUCCESS path to address a non-issue.
+
+- **`EmitCallIC` uses `R2.scratchReg()`** — **AUDITED 2026-04-28, no action.** PPC64's `EmitCallIC` in `js/src/jit/ppc64/SharedICHelpers-ppc64.h:38` is identical in shape to the LOONG64, RISCV64, and MIPS-shared versions — same comment ("R2 won't be active when we call ICs, so we can use it as scratch"), same `R2.scratchReg()` use, same call shape. Documented IC ABI: at the moment EmitCallIC fires, the JS Value `R2` is dead. Idiomatic and shared across the LL/SC-style backends.
+
+- **Misc cmp/branch/shift audit list (was PR-Review LOW) — AUDITED 2026-04-28, no action.**
+  - `cmp8Set`/`cmp16Set` Eq/NEq style: signed sign-extension on both sides preserves equality semantics; the unsigned-condition branch already takes the zero-extend path.
+  - `branchTruncateFloat32/DoubleMaybeModUint32` fallible behaviour: `fctidz` saturation triggers the `fail` label on overflow, where the caller falls back to a slow `JS::ToInt32` ABI call that handles all values correctly. Same shape as LOONG64.
+  - `mulHighUnsigned32`: PPC64 ends with `extsw` (sign-extend) where ARM64/RISCV64/x64 use a logical shift right (zero-extend). Matches the documented PPC64 convention "32-bit ops produce canonical sign-extended int32 in a 64-bit register" (see `feedback_compareExchange_sign_extend.md`). All current callers (`udiv32ByConstant`, `umod32ByConstant`) immediately do `rshift32` and use only the low 32 bits, so the divergence has no observable effect.
+  - `lshiftPtr`/`rshiftPtr`: 64-bit shifts via `sld`/`srd`. Power ISA defines these to read shift count from low 6 bits and produce 0 when bit 57 of the shift register is set, so out-of-range shifts are correctly handled in hardware. No explicit mask or extension needed.
+
+- **POWER10 single-insn bitmask collapse — DONE.** All four lane widths share a uniform shape: `HasPOWER10()` → `vextract{b,h,w,d}m` (1 insn); else `loadConstantSimd128 + vbpermq + mfvsrd` (4 insns). Commits `716afb91fe80` (i8x16, also lands emitters + sim decoder), `974f3869c98c` (i16x8), `0e30e4638855` (i32x4), `3565bc8d34cb` (i64x2 P10 gate), `bd1088a41f99` (i64x2 fallback migration to vbpermq). Validated under `obj-sim-ppc64 MOZ_PPC64_FORCE_POWER10=1` and on real POWER9 silicon (fallback path). Sim vbpermq regression fix: commit `69466410cce4`.
+
+- **Patchable load64 stanza LR-clobber removal — DONE on POWER9+** via `addpcis` instead of POWER10 `pld`. `addpcis + ld + b` (3 dynamic insns, 2 dynamic loads) on P9+ wins over both the original P8 `mflr/bcl/mflr/mtlr/ld/b` (6 insns + LR clobber + RAS thrash) AND the originally-planned P10 `pld + .quad` shrink. P9 addpcis is preferred over P10 pld because:
+  - **Broader applicability:** P9+ vs P10+. Every PPC64 box gets the win.
+  - **No 64-byte boundary rule:** `pld`'s prefix-suffix-must-stay-in-the-same-64-byte-block rule (ISA 3.1 §1.6.4) interacts badly with the JitCode allocator's 16-byte alignment.
+  - **Same in-memory size:** keeping the 8-slot footprint avoids the `kNoPoolPatchableBranchInsns = kNoPoolLoad64StanzaInsns + 2` interlock problem.
+  - **Same LR-clobber elimination:** addpcis is a pure ALU op — no LR mutation, no RAS push.
+
+  Stanza shapes (both share `.quad` at slots [6..7] so `ExtractLoad64Value` / `UpdateLoad64Value` are byte-identical):
+  - **POWER9+:** `addpcis rD,0; ld rD,20(rD); b .+24; nop; nop; nop; .quad`
+  - **POWER8 fallback:** `mflr r0; bcl; mflr rD; mtlr r0; ld rD,16(rD); b; .quad`
+
+  Distinguished at patch time by `inst[0]`'s major opcode (31 = mfspr/P8 vs 19 = addpcis/P9+). Verified on POWER9 silicon: wasm jit-test 6177/6177 PASS on default and on `MOZ_PPC64_FORCE_POWER8=1`.
 
 ---
 
