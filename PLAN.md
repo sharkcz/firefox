@@ -88,6 +88,17 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
    - For uniform Int32x4 SIMD constants, 2 prefixed `xxsplti32dx` (16 bytes code) replaces 1 `plxv` + 16-byte pool entry (24 bytes). Saves bytes only when the constant isn't shareable across other simd-const sites.
    - Conclusion: not a clear net win in current SpiderMonkey usage. Revisit if a future pattern emerges where `xxsplti32dx` clearly dominates (e.g., compiler emits an Int32x4 splat hot enough to dwarf coalescing).
 
+7. **POWER9 opcode adoption to shrink hot sequences.** Some POWER9 (ISA 3.0) opcodes were either never wired or removed pre-VR-namespace migration. Re-evaluated post-migration (Simd128 in VSR32-63):
+
+   | # | Opcode(s) | Replaces | Savings |
+   |---|---|---|---|
+   | 1 | `vinsertb` / `vinserth` ✅ DONE (commit `c4dd2b655053`) | `replaceLaneInt{8x16,16x8}` 5-insn extract-modify-reinsert | **3 insns + GPR scratch + 1 cross-domain transfer per call** (P9 path now 2 insns: `mtvsrd + vinsert{b,h}`) |
+   | 2 (candidate) | `vspltb` / `vsplth` (POWER8+, but path applies uniformly) | `splatX16(Register)` / `splatX8(Register)` 6-7-insn replicate-then-mtvsrws | **4-5 insns + drops "splatX16 clobbers src GPR" footgun** (proposed path: `mtvsrd scratch, rhs; vsplt{b,h} dest, scratch, UIM`) |
+
+   **Notes on item #1 (`vinsertb`/`vinserth`, shipped):** re-introduces what `66fa9e6625` removed earlier. That removal was correct AT THE TIME — it predated the VR-namespace migration when Simd128 lived in VSR0-31; the V-form VRT field would have addressed the wrong physical register. Post-migration the encoding mismatch is gone. First sim-decoder pass had the byte-pair order flipped for `vinserth`; caught by running the same wasm test on real P9 silicon (rather than only the sim) and observing the byte-level mismatch. Verified across 10 sweeps (real P9 jit-test/jstests with default + `FORCE_POWER8=1`; sim jit-test/jstests with `FORCE_POWER9/10/8=1`).
+
+   **Notes on item #2 (`vspltb`/`vsplth` candidate):** `splatX16(Register, FloatRegister)` currently emits a 5-insn GPR-side replication of the byte to all 32 bits, then `splatX4` (1-2 insns). The same code carries a "FOOTGUN: splatX16 and splatX8 both CLOBBER their `src` GPR" comment. The proposed `mtvsrd + vspltb` sequence is 2 insns (`vspltb` is basic VMX, available on POWER8+, no `HasPOWER*` gating needed) and the source GPR is no longer touched. Hot for argon2, AES rounds, codec inner loops — every wasm `i8x16.splat` and `i16x8.splat` with a non-constant operand. Not yet implemented; same verification matrix would apply.
+
 ### External (non-JIT) issues affecting PPC64
 
 - **`./mach package` segfaults inside `libglean_ffi.so` on PPC64 LE.** Mach's
