@@ -5182,19 +5182,20 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       VCMP_DONE(2, 8); break;
 
     // === Splat from immediate (5-bit signed splat into all lanes) ===
-    case 524:  // vspltb: VRT[i] = VRB[uimm5]; uimm5 from VRA field (bits 11..15)
+    // ISA defines UIM in BE element numbering. For LE storage, BE element i = LE element (N-1-i).
+    case 524:  // vspltb: VRT[*] = VRB[BE-byte-UIM]; uimm from VRA field (bits 11..15)
       for (int i = 0; i < 16; i++) {
-        SET_LANE_U8(r, i, LANE_U8(b, uimm & 0xF));
+        SET_LANE_U8(r, i, LANE_U8(b, 15 - (uimm & 0xF)));
       }
       setVRBytes(vrt, r); break;
     case 588:  // vsplth
       for (int i = 0; i < 8; i++) {
-        SET_LANE_U16(r, i, LANE_U16(b, uimm & 0x7));
+        SET_LANE_U16(r, i, LANE_U16(b, 7 - (uimm & 0x7)));
       }
       setVRBytes(vrt, r); break;
     case 652:  // vspltw
       for (int i = 0; i < 4; i++) {
-        SET_LANE_U32(r, i, LANE_U32(b, uimm & 0x3));
+        SET_LANE_U32(r, i, LANE_U32(b, 3 - (uimm & 0x3)));
       }
       setVRBytes(vrt, r); break;
 
