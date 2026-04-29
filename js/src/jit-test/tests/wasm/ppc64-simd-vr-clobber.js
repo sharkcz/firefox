@@ -4,9 +4,9 @@
 // scratch and silently corrupt live wasm v128 values the register allocator
 // has placed in those VRs.
 //
-// Background: post-Phase-2.0 the Simd128 register namespace is VR0..VR31.
-// VR0 is non-allocatable (= ScratchSimd128Reg). VR1..VR31 are allocatable.
-// Phase 2.1 swept VR-staging out of most helpers but missed these:
+// Background: PPC64 Simd128 lives in VR0..VR31. VR0 is non-allocatable
+// (= ScratchSimd128Reg); VR1..VR31 are allocatable. The helpers below
+// historically used VR1..VR5 as undeclared scratch:
 //
 //   negInt8x16, negInt16x8                    : clobber VR1 (all CPUs)
 //   negInt32x4, negInt64x2 (POWER8 fallback)  : clobber VR1 (POWER8 only)

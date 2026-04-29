@@ -3233,10 +3233,7 @@ FaultingCodeOffset MacroAssembler::storeUnalignedSimd128(
 //
 // 2. **Do NOT** write to VR1..VR31 (= VSR33..VSR63) without a Lowering
 //    temp. VR1..VR31 are allocatable; a live wasm v128 may be sitting in
-//    any of them. Phase 2.1 fixed ~94 sites that violated this; audit
-//    2026-04-19 found 9 more stragglers (negInt*x*, extAddPairwise*,
-//    unsignedWidenHighInt32x4) that are now also fixed. Don't add new
-//    violations.
+//    any of them. Use `ScratchSimd128Scope` (rule 1) or a Lowering temp.
 //
 // 3. **Red-zone stash** — use `RedZoneStashSimd128` / `RedZoneRestoreSimd128`
 //    (declared just below) when a helper genuinely needs >1 SIMD scratch
@@ -3441,11 +3438,10 @@ void MacroAssembler::splatX4(Register src, FloatRegister dest) {
 }
 
 void MacroAssembler::splatX4(FloatRegister src, FloatRegister dest) {
-  // src holds a float in scalar position (register bits[0:31] as SP, or
-  // bits[0:63] as DP). The float32 value is in register word element 0 (BE)
-  // after xscvdpspn, which is BE word 0 = xxspltw UIM=0.
-  // But typically src is a double-precision FPR holding a float value.
-  // We need to convert to single and place in word 0, then splat.
+  // src is a double-precision FPR holding a float value (the JIT keeps
+  // FP32 in DP-equivalent form on PPC64). Convert DP→SP into BE word 0
+  // (xscvdpspn lays the single at bits[0:31] / BE word 0), then splat
+  // word 0 to all four lanes.
   as_xscvdpspn(dest, src);
   as_xxspltw(dest, dest, 0);
 }
