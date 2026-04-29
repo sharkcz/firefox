@@ -5377,6 +5377,29 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       goto vmx_done;  // Skip the trailing setVRBytes used by VR-targeting ops.
     }
 
+    // === POWER9 vinsertb (XO=781) / vinserth (XO=845) ===
+    // Insert byte/halfword from a VR (NOT a GPR) at an immediate byte
+    // position UIM (BE).
+    //   vinsertb: VRT.byte[UIM]   (BE) ← VRB.byte[7] (BE)
+    //   vinserth: VRT.byte[UIM]   (BE) ← VRB.byte[6] (BE)
+    //             VRT.byte[UIM+1] (BE) ← VRB.byte[7] (BE)
+    // BE byte i ↔ LE byte (15-i). So VRB.byte[6] (BE) = LE byte 9 of
+    // VRB, VRB.byte[7] (BE) = LE byte 8. (Byte-pair order matters —
+    // got this wrong on first try; verified against real-P9 silicon.)
+    case 781:    // vinsertb
+    case 845: {  // vinserth
+      getVRBytes(vrt, r);  // start from current VRT
+      if (xo == 845) {
+        // vinserth: copy 2-byte halfword (BE bytes 6..7 of VRB).
+        r[15 - uimm]     = b[9];  // BE byte UIM   ← VRB BE byte 6
+        r[14 - uimm]     = b[8];  // BE byte UIM+1 ← VRB BE byte 7
+      } else {
+        // vinsertb: copy a single byte (BE byte 7 of VRB).
+        r[15 - uimm]     = b[8];  // BE byte UIM   ← VRB BE byte 7
+      }
+      setVRBytes(vrt, r); break;
+    }
+
     // === POWER10 vinsbrx (XO=783) / vinshrx (XO=847) ===
     // Right-indexed (LE-natural) byte/halfword insert from GPR. RA's
     // low 4 bits supply the byte position (mod 16); for vinshrx the

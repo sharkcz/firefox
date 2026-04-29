@@ -2050,6 +2050,27 @@ DEF_VINS_RX(vinsbrx)
 DEF_VINS_RX(vinshrx)
 #undef DEF_VINS_RX
 
+// POWER9 (ISA 3.0) Vector Insert byte/halfword from VR at immediate byte
+// position. V-form: VRT at bits 21..25, UIM at bits 16..20, VRB at bits
+// 11..15. Both VRT and VRB are masked to the 5-bit VR field via
+// `encoding() & 31` — the JIT's Simd128 lives in VSR32-63 (= VR0-31)
+// post-Phase 2.0, so this maps cleanly.
+#define DEF_VINSERT(op, max_uim, uim_step)                                  \
+  BufferOffset Assembler::as_##op(FloatRegister vrt, FloatRegister vrb,    \
+                                  uint8_t uim) {                           \
+    MOZ_ASSERT(uim <= (max_uim));                                          \
+    MOZ_ASSERT((uim) % (uim_step) == 0);                                   \
+    spew(#op "\tvr%u,vr%u,%u", uint32_t(vrt.encoding() & 31),              \
+         uint32_t(vrb.encoding() & 31), uint32_t(uim));                    \
+    return writeInst(PPC_##op |                                            \
+                     ((uint32_t(vrt.encoding()) & 31) << 21) |             \
+                     (uint32_t(uim) << 16) |                               \
+                     ((uint32_t(vrb.encoding()) & 31) << 11));             \
+  }
+DEF_VINSERT(vinsertb, 15, 1)
+DEF_VINSERT(vinserth, 14, 2)
+#undef DEF_VINSERT
+
 // VMX binary VX-form pack/merge (re-use DEF_VMX_VVV pattern).
 #define DEF_VMX_VVV(op)                                                    \
   BufferOffset Assembler::as_##op(uint8_t vrt, uint8_t vra, uint8_t vrb) { \

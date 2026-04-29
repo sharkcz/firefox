@@ -741,6 +741,17 @@ enum PPCOpcodes {
   // VX-form, opcode 4. RA at bits 16..20, RB at bits 11..15.
   PPC_vinsbrx = 0x1000030F,  // POWER10 (XO=783)
   PPC_vinshrx = 0x1000034F,  // POWER10 (XO=847)
+  // POWER9 (ISA 3.0) vector insert byte/halfword from VR at immediate
+  // byte position:
+  //   vinsertb VRT, VRB, UIM  VRT.byte[UIM]      ← VRB.byte[7]    (BE)
+  //   vinserth VRT, VRB, UIM  VRT.hword[UIM..+1] ← VRB.byte[6..7] (BE)
+  // V-form, opcode 4. VRB at bits 11..15, UIM at bits 16..20. Re-introduces
+  // what 66fa9e6625 removed — that removal was pre-VR-namespace migration
+  // when Simd128 lived in VSR0-31. Post-Phase 2.0 (same day), Simd128 is
+  // in VSR32-63 and the V-form VRT field correctly addresses our Simd128
+  // storage via `encoding() & 31`.
+  PPC_vinsertb = 0x1000030D,  // POWER9 (XO=781)
+  PPC_vinserth = 0x1000034D,  // POWER9 (XO=845)
   PPC_vpopcntb = 0x10000703,
   PPC_vsl = 0x100001C4,
   PPC_vslb = 0x10000104,
@@ -2095,6 +2106,11 @@ class Assembler : public AssemblerShared {
   // RA & 0xE for vinshrx). "rx" = right-indexed = LE-natural.
   BufferOffset as_vinsbrx(FloatRegister vrt, Register ra, Register rb);
   BufferOffset as_vinshrx(FloatRegister vrt, Register ra, Register rb);
+  // POWER9 (ISA 3.0) Vector Insert byte / halfword from VR at immediate
+  // byte position. UIM range: vinsertb 0..15, vinserth 0..14
+  // (caller must enforce; vinserth UIM is in bytes, even-aligned).
+  BufferOffset as_vinsertb(FloatRegister vrt, FloatRegister vrb, uint8_t uim);
+  BufferOffset as_vinserth(FloatRegister vrt, FloatRegister vrb, uint8_t uim);
 
   // VA-form ternary VMX instructions.
   BufferOffset as_vmladduhm(uint8_t vrt, uint8_t vra, uint8_t vrb, uint8_t vrc);

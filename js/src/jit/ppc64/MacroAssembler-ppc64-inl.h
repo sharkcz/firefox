@@ -3607,8 +3607,17 @@ void MacroAssembler::replaceLaneInt8x16(unsigned lane, Register rhs,
     as_vinsbrx(lhsDest, idx, rhs);
     return;
   }
+  if (HasPOWER9()) {
+    // 2 insns + 1 VSR scratch: stage rhs in BE 0..63 of a scratch VSR
+    // (low byte of rhs lands at BE byte 7), then vinsertb copies that
+    // BE byte 7 into lhsDest's BE byte (15 - lane) = wasm lane L.
+    ScratchSimd128Scope scratch(*this);
+    as_mtvsrd(scratch, rhs);
+    as_vinsertb(lhsDest, scratch, 15 - lane);
+    return;
+  }
   {
-    // Extract dword, use rldimi to insert byte, write back.
+    // POWER8: extract dword, use rldimi to insert byte, write back.
     // Only needs 1 GPR scratch.
     UseScratchRegisterScope temps(asMasm());
     ScratchSimd128Scope scratch128(*this);
@@ -3653,9 +3662,18 @@ void MacroAssembler::replaceLaneInt16x8(unsigned lane, Register rhs,
     as_vinshrx(lhsDest, idx, rhs);
     return;
   }
+  if (HasPOWER9()) {
+    // 2 insns + 1 VSR scratch: stage rhs in BE 0..63 (low 16 of rhs
+    // lands at BE bytes 6..7), then vinserth copies those two bytes
+    // into lhsDest's BE bytes (14 - 2L)..(15 - 2L) = wasm lane L.
+    ScratchSimd128Scope scratch(*this);
+    as_mtvsrd(scratch, rhs);
+    as_vinserth(lhsDest, scratch, 14 - 2 * lane);
+    return;
+  }
   {
-    // Extract dword, rldimi to insert halfword, write back. Same dw1-undef
-    // invariant as replaceLaneInt8x16 above.
+    // POWER8: extract dword, rldimi to insert halfword, write back.
+    // Same dw1-undef invariant as replaceLaneInt8x16 above.
     UseScratchRegisterScope temps(asMasm());
     ScratchSimd128Scope scratch128(*this);
     Register tmp = temps.Acquire();
