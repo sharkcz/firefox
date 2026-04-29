@@ -5401,6 +5401,26 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       setVRBytes(vrt, r); break;
     }
 
+    // === POWER9 vextractub (XO=525) / vextractuh (XO=589) ===
+    // Extract one byte/halfword from VRB at immediate BE position UIM
+    // and place it at BE byte 7 of VRT, with all other bytes of VRT
+    // zeroed. Companion to vinsertb/h; chooses an immediate BE position
+    // and lands the result at the low byte of VRT (= low byte of mfvsrd).
+    //   vextractub: VRT.byte[7] (BE) ← VRB.byte[UIM] (BE), rest = 0
+    //   vextractuh: VRT.byte[6] (BE) ← VRB.byte[UIM]   (BE)
+    //               VRT.byte[7] (BE) ← VRB.byte[UIM+1] (BE), rest = 0
+    case 525:    // vextractub
+    case 589: {  // vextractuh
+      memset(r, 0, sizeof(r));
+      if (xo == 589) {
+        r[9] = b[15 - uimm];  // VRT BE byte 6 ← VRB BE byte UIM
+        r[8] = b[14 - uimm];  // VRT BE byte 7 ← VRB BE byte UIM+1
+      } else {
+        r[8] = b[15 - uimm];  // VRT BE byte 7 ← VRB BE byte UIM
+      }
+      setVRBytes(vrt, r); break;
+    }
+
     // === POWER10 vinsbrx (XO=783) / vinshrx (XO=847) ===
     // Right-indexed (LE-natural) byte/halfword insert from GPR. RA's
     // low 4 bits supply the byte position (mod 16); for vinshrx the

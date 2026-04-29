@@ -3535,6 +3535,14 @@ void MacroAssembler::unsignedExtractLaneInt8x16(uint32_t lane,
                                                 FloatRegister src,
                                                 Register dest) {
   MOZ_ASSERT(lane < 16);
+  if (HasPOWER9()) {
+    // vextractub puts VRB.BE_byte[UIM] at VRT.BE_byte[7] with the rest
+    // zeroed; mfvsrd then reads BE bytes 0..7 → low byte of dest, high
+    // bytes already 0. No mask needed.
+    as_vextractub(ScratchSimd128Reg, src, 15 - lane);
+    as_mfvsrd(dest, ScratchSimd128Reg);
+    return;
+  }
   ExtractLaneToGPR(*this, lane, src, dest, 1, 8);
   as_rldicl(dest, dest, 0, 56);
 }
@@ -3543,6 +3551,11 @@ void MacroAssembler::unsignedExtractLaneInt16x8(uint32_t lane,
                                                 FloatRegister src,
                                                 Register dest) {
   MOZ_ASSERT(lane < 8);
+  if (HasPOWER9()) {
+    as_vextractuh(ScratchSimd128Reg, src, 14 - 2 * lane);
+    as_mfvsrd(dest, ScratchSimd128Reg);
+    return;
+  }
   ExtractLaneToGPR(*this, lane, src, dest, 2, 16);
   as_rldicl(dest, dest, 0, 48);
 }
@@ -5584,6 +5597,12 @@ void MacroAssembler::divFloat32x4(FloatRegister lhs, FloatRegister rhs,
 void MacroAssembler::extractLaneInt16x8(uint32_t lane, FloatRegister src,
                                         Register dest) {
   MOZ_ASSERT(lane < 8);
+  if (HasPOWER9()) {
+    as_vextractuh(ScratchSimd128Reg, src, 14 - 2 * lane);
+    as_mfvsrd(dest, ScratchSimd128Reg);
+    as_extsh(dest, dest);
+    return;
+  }
   ExtractLaneToGPR(*this, lane, src, dest, 2, 16);
   as_extsh(dest, dest);
 }
@@ -5597,6 +5616,12 @@ void MacroAssembler::extractLaneInt32x4(uint32_t lane, FloatRegister src,
 void MacroAssembler::extractLaneInt8x16(uint32_t lane, FloatRegister src,
                                         Register dest) {
   MOZ_ASSERT(lane < 16);
+  if (HasPOWER9()) {
+    as_vextractub(ScratchSimd128Reg, src, 15 - lane);
+    as_mfvsrd(dest, ScratchSimd128Reg);
+    as_extsb(dest, dest);
+    return;
+  }
   ExtractLaneToGPR(*this, lane, src, dest, 1, 8);
   as_extsb(dest, dest);
 }

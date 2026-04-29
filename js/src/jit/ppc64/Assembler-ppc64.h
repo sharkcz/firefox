@@ -752,6 +752,8 @@ enum PPCOpcodes {
   // storage via `encoding() & 31`.
   PPC_vinsertb = 0x1000030D,  // POWER9 (XO=781)
   PPC_vinserth = 0x1000034D,  // POWER9 (XO=845)
+  PPC_vextractub = 0x1000020D,  // POWER9 (XO=525)
+  PPC_vextractuh = 0x1000024D,  // POWER9 (XO=589)
   PPC_vpopcntb = 0x10000703,
   PPC_vsl = 0x100001C4,
   PPC_vslb = 0x10000104,
@@ -2111,6 +2113,14 @@ class Assembler : public AssemblerShared {
   // (caller must enforce; vinserth UIM is in bytes, even-aligned).
   BufferOffset as_vinsertb(FloatRegister vrt, FloatRegister vrb, uint8_t uim);
   BufferOffset as_vinserth(FloatRegister vrt, FloatRegister vrb, uint8_t uim);
+  // POWER9 (ISA 3.0) Vector Extract byte / halfword from VR at immediate
+  // BE byte position. UIM range: vextractub 0..15, vextractuh 0..14
+  // (caller must enforce; vextractuh UIM is in bytes, even-aligned). The
+  // extracted byte/halfword lands at BE byte 7 of VRT, with the rest
+  // zeroed — so a subsequent mfvsrd reads it as the low byte/halfword
+  // of the GPR with implicit zero-extension.
+  BufferOffset as_vextractub(FloatRegister vrt, FloatRegister vrb, uint8_t uim);
+  BufferOffset as_vextractuh(FloatRegister vrt, FloatRegister vrb, uint8_t uim);
 
   // VA-form ternary VMX instructions.
   BufferOffset as_vmladduhm(uint8_t vrt, uint8_t vra, uint8_t vrb, uint8_t vrc);
