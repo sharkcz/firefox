@@ -72,7 +72,7 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
    | # | Opcode(s) | Replaces | Savings |
    |---|---|---|---|
    | 1 | `brd` ✅ DONE (commit `5f4c9cfc5331`) | `byteSwap64` 3-insn `mtvsrd`+`xxbrd`+`mfvsrd` | 2 insns + GPR↔FPR round-trip |
-   | 2 | `vinsd` / `vinsw` | `replaceLaneInt{32x4,64x2}` from GPR (P9 path: 2 insns) | 1 insn + a scratch VSR |
+   | 2 | `vinsd` / `vinsw` ✅ DONE (commit `f4cd8f6e8f85`) | `replaceLaneInt{32x4,64x2}` from GPR (P9 path: 2 insns) | 1 insn + a scratch VSR |
    | 3 | `brh` / `brw` | `byteSwap16{Sign,Zero}Extend` (3-4 insns) and `byteSwap32` (4 insns) | 1-2 insns each |
    | 4 | `vinsbvix` / `vinshvix` (or variable-index variant) | `replaceLaneInt{8x16,16x8}` extract-modify-reinsert (5 insns each) | 4 insns each — biggest single win |
    | 5 | `xxsplti32dx` | `loadConstantFloat32` / Int32x4-uniform constants | 1 insn, eliminates the pool slot |
