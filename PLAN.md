@@ -74,7 +74,7 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
    | 1 | `brd` ✅ DONE (commit `5f4c9cfc5331`) | `byteSwap64` 3-insn `mtvsrd`+`xxbrd`+`mfvsrd` | 2 insns + GPR↔FPR round-trip |
    | 2 | `vinsd` / `vinsw` ✅ DONE (commit `f4cd8f6e8f85`) | `replaceLaneInt{32x4,64x2}` from GPR (P9 path: 2 insns) | 1 insn + a scratch VSR |
    | 3 | `brh` / `brw` ✅ DONE (commit `f9ca2d53a002`) | `byteSwap16{Sign,Zero}Extend` (3-4 insns) and `byteSwap32` (4 insns) | 1-2 insns each |
-   | 4 | `vinsbvix` / `vinshvix` (or variable-index variant) | `replaceLaneInt{8x16,16x8}` extract-modify-reinsert (5 insns each) | 4 insns each — biggest single win |
+   | 4 | `vinsbrx` / `vinshrx` ✅ DONE (commit `e7891ce7a96f`) | `replaceLaneInt{8x16,16x8}` extract-modify-reinsert (5 insns each) | 3 insns each + drop VSR scratch (P10 has no immediate-index byte/hword form, so we use the right-indexed register-form: li + vins{b,h}rx = 2 insns) |
    | 5 | `xxsplti32dx` | `loadConstantFloat32` / Int32x4-uniform constants | 1 insn, eliminates the pool slot |
    | 6 | `mtvsrbmi` | `loadConstantSimd128` for byte-mask shapes | 1 insn, eliminates the pool slot |
    | 7 (defer) | `xxblendv{b,h,w,d}` | element-aligned `xxsel` sites (~36 today) | same insn count; potential µarch-fusion gain only |
