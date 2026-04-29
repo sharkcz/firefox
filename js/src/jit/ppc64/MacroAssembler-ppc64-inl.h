@@ -3409,43 +3409,25 @@ void MacroAssembler::loadConstantSimd128(const SimdConstant& v,
 // For VSX word ops (xxspltw), BE word index = 3 - wasm_word.
 // For doubleword ops, BE dword index = 1 - wasm_dword.
 
-// FOOTGUN: splatX16 and splatX8 both CLOBBER their `src` GPR — they reuse
-// it as a second scratch during byte/halfword replication. Any caller that
-// still needs `src` after the call must copy it to another register first,
-// or reload the constant if `src` held an immediate. splatX4 does NOT have
-// this behavior (it uses mtvsrws/mtvsrd directly). We cost at least one
-// debugging session per new caller that misses this, so any new call site
-// of splatX8/splatX16 should have a local comment acknowledging the
-// clobber — see DEF_VAR_SHIFT_NARROW (copies rhs first) and
-// DEF_EXT_ADD_PAIRWISE (reloads the constant 1 between calls) for
-// reference patterns.
-
 void MacroAssembler::splatX16(Register src, FloatRegister dest) {
-  // Replicate low byte to all 32 bits, then splatX4. Uses 1 GPR temp +
-  // CLOBBERS src (see FOOTGUN note above).
-  UseScratchRegisterScope temps(asMasm());
-  Register tmp = temps.Acquire();
-  as_rldicl(tmp, src, 0, 56);  // tmp = src & 0xFF
-  x_slwi(src, tmp, 8);         // src = byte << 8  [src clobbered]
-  as_or_(tmp, tmp, src);       // tmp = byte | (byte << 8)
-  x_slwi(src, tmp, 16);        // src = hword << 16 [src clobbered again]
-  as_or_(tmp, tmp, src);       // tmp = byte|byte|byte|byte
-  splatX4(tmp, dest);
+  // mtvsrd writes src into BE 0..63 of dest (low byte at BE byte 7);
+  // vspltb then splats that byte over all 16 lanes. dest aliases as
+  // both source and destination — vspltb tolerates this. No extra
+  // scratch register required, so callers that already hold a
+  // ScratchSimd128Scope (extAddPairwise*, var-shift narrow forms) do
+  // not see a nested-acquire collision.
+  as_mtvsrd(dest, src);
+  as_vspltb(dest, dest, 7);
 }
 
 void MacroAssembler::splatX8(Register src, FloatRegister dest) {
-  // Replicate low 16 bits of src to all halfwords. Uses 1 GPR temp +
-  // CLOBBERS src (see FOOTGUN note above).
-  //
-  // CRITICAL: must mask src to 16 bits before OR — negative i32 values
-  // have upper bits set which corrupts the halfword splat. Verified
-  // empirically: without masking, shr_u16x8(-15) gives wrong results.
-  UseScratchRegisterScope temps(asMasm());
-  Register tmp = temps.Acquire();
-  as_rldicl(tmp, src, 0, 48);  // tmp = src & 0xFFFF (clean)
-  x_slwi(src, tmp, 16);        // src = (src & 0xFFFF) << 16 [src clobbered]
-  as_or_(tmp, tmp, src);       // tmp = hw | (hw << 16) = replicated word
-  splatX4(tmp, dest);
+  // Same shape as splatX16 with halfword granularity. mtvsrd places
+  // the low 16 bits at BE halfword 3 (= BE bytes 6..7); vsplth picks
+  // it up and splats across 8 lanes. vsplth reads only the chosen
+  // halfword, so negative i32 inputs do not need a 16-bit pre-mask
+  // (which the previous GPR-replicate path required).
+  as_mtvsrd(dest, src);
+  as_vsplth(dest, dest, 3);
 }
 
 void MacroAssembler::splatX4(Register src, FloatRegister dest) {
