@@ -13,15 +13,24 @@
 
 **SpiderMonkey JIT + Full Firefox: FULLY WORKING.**
 
-| Suite | POWER9 | POWER8 (forced) |
+**Real PPC64 hardware** (`tle@192.168.1.247`, POWER9 silicon, `obj-sm-release` GCC):
+
+| Suite | POWER9 default | `MOZ_PPC64_FORCE_POWER8=1` |
 |---|---|---|
-| Release (GCC), full jit-tests | PASSED ALL | PASSED ALL |
+| Full jit-tests | PASSED ALL | PASSED ALL |
 | `wasm/` (`--jitflags=ion`), 6090 tests | PASSED ALL | PASSED ALL |
 | `wasm/js-promise-integration/`, 42 tests | PASSED ALL | PASSED ALL |
 | `wasm/simd`, 191 tests | PASSED ALL | PASSED ALL |
 | Full `jstests` (JSPI on) | 54,398 / 54,398 | 54,398 / 54,398 |
 
-**ARM64-host sim (`obj-sim-ppc64`)**: full jit-test + jstests sweeps PASSED ALL under `MOZ_PPC64_FORCE_POWER8=1`, `MOZ_PPC64_FORCE_POWER9=1`, and `MOZ_PPC64_FORCE_POWER9=1 MOZ_PPC64_FORCE_POWER10=1` (matches real-P10 silicon detection). Sim-only timeouts on `wasm/atomicity.js` and `wasm/ppc64-compare-select-bench.js` are now properly skipped (the former joins the existing simulator-skip list; the latter's broken `skip:` directive was repaired). Closes the long-standing P9 sim coverage gap; remaining gating is real POWER10 silicon.
+**ARM64-host simulator** (`tle@192.168.64.3`, `obj-sim-ppc64`, last sweep 2026-04-29):
+
+| Suite | `FORCE_POWER8=1` | `FORCE_POWER9=1` | `FORCE_POWER9=1 + FORCE_POWER10=1` |
+|---|---|---|---|
+| Full jit-tests | PASSED ALL | PASSED ALL | PASSED ALL |
+| Full `jstests` (JSPI on) | PASSED ALL | PASSED ALL | PASSED ALL |
+
+The P10 column matches real-P10 silicon detection (real `hwcap2` sets both ARCH_3_00 and ARCH_3_1). Sim-only known-slow tests (`wasm/atomicity.js`, `wasm/ppc64-compare-select-bench.js`) are now properly skipped — the former joined the existing simulator-skip list (parallel to arm/arm64/mips64/riscv64/loong64); the latter had a malformed `skip:` directive (the runner only recognises `skip-if`) so it was actually being executed and timing out.
 
 **Browser (POWER9):** JetStream 3.0 browser = 37.05 pts. SM-shell JetStream = 36.82 pts (P9) / 35.50 pts (P8 forced). The ~3.6 % gap is the `min/maxDouble` fallback, rem/mod fallback, and a few P8-slower SIMD paths. Speedometer 3.1, Google Maps, Google Earth all run to completion.
 
