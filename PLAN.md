@@ -25,7 +25,7 @@
 
 **ARM64-host simulator** (`tle@192.168.64.3`, `obj-sim-ppc64`, last sweep 2026-04-29):
 
-| Suite | `FORCE_POWER8=1` | `FORCE_POWER9=1` | `FORCE_POWER9=1 + FORCE_POWER10=1` |
+| Suite | `FORCE_POWER8=1` | `FORCE_POWER9=1` | `FORCE_POWER10=1` |
 |---|---|---|---|
 | Full jit-tests | PASSED ALL | PASSED ALL | PASSED ALL |
 | Full `jstests` (JSPI on) | PASSED ALL | PASSED ALL | PASSED ALL |
@@ -61,7 +61,7 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
 
 ### Truly open
 
-1. **POWER10 hardware validation** — `HasPOWER10()` + emitters (`paddi`/`pld`/`plxv`/`plfd`/`plfs`) + JIT call sites are shipped and exercised end-to-end under `obj-sim-ppc64` with `MOZ_PPC64_FORCE_POWER9=1 MOZ_PPC64_FORCE_POWER10=1` (matches real-P10 silicon detection — full jit-test + jstests PASSED ALL 2026-04-29). Real-silicon validation still blocked on hardware access. See "POWER10 prefix-instruction work" below.
+1. **POWER10 hardware validation** — `HasPOWER10()` + emitters + JIT call sites are shipped and exercised end-to-end under `obj-sim-ppc64` with `MOZ_PPC64_FORCE_POWER10=1` (which now implies `FORCE_POWER9=1`, matching real-P10 silicon detection — full jit-test + jstests PASSED ALL 2026-04-29). Real-silicon validation still blocked on hardware access. See "POWER10 prefix-instruction work" below.
 2. **POWER8 hardware acquisition** or QEMU-power8 CI — closes the `MOZ_PPC64_FORCE_POWER8=1` test gap.
 3. **Upstream submission** — squash commits into reviewable patch series.
 4. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
@@ -201,7 +201,7 @@ Power ISA v3.1 prefixed instructions are 8 bytes (4-byte prefix word + 4-byte su
 - **`plxv` repurposes suffix bit 26 as TX.** Its opcode field is 5 bits at LE 31..27 (= 25), not the standard 6-bit field. The bit is the high bit of the 6-bit XT VSR number; consumers must extract `(rt | (TX << 5))`.
 - **`pld` is not a win for FP constants.** `pld + mtvsrd` is 2 insns vs P9's `addpcis + lfd` 2 insns — same. The FP win requires `plfd`/`plfs` (direct FPR target). Easy trap when the deferred-item list says "pld/plxv".
 - **64-byte boundary guard at emit time vs patch time.** For freely-emitted prefixed insns the assembler inserts a leading nop when `currentOffset() % 64 == 60`. For pool-load patches (where the slot offset is fixed by `loadFromPool*` ahead of time), the guard is at patch time: choose between slot 0 and slot 1 for the prefix based on `loadAddr % 64`. Both encode the same rule; the placement differs.
-- **`MOZ_PPC64_FORCE_POWER10` deliberately does NOT also force P9.** Real silicon sets both via `hwcap2`; setting them independently under the sim lets us validate the P10 path without conflating it with P9. The historical P9 sim coverage gap (undecoded P9 instructions tripping ~40 wasm/simd tests) was closed 2026-04-29 by adding decoders for `addpcis`, `mods*/modu*`, `mtvsrws`, `xxspltib`, `xxinsertw`, `xscvdpsp(n)` HW conformance, `xs{max,min}jdp`, `xscvdphp`/`xscvhpdp` and mirroring OV→OV32 in the sim's XER; full sim sweeps now PASS under both `FORCE_POWER9=1` and `FORCE_POWER9=1 FORCE_POWER10=1`.
+- **`MOZ_PPC64_FORCE_POWER10` implies `MOZ_PPC64_FORCE_POWER9` (commit `4eceafe77158`).** Real silicon sets both via `hwcap2`, so the env-var convention follows. The decoupled form was a transitional measure during the historical P9 sim coverage gap (undecoded P9 instructions tripping ~40 wasm/simd tests). That gap was closed 2026-04-29 by adding decoders for `addpcis`, `mods*/modu*`, `mtvsrws`, `xxspltib`, `xxinsertw`, `xscvdpsp(n)` HW conformance, `xs{max,min}jdp`, `xscvdphp`/`xscvhpdp` and mirroring OV→OV32 in the sim's XER. Full sim sweeps now PASS under `FORCE_POWER9=1` alone or `FORCE_POWER10=1` alone.
 
 ### Simd128 VR-namespace migration
 
