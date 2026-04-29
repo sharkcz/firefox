@@ -75,11 +75,16 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
    | 2 | `vinsd` / `vinsw` ✅ DONE (commit `f4cd8f6e8f85`) | `replaceLaneInt{32x4,64x2}` from GPR (P9 path: 2 insns) | 1 insn + a scratch VSR |
    | 3 | `brh` / `brw` ✅ DONE (commit `f9ca2d53a002`) | `byteSwap16{Sign,Zero}Extend` (3-4 insns) and `byteSwap32` (4 insns) | 1-2 insns each |
    | 4 | `vinsbrx` / `vinshrx` ✅ DONE (commit `e7891ce7a96f`) | `replaceLaneInt{8x16,16x8}` extract-modify-reinsert (5 insns each) | 3 insns each + drop VSR scratch (P10 has no immediate-index byte/hword form, so we use the right-indexed register-form: li + vins{b,h}rx = 2 insns) |
-   | 5 | `xxsplti32dx` | `loadConstantFloat32` / Int32x4-uniform constants | 1 insn, eliminates the pool slot |
+   | 5 | `xxsplti32dx` ✗ EVALUATED, NOT WORTH IT (see below) | `loadConstantFloat32` / Int32x4-uniform constants | break-even on insns; loses pool coalescing |
    | 6 | `mtvsrbmi` | `loadConstantSimd128` for byte-mask shapes | 1 insn, eliminates the pool slot |
    | 7 (defer) | `xxblendv{b,h,w,d}` | element-aligned `xxsel` sites (~36 today) | same insn count; potential µarch-fusion gain only |
 
    Niche / no current consumer (don't add yet): `vrlq`/`vsrq`/`vslq`/`vsraq`, `cfuged`/`pdepd`/`pextd`, `cntlzdm`/`cnttzdm`, `lxvkq`, `xxgenpcvbm`. Each item also needs a matching sim decoder so `obj-sim-ppc64` with `FORCE_POWER10=1` keeps PASSING ALL.
+
+   **Notes on item #5 (`xxsplti32dx`, evaluated and reverted):** the instruction writes a 32-bit immediate splatted into both 32-bit halves of one VSR doubleword. Empirical encoding verified, sim decoder works, but the use-site analysis came out negative:
+   - For `loadConstantFloat32`, PPC64 FPRs hold doubles in FP64-equivalent form. `xxsplti32dx` lays down the raw FP32 bit pattern; turning that into the FP64-equivalent the JIT expects requires a follow-up `xscvspdpn`. Total 2 insns — same as P9's `addpcis + lfs`. Pool slot saved BUT FP32 constant coalescing in the pool is lost; for hot Math constants (0.5, 1.0, 2.0) coalescing is a real win.
+   - For uniform Int32x4 SIMD constants, 2 prefixed `xxsplti32dx` (16 bytes code) replaces 1 `plxv` + 16-byte pool entry (24 bytes). Saves bytes only when the constant isn't shareable across other simd-const sites.
+   - Conclusion: not a clear net win in current SpiderMonkey usage. Revisit if a future pattern emerges where `xxsplti32dx` clearly dominates (e.g., compiler emits an Int32x4 splat hot enough to dwarf coalescing).
 
 ### External (non-JIT) issues affecting PPC64
 
