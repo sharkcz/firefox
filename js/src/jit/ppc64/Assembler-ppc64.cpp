@@ -1063,6 +1063,7 @@ DEF_ALUE_S(cnttzw)
 
 DEF_XFORM2S(popcntd)
 DEF_XFORM2S(popcntw)
+DEF_XFORM2S(brd)  // POWER10
 
 // --- Bitwise logical (three-register) ---
 

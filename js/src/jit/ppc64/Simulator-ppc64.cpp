@@ -2869,6 +2869,11 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       setRegister(ra, I64(PopCountPerByte(U64(getRegister(rt)))));
       break;
     }
+    case 187: {
+      // brd (POWER10): RA = byte-reverse(RS) full 64-bit doubleword.
+      setRegister(ra, I64(__builtin_bswap64(U64(getRegister(rt)))));
+      break;
+    }
 
     // --- Compare (X-form) ---
     case 0: {

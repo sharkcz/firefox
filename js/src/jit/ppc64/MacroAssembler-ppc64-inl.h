@@ -414,7 +414,10 @@ void MacroAssembler::byteSwap32(Register reg) {
 }
 
 void MacroAssembler::byteSwap64(Register64 reg64) {
-  if (HasPOWER9()) {
+  if (HasPOWER10()) {
+    // 1 insn, no FPR round-trip.
+    as_brd(reg64.reg, reg64.reg);
+  } else if (HasPOWER9()) {
     as_mtvsrd(ScratchDoubleReg, reg64.reg);
     as_xxbrd(ScratchDoubleReg, ScratchDoubleReg);
     as_mfvsrd(reg64.reg, ScratchDoubleReg);
