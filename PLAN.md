@@ -188,7 +188,6 @@ Read these before touching SIMD code.
 - **Dest aliasing is a full matrix.** For every destructive SIMD helper reason about *all four* cases — no-alias, `dest == lhs`, `dest == rhs`, `lhs == rhs`. The argon2 miscompile came from handling only `dest == lhs`. Prefer native VMX forms (e.g. `vmul{e,o}{u,s}w`) that `EmitVmxBinary` stages through VR0/VR1 and handles both aliasing cases for free.
 - **ScratchSimd128 ≠ ScratchDouble (post-VR-migration):** `ScratchSimd128Reg` is v0, `ScratchDoubleReg` is f0 — distinct physical registers.
 - **Scalar FP X/A-form ops lack a TX/BX bit:** `fcfid`, `fctiwz`, `lfdx`, `fcmpu` etc. encode only a 5-bit FRT/FRB — emitting them on a Simd128 reg would corrupt the opcode. Bridge through `ScratchDoubleScope` (f0) and move via `xxlor` (XX3-form).
-- **`splatX{8,16}` clobbers its source GPR.** Variable-shift Int8/Int16 callers must `xs_mr` a scratch GPR first.
 - **`replaceLaneInt32x4` P8 fallback needs 1 GPR scratch.** If the caller holds both `r11` and `r12`, it asserts. See `truncSatFloat64x2ToInt32x4` for the workaround.
 - **Verify against ISA, not comments.** Never trust AI agent analysis for PPC64 semantics. Verify against Power ISA manual AND empirical C test programs.
 - **Red-zone stash pattern.** ELFv2 reserves 288 bytes below SP. Three SIMD helpers (`extAddPairwiseInt*`, `dotInt8x16Int7x16ThenAdd` 4-arg, `swizzleInt8x16`) use 16-32 bytes of it when a Lowering temp would be a bigger cross-file change.

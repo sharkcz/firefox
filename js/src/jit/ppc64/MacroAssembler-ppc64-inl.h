@@ -3266,10 +3266,6 @@ FaultingCodeOffset MacroAssembler::storeUnalignedSimd128(
 //    self-contained to a single helper. The `MOZ_ASSERT(slot < 2)` inside
 //    the helpers enforces this at test time.
 //
-// 4. `splatX{8,16}` CLOBBER their source GPR (see the footgun note at
-//    those helpers). Copy the source or reload the constant before the
-//    next use. splatX4 is safe.
-//
 // Simd128 lives in VR-namespace (VSR32-63), so VMX ops address Simd128
 // FloatRegisters directly with no staging. Encoding is 32-63; the VMX
 // VR field is 5-bit (0-31), so we mask with `& 31`.
@@ -4677,8 +4673,7 @@ void MacroAssembler::absFloat64x2(FloatRegister src, FloatRegister dest) {
 // there. ScratchSimd128Reg + red-zone stash is the safe contract.)
 // Always-safe pattern: stash src to red zone so dest can be freely overwritten,
 // stash even to red zone after first vmul so we can rebuild splat(1) for the
-// second vmul. NB: splatX{8,16} clobbers its source GPR, so we must reload
-// the constant 1 into tmp before each call.
+// second vmul.
 #define DEF_EXT_ADD_PAIRWISE(helper, splatFn, vmulEvenOp, vmulOddOp, vaddOp) \
   void MacroAssembler::helper(FloatRegister src, FloatRegister dest) {       \
     ScratchSimd128Scope scratch(*this);                                      \
@@ -4695,7 +4690,6 @@ void MacroAssembler::absFloat64x2(FloatRegister src, FloatRegister dest) {
     vmulEvenOp(destEnc, srcEnc, s); /* dest = even */                        \
     RedZoneStashSimd128(*this, dest, 1);                                     \
     RedZoneRestoreSimd128(*this, 0, scratch);                                \
-    movePtr(ImmWord(0x01), tmp); /* splatFn clobbered tmp on prior call */   \
     splatFn(tmp, dest);                                                      \
     vmulOddOp(destEnc, s, destEnc); /* dest = odd */                         \
     RedZoneRestoreSimd128(*this, 1, scratch);                                \
@@ -5821,21 +5815,11 @@ void MacroAssembler::widenDotInt16x8(FloatRegister lhs, FloatRegister rhs,
 
 // SIMD variable-shift and FMA helpers.
 
-// splatX16 / splatX8 clobber their `src` GPR (they reuse it as a temp).
-// The shared helper contract preserves `rhs` (matches ARM64's `Dup`),
-// so the 8-bit and 16-bit shift helpers must copy `rhs` into a scratch
-// before calling splat. The UseScratchRegisterScope pool has 2 GPRs
-// (r11, r12); this caller takes one and splat takes the other — fits.
-// 32-bit and 64-bit shifts call splatX4 which does NOT clobber its
-// `src`, so they don't need the copy.
 #define DEF_VAR_SHIFT_NARROW(helper, splatFn, vmxOp)                     \
   void MacroAssembler::helper(FloatRegister lhs, Register rhs,           \
                               FloatRegister dest) {                      \
     ScratchSimd128Scope scratch(*this);                                  \
-    UseScratchRegisterScope temps(asMasm());                             \
-    Register rhsCopy = temps.Acquire();                                  \
-    xs_mr(rhsCopy, rhs);                                                 \
-    splatFn(rhsCopy, scratch);                                           \
+    splatFn(rhs, scratch);                                               \
     EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmxOp), lhs, scratch, dest); \
   }
 
@@ -5847,9 +5831,6 @@ DEF_VAR_SHIFT_NARROW(rightShiftInt16x8, splatX8, vsrah)
 DEF_VAR_SHIFT_NARROW(unsignedRightShiftInt16x8, splatX8, vsrh)
 #undef DEF_VAR_SHIFT_NARROW
 
-// 32-bit and 64-bit shifts: splatX4 does not clobber its src GPR, so
-// pass `rhs` directly. Output FPR uses ScratchSimd128Scope for splat
-// staging.
 void MacroAssembler::leftShiftInt32x4(FloatRegister lhs, Register rhs,
                                       FloatRegister dest) {
   ScratchSimd128Scope scratch(*this);
