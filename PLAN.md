@@ -3,7 +3,7 @@
 ## Context
 
 - **Current Firefox:** 151.0a1 at `/Users/tle/Work/firefox`
-- **Target:** PPC64 little-endian, ELFv2 ABI, POWER8+ (ISA v2.07+), with POWER9 (ISA v3.0) optimizations
+- **Target:** PPC64 little-endian, ELFv2 ABI, POWER8+ (ISA v2.07+), with POWER9 (ISA v3.0) and POWER10 (ISA 3.1) optimizations
 - **Reference backends:** LoongArch64 / RISC-V64 (closest architectural matches)
 - **Remote dev box:** `tle@192.168.1.247` — Fedora 44, ppc64le, POWER9, 32 cores, 64 GB RAM, GCC 16.0.1
 - **ARM64 sim host:** `tle@192.168.64.3` — used for `obj-sim-ppc64` CI-style runs
@@ -93,11 +93,14 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
    | # | Opcode(s) | Replaces | Savings |
    |---|---|---|---|
    | 1 | `vinsertb` / `vinserth` ✅ DONE (commit `c4dd2b655053`) | `replaceLaneInt{8x16,16x8}` 5-insn extract-modify-reinsert | **3 insns + GPR scratch + 1 cross-domain transfer per call** (P9 path now 2 insns: `mtvsrd + vinsert{b,h}`) |
-   | 2 (candidate) | `vspltb` / `vsplth` (POWER8+, but path applies uniformly) | `splatX16(Register)` / `splatX8(Register)` 6-7-insn replicate-then-mtvsrws | **4-5 insns + drops "splatX16 clobbers src GPR" footgun** (proposed path: `mtvsrd scratch, rhs; vsplt{b,h} dest, scratch, UIM`) |
+   | 2 | `vspltb` / `vsplth` ✅ DONE (commit `3f9917b69328`; POWER8+, no gating) | `splatX16(Register)` / `splatX8(Register)` 6-7-insn replicate-then-`splatX4` | **4-5 insns** + drops the "splatX16/splatX8 clobber `src`" footgun (path: `mtvsrd dest, rhs; vsplt{b,h} dest, dest, UIM`) |
+   | 3 | `vextractub` / `vextractuh` ✅ DONE (HEAD pending commit) | `(unsigned)?ExtractLaneInt{8x16,16x8}` 3-4-insn `mfvsrd[ld]/srdi/extsb-h-or-rldicl` | **1-2 insns** (P9 path: `vextract{ub,uh} v0, src, BE_idx; mfvsrd dest, v0; [extsb/h]`) |
 
    **Notes on item #1 (`vinsertb`/`vinserth`, shipped):** re-introduces what `66fa9e6625` removed earlier. That removal was correct AT THE TIME — it predated the VR-namespace migration when Simd128 lived in VSR0-31; the V-form VRT field would have addressed the wrong physical register. Post-migration the encoding mismatch is gone. First sim-decoder pass had the byte-pair order flipped for `vinserth`; caught by running the same wasm test on real P9 silicon (rather than only the sim) and observing the byte-level mismatch. Verified across 10 sweeps (real P9 jit-test/jstests with default + `FORCE_POWER8=1`; sim jit-test/jstests with `FORCE_POWER9/10/8=1`).
 
-   **Notes on item #2 (`vspltb`/`vsplth` candidate):** `splatX16(Register, FloatRegister)` currently emits a 5-insn GPR-side replication of the byte to all 32 bits, then `splatX4` (1-2 insns). The same code carries a "FOOTGUN: splatX16 and splatX8 both CLOBBER their `src` GPR" comment. The proposed `mtvsrd + vspltb` sequence is 2 insns (`vspltb` is basic VMX, available on POWER8+, no `HasPOWER*` gating needed) and the source GPR is no longer touched. Hot for argon2, AES rounds, codec inner loops — every wasm `i8x16.splat` and `i16x8.splat` with a non-constant operand. Not yet implemented; same verification matrix would apply.
+   **Notes on item #2 (`vspltb`/`vsplth`, shipped):** new path is `as_mtvsrd(dest, src); as_vsplt{b,h}(dest, dest, UIM)` with `dest` aliasing as both source and destination — `vspltb`/`vsplth` tolerate `VRT == VRB`. No extra scratch register, so callers that already hold a `ScratchSimd128Scope` (`extAddPairwise*`, var-shift narrow) no longer see a nested-acquire collision. Side effect: source GPR is no longer touched; the `DEF_VAR_SHIFT_NARROW` and `DEF_EXT_ADD_PAIRWISE` callers' pre-call copies (`xs_mr(rhsCopy, rhs)`, double `movePtr(ImmWord(0x01), tmp)`) are now redundant — left for a follow-up cleanup. **Sim trap surfaced**: existing `vspltb/vsplth/vspltw` decoders read `uimm` as an LE byte index, but the ISA defines UIM in BE numbering (BE byte i = LE byte 15-i). Latent because no JIT consumer existed before this commit; refactor exposed it. Fix: invert to `15-uimm`/`7-uimm`/`3-uimm` (commit `68b88c991eb1`), all three for symmetry even though `vspltw` still has no consumer.
+
+   **Notes on item #3 (`vextractub`/`vextractuh`, shipped):** new path is `as_vextract{ub,uh}(v0, src, BE_idx); as_mfvsrd(dest, v0)` (+ `extsb`/`extsh` for the signed forms). `vextract{ub,uh}` lands the extracted byte/halfword at BE byte 7 of VRT and zeroes the rest, so `mfvsrd` reads it directly as the low byte/halfword of the GPR with implicit zero-extension — the previous `srdi` and `rldicl` masks both go away. `ScratchSimd128Reg` is non-allocatable, so callers can use it directly (matches the existing P8 pattern in `ExtractLaneToGPR` for the dword-swap case). BE_idx mapping: i8 lane L → UIM=15-L; i16 lane L → UIM=14-2L. Both verified empirically with inline-asm probes on real P9 silicon (`/tmp/probe_vextract*.c`) before the sim decoder went in. Verified across 10 sweeps (same matrix as item #1).
 
 ### External (non-JIT) issues affecting PPC64
 
@@ -365,7 +368,13 @@ MOZ_PPC64_FORCE_POWER8=1 python3 js/src/jit-test/jit_test.py $JS --jitflags=none
 - Use `python3 js/src/jit-test/jit_test.py` directly (not `./mach jit-test`) — we build with `--disable-tests`.
 - Always save test output to a file; don't re-run slow tests to extract different information.
 - **Do NOT use `obj-sm` for wasm testing** — wasm is disabled at runtime in `-O0` builds.
-- **Never run two heavy commands concurrently on the PPC64 box** (two builds, two jit-test runs, etc.) — sequence them.
+- **Never run two heavy commands concurrently on the PPC64 box** (two builds, two jit-test runs, etc.) — sequence them. The sim host (`192.168.64.3`) is the same: a build that overwrites `dist/bin/js` while a test run is shelling it out gives a `PermissionError [Errno 13]` mid-suite (we hit this 2026-04-30).
+- **Full-tree rsync before testing, not just `js/src/jit/ppc64/`.** Partial rsyncs leave the remote source out of sync with local in places that bite during build/test:
+   - `Cargo.lock` + `third_party/rust/<crate>/` after upstream merges (saw `glslopt 0.1.13/0.1.14` and `neqo v0.26.0/v0.26.1` mismatches → cbindgen step fails or "lock file required" errors)
+   - `netwerk/test/http3server/Cargo.toml` neqo tag updates
+   - Self-hosted `.js` files (e.g. `js/src/builtin/Iterator.js`) — partial rsync left local mtimes that `./mach build binaries` honours, so `selfhosted.out.h` doesn't regenerate; test failures look like JIT bugs but are stale built-ins. Force regen with `make -C obj-XYZ js/src/builtin/export` after any builtin/*.js update, or run a full `./mach build` (style checks fail on misc but selfhosted regens before they run).
+   - Stray files on the remote that aren't in the local tree get caught only with `--delete` (we had a stray `js/src/jit/Assembler-ppc64.cpp` in the wrong directory tripping `check_spidermonkey_style.py` for hours).
+   - Use `rsync -aP --delete --exclude='obj-*' --exclude='.git' --exclude='node_modules' --exclude='.mozbuild' /Users/tle/Work/firefox/ tle@HOST:/home/tle/Work/firefox/`. The excludes preserve the obj dir's `.mozconfig` (per `feedback_obj_dir_pieces.md`) and `.mozbuild` virtualenvs.
 - **`atomicity.js` is now sim-skipped.** The 100k-iter stress test is in the existing `arm/arm64/mips64/riscv64/loong64/ppc64-simulator` skip list; previously it needed an inflated timeout to complete under the sim.
 
 ### Argon2-wasm smoke test
