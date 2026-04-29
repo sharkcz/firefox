@@ -574,6 +574,8 @@ enum PPCOpcodes {
   PPC_popcntd = 0x7C0003F4,
   PPC_popcntw = 0x7C0002F4,
   PPC_brd = 0x7C000176,  // POWER10: byte-reverse doubleword (X-form, XO=187)
+  PPC_brh = 0x7C0001B6,  // POWER10: byte-reverse each halfword (X-form, XO=219)
+  PPC_brw = 0x7C000136,  // POWER10: byte-reverse each word     (X-form, XO=155)
   PPC_rldcl = 0x78000010,
   PPC_rldicl = 0x78000000,
   PPC_rldcr = 0x78000012,
@@ -1591,6 +1593,11 @@ class Assembler : public AssemblerShared {
   // POWER10 byte-reverse doubleword: ra = bswap64(rs). 1 insn replacing the
   // POWER9 mtvsrd / xxbrd / mfvsrd round-trip in byteSwap64.
   BufferOffset as_brd(Register ra, Register rs);
+  // POWER10 byte-reverse each halfword (4 halfwords) / each word (2 words)
+  // in the 64-bit doubleword. The wasm/asm caller usually masks or
+  // sign-extends the low halfword/word afterwards.
+  BufferOffset as_brh(Register ra, Register rs);
+  BufferOffset as_brw(Register ra, Register rs);
 
   // Bit operations (logical, three-register).
   BufferOffset as_and_(Register rd, Register rs, Register rb);

@@ -2874,6 +2874,22 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       setRegister(ra, I64(__builtin_bswap64(U64(getRegister(rt)))));
       break;
     }
+    case 219: {
+      // brh (POWER10): byte-reverse each of the 4 halfwords in RS.
+      uint64_t v = U64(getRegister(rt));
+      uint64_t out = ((v & 0xFF00FF00FF00FF00ULL) >> 8) |
+                     ((v & 0x00FF00FF00FF00FFULL) << 8);
+      setRegister(ra, I64(out));
+      break;
+    }
+    case 155: {
+      // brw (POWER10): byte-reverse each of the 2 words in RS.
+      uint64_t v = U64(getRegister(rt));
+      uint64_t out = ((uint64_t)__builtin_bswap32((uint32_t)(v >> 32)) << 32) |
+                     (uint64_t)__builtin_bswap32((uint32_t)v);
+      setRegister(ra, I64(out));
+      break;
+    }
 
     // --- Compare (X-form) ---
     case 0: {

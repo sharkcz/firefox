@@ -376,11 +376,15 @@ void MacroAssembler::xor32(const Address& src, Register dest) {
 // Swap instructions
 
 void MacroAssembler::byteSwap16SignExtend(Register reg) {
-  // Byte-reverse low 16 bits via sthbrx/lhbrx pattern, or use rotate+mask.
-  // rlwinm tmp, reg, 8, 16, 23 — shift left byte within halfword
-  // But simplest: use load/store byte-reverse. Since we have the value in reg,
-  // rotate and mask approach:
-  // Swap bytes: (reg << 8) | (reg >> 8), masked to 16 bits, then sign-extend.
+  if (HasPOWER10()) {
+    // brh byte-reverses every halfword in reg; extsh keeps just the
+    // low halfword's byte-reversed value, sign-extended to 64 bits.
+    as_brh(reg, reg);
+    as_extsh(reg, reg);
+    return;
+  }
+  // POWER8/9: rotate-and-mask synthesis. Swap bytes in low halfword via
+  // (reg<<8)&0xFF00 | (reg>>8)&0xFF, then sign-extend.
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   as_rlwinm(scratch, reg, 8, 16, 23);  // scratch = (reg<<8) & 0xFF00
@@ -390,6 +394,13 @@ void MacroAssembler::byteSwap16SignExtend(Register reg) {
 }
 
 void MacroAssembler::byteSwap16ZeroExtend(Register reg) {
+  if (HasPOWER10()) {
+    // brh byte-reverses every halfword; rldicl with sh=0,mb=48 zeroes
+    // the upper 48 bits — no CR0 side effect (vs andi.).
+    as_brh(reg, reg);
+    as_rldicl(reg, reg, 0, 48);
+    return;
+  }
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   // Both rlwinm forms zero-extend the 64-bit destination per ISA v3.0B
@@ -401,8 +412,14 @@ void MacroAssembler::byteSwap16ZeroExtend(Register reg) {
 }
 
 void MacroAssembler::byteSwap32(Register reg) {
-  // Use stwbrx/lwbrx via stack, or synthesize.
-  // Four-byte reverse: rotate approach.
+  if (HasPOWER10()) {
+    // brw byte-reverses both 32-bit halves; extsw drops the upper half
+    // and sign-extends the byte-reversed low word to 64 bits.
+    as_brw(reg, reg);
+    as_extsw(reg, reg);
+    return;
+  }
+  // POWER8/9: rotate-with-insert synthesis (4 insns).
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   // scratch = rotate reg left 8, mask bytes 0,3
