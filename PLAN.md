@@ -67,6 +67,20 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
 4. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
 5. **POWER9 vector FP16 paths** — scalar `xscvdphp`/`xscvhpdp` shipped (commit `771f4502ccdd`); vector `xvcvsphp`/`xvcvhpsp` still unused. Wasm SIMD has no FP16 ops today; revisit if/when the spec adds them.
 
+6. **POWER10 opcode adoption to shrink hot sequences.** Currently wired: `paddi`, `pld`, `plxv`, `plfd`, `plfs`, `setbc`, `setbcr`, `vextract{b,h,w,d}m`. Identified candidates (each saves ≥ 1 insn per call, gated under `HasPOWER10()`):
+
+   | # | Opcode(s) | Replaces | Savings |
+   |---|---|---|---|
+   | 1 | `brd` | `byteSwap64` 3-insn `mtvsrd`+`xxbrd`+`mfvsrd` | 2 insns + GPR↔FPR round-trip |
+   | 2 | `vinsd` / `vinsw` | `replaceLaneInt{32x4,64x2}` from GPR (P9 path: 2 insns) | 1 insn + a scratch VSR |
+   | 3 | `brh` / `brw` | `byteSwap16{Sign,Zero}Extend` (3-4 insns) and `byteSwap32` (4 insns) | 1-2 insns each |
+   | 4 | `vinsbvix` / `vinshvix` (or variable-index variant) | `replaceLaneInt{8x16,16x8}` extract-modify-reinsert (5 insns each) | 4 insns each — biggest single win |
+   | 5 | `xxsplti32dx` | `loadConstantFloat32` / Int32x4-uniform constants | 1 insn, eliminates the pool slot |
+   | 6 | `mtvsrbmi` | `loadConstantSimd128` for byte-mask shapes | 1 insn, eliminates the pool slot |
+   | 7 (defer) | `xxblendv{b,h,w,d}` | element-aligned `xxsel` sites (~36 today) | same insn count; potential µarch-fusion gain only |
+
+   Niche / no current consumer (don't add yet): `vrlq`/`vsrq`/`vslq`/`vsraq`, `cfuged`/`pdepd`/`pextd`, `cntlzdm`/`cnttzdm`, `lxvkq`, `xxgenpcvbm`. Each item also needs a matching sim decoder so `obj-sim-ppc64` with `FORCE_POWER10=1` keeps PASSING ALL.
+
 ### External (non-JIT) issues affecting PPC64
 
 - **`./mach package` segfaults inside `libglean_ffi.so` on PPC64 LE.** Mach's
