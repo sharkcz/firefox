@@ -5361,6 +5361,29 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       goto vmx_done;  // Skip the trailing setVRBytes used by VR-targeting ops.
     }
 
+    // === POWER10 vinsw (XO=207) / vinsd (XO=463) ===
+    // VRT[UIM*8:UIM*8+N-1] (BE bits) ← RB low N bits, where N = 32 or 64.
+    // RB is a GPR (the `vrb` field at sim bits 15..11). UIM is at sim
+    // bits 20..16 (= the `uimm` / `vra` decode). Other bytes of VRT are
+    // unchanged, so we read VRT first then patch UIM..UIM+(N/8-1).
+    case 207:    // vinsw
+    case 463: {  // vinsd
+      uint64_t rb_val = U64(getRegister(int(vrb)));
+      getVRBytes(vrt, r);  // start from current VRT
+      const int width = (xo == 463) ? 8 : 4;  // bytes
+      // BE byte UIM+i of VRT = LE byte (15 - UIM - i).
+      // For vinsd, RB.dword[0] (BE) = bits 56..63 of rb_val (host LSB end
+      // of the GPR — recall U64() puts the canonical 64-bit value in a
+      // host uint64_t with bit 63 = MSB).
+      // For vinsw, source is RB[32:63] = low 32 bits of rb_val.
+      uint64_t src = (width == 8) ? rb_val : (rb_val & 0xFFFFFFFFULL);
+      const int srcMsbShift = (width * 8) - 8;  // 56 or 24
+      for (int i = 0; i < width; i++) {
+        r[15 - uimm - i] = (uint8_t)(src >> (srcMsbShift - 8 * i));
+      }
+      setVRBytes(vrt, r); break;
+    }
+
     // === POWER8+ vbpermq (XO=1356=0x54C): per-byte bit permute ===
     // For each i in 0..15, take VRB BE-byte i (= sim b[15-i]); if its
     // high bit is set, perm[i]=0; else perm[i] = bit at BE position

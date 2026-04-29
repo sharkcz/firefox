@@ -726,6 +726,12 @@ enum PPCOpcodes {
   PPC_vextracthm = 0x10090642,
   PPC_vextractwm = 0x100A0642,
   PPC_vextractdm = 0x100B0642,
+  // POWER10 vector insert from GPR at immediate byte offset:
+  //   vinsw VRT, RB, UIM   VRT[UIM*8:UIM*8+31] ← RB[32:63]
+  //   vinsd VRT, RB, UIM   VRT[UIM*8:UIM*8+63] ← RB[0:63]
+  // VX-form, opcode 4. RB at bits 16..20, UIM at bits 11..15.
+  PPC_vinsw = 0x100000CF,  // POWER10 (XO=207)
+  PPC_vinsd = 0x100001CF,  // POWER10 (XO=463)
   PPC_vpopcntb = 0x10000703,
   PPC_vsl = 0x100001C4,
   PPC_vslb = 0x10000104,
@@ -2066,6 +2072,10 @@ class Assembler : public AssemblerShared {
   BufferOffset as_vextracthm(Register rt, FloatRegister vrb);
   BufferOffset as_vextractwm(Register rt, FloatRegister vrb);
   BufferOffset as_vextractdm(Register rt, FloatRegister vrb);
+  // POWER10 (ISA 3.1) Vector Insert from GPR at immediate byte offset.
+  // UIM range: vinsw 0..12, vinsd 0..8 (caller must enforce).
+  BufferOffset as_vinsw(FloatRegister vrt, Register rb, uint8_t uim);
+  BufferOffset as_vinsd(FloatRegister vrt, Register rb, uint8_t uim);
 
   // VA-form ternary VMX instructions.
   BufferOffset as_vmladduhm(uint8_t vrt, uint8_t vra, uint8_t vrb, uint8_t vrc);

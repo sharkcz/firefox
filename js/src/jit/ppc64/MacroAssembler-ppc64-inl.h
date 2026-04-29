@@ -3646,6 +3646,11 @@ void MacroAssembler::replaceLaneInt16x8(unsigned lane, Register rhs,
 void MacroAssembler::replaceLaneInt32x4(unsigned lane, Register rhs,
                                         FloatRegister lhsDest) {
   MOZ_ASSERT(lane < 4);
+  if (HasPOWER10()) {
+    // 1 insn, no scratch VSR. UIM is the BE byte offset.
+    as_vinsw(lhsDest, rhs, (3 - lane) * 4);
+    return;
+  }
   if (HasPOWER9()) {
     // POWER9: xxinsertw inserts word from bits[32:63] of XB at BE byte
     // offset UIM in XT. mtvsrd puts GPR into bits[0:63]; low 32 bits
@@ -5497,6 +5502,11 @@ void MacroAssembler::extractLaneInt64x2(uint32_t lane, FloatRegister src,
 void MacroAssembler::replaceLaneInt64x2(unsigned lane, Register64 rhs,
                                         FloatRegister lhsDest) {
   MOZ_ASSERT(lane < 2);
+  if (HasPOWER10()) {
+    // 1 insn, no scratch VSR. UIM byte offset: lane 0 → 8, lane 1 → 0.
+    as_vinsd(lhsDest, rhs.reg, (1 - lane) * 8);
+    return;
+  }
   ScratchSimd128Scope scratch(*this);
   as_mtvsrd(scratch, rhs.reg);
   if (lane == 0) {

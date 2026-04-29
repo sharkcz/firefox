@@ -2013,6 +2013,23 @@ DEF_VEXTRACT_M(vextractwm)
 DEF_VEXTRACT_M(vextractdm)
 #undef DEF_VEXTRACT_M
 
+// POWER10 (ISA 3.1) Vector Insert Word/Doubleword from GPR. VX-form:
+// VRT at bits 21..25, UIM at bits 16..20, RB at bits 11..15.
+#define DEF_VINS(op, max_uim)                                              \
+  BufferOffset Assembler::as_##op(FloatRegister vrt, Register rb,          \
+                                  uint8_t uim) {                           \
+    MOZ_ASSERT(uim <= (max_uim));                                          \
+    spew(#op "\tvr%u,%s,%u", uint32_t(vrt.encoding() & 31), rb.name(),     \
+         uint32_t(uim));                                                   \
+    return writeInst(PPC_##op |                                            \
+                     ((uint32_t(vrt.encoding()) & 31) << 21) |             \
+                     (uint32_t(uim) << 16) |                               \
+                     (uint32_t(rb.code()) << 11));                         \
+  }
+DEF_VINS(vinsw, 12)
+DEF_VINS(vinsd, 8)
+#undef DEF_VINS
+
 // VMX binary VX-form pack/merge (re-use DEF_VMX_VVV pattern).
 #define DEF_VMX_VVV(op)                                                    \
   BufferOffset Assembler::as_##op(uint8_t vrt, uint8_t vra, uint8_t vrb) { \
