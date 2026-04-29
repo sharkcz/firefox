@@ -372,6 +372,68 @@ MOZ_PPC64_FORCE_POWER8=1 python3 js/src/jit-test/jit_test.py $JS --jitflags=none
 
 JetStream 3's argon2-wasm was a pre-existing Ion-only miscompile (fixed, commit `03a42ebec3`). Infrastructure at `/tmp/JetStream_argon2/` and `/tmp/test_argon2_ref.js` on the PPC64 box is still useful as a smoke test whenever SIMD work lands — compares the raw 24-byte hash to the Python `argon2-cffi` reference `60c920340f5dbf67...` and prints `CORRECT` or `MISCOMPILED`. Use the `_ref.js` variant; the original's self-verify hid single-tier miscompiles.
 
+### Verification matrix for codegen changes
+
+Any non-trivial PPC64 codegen change runs the full 10-sweep matrix below before commit. "PASSED ALL" / "PASS, 0 regressions" on every cell is the bar. Sweeps are sequential per host (no concurrent heavy commands on the PPC64 box; sim host serialised to avoid CPU contention).
+
+**Real PPC64 silicon** (`tle@192.168.1.247`, `obj-sm-dbgopt`):
+
+| # | Suite | Env |
+|---|---|---|
+| 1 | jit-test | default (P9 native via `getauxval(AT_HWCAP2)`) |
+| 2 | jit-test | `MOZ_PPC64_FORCE_POWER8=1` |
+| 3 | jstests | default — invoked as `MACH_MAIN_PID=$$ ./mach jstests --shell <js> -- --no-progress --timeout 300` to bypass the unrelated `libglean_ffi.so` segfault on `./mach jstests` start-up |
+| 4 | jstests | `MOZ_PPC64_FORCE_POWER8=1` (with the same `MACH_MAIN_PID` workaround) |
+
+**ARM64-host simulator** (`tle@192.168.64.3`, `obj-sim-ppc64`):
+
+| # | Suite | Env |
+|---|---|---|
+| 5 | jit-test | `MOZ_PPC64_FORCE_POWER9=1` |
+| 6 | jit-test | `MOZ_PPC64_FORCE_POWER10=1` (implies `FORCE_POWER9=1`) |
+| 7 | jit-test | `MOZ_PPC64_FORCE_POWER8=1` |
+| 8 | jstests | `MOZ_PPC64_FORCE_POWER9=1` |
+| 9 | jstests | `MOZ_PPC64_FORCE_POWER10=1` |
+| 10 | jstests | `MOZ_PPC64_FORCE_POWER8=1` |
+
+Test commands (all background-able via `Bash run_in_background:true` per `feedback_no_blocking_poll.md`):
+
+```sh
+# jit-test (real P9)
+ssh tle@192.168.1.247 'cd /home/tle/Work/firefox && \
+  python3 js/src/jit-test/jit_test.py --no-progress -f --timeout 300 obj-sm-dbgopt/dist/bin/js' > log
+
+# jstests (real P9, MACH_MAIN_PID=$$ workaround)
+ssh tle@192.168.1.247 'cd /home/tle/Work/firefox && \
+  MACH_MAIN_PID=$$ ./mach jstests --shell obj-sm-dbgopt/dist/bin/js -- --no-progress --timeout 300' > log
+
+# jit-test (sim, prepend MOZ_PPC64_FORCE_POWER{8,9,10}=1)
+ssh tle@192.168.64.3 'cd /home/tle/Work/firefox && MOZ_PPC64_FORCE_POWER9=1 \
+  python3 js/src/jit-test/jit_test.py --no-progress -f --timeout 240 obj-sim-ppc64/dist/bin/js' > log
+
+# jstests (sim)
+ssh tle@192.168.64.3 'cd /home/tle/Work/firefox && MOZ_PPC64_FORCE_POWER9=1 \
+  ./mach jstests --shell obj-sim-ppc64/dist/bin/js -- --no-progress --timeout 240' > log
+```
+
+### Pre-commit empirical checks for new opcodes
+
+Don't trust a sim implementation that you also wrote — symmetric blindspots are how bugs ship. Order matters:
+
+1. **`as -mcpu=powerN` + `objdump -d` of an inline-asm probe** to nail down the encoding bytes. Cross-check the decoder fields by emitting variants that change one register / immediate at a time and reading the bit positions out of the resulting word.
+2. **Inline-asm semantics probe on real P9** (or P10 if access exists) for any opcode whose bit→byte / lane mapping isn't textually obvious. If the same op exists on P9 (or earlier), use the P9 box even when targeting a P10 use site — the encoding is universal across silicon tiers, only the trapping behaviour differs. The vinserth byte-pair-order bug (2026-04-29) was caught this way; the sim-only matrix would have shipped it.
+3. **JIT codegen smoke test on real silicon** before relying on the sim. Run a one-line wasm function that exercises the new path and read out the resulting bytes via `Uint8Array(buffer)`. If real silicon and sim disagree, the sim decoder is wrong (caught the same vinserth bug).
+4. **Negative-control MOZ_CRASH injection in the sim case** to prove the path is genuinely taken when the JIT compiles the relevant op. Multiple times we discovered "the optimisation was added but the JIT never reached the new path" only after this check (e.g., `vinsbrx` fired only under `--wasm-compiler=optimizing`, never under default tiering, until we touched the wasm baseline files).
+5. **Re-sync to remote build hosts after every local revert** (`git checkout --`, `git stash`). The rsync'd source on `192.168.1.247` and `192.168.64.3` doesn't follow your local working tree — md5sum local vs remote when "passed before, fails now" debugging starts.
+
+### Pre-commit due diligence for opcode additions
+
+Before adding an emitter declaration:
+
+1. **`git log --grep=<opcode>`** for past additions/removals. If the opcode has a removal commit, read its message — the removal reason often documents an encoding constraint that may or may not still apply. (`vinsertb`/`vinserth` were removed in `66fa9e6625` because Simd128 lived in FPR-namespace at the time; post-VR-migration the constraint vanished.)
+2. **`git grep '\bas_<opcode>\b' '\bPPC_<opcode>\b'`** to check whether the encoder is already there but unused, or partially wired.
+3. **Don't add speculative emitters without a caller.** `feedback_no_for_future_use_helpers.md` — every dead emitter is a foot-gun for the next contributor reading the header.
+
 ---
 
 ## Completed phases (reference)
