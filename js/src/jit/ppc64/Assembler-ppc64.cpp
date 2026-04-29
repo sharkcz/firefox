@@ -2032,6 +2032,24 @@ DEF_VINS(vinsw, 12)
 DEF_VINS(vinsd, 8)
 #undef DEF_VINS
 
+// POWER10 (ISA 3.1) Vector Insert byte/halfword from GPR with
+// register-supplied byte position. VX-form: VRT at bits 21..25,
+// RA at bits 16..20, RB at bits 11..15. "rx" is right-indexed
+// (LE-natural — index 0 = LSB byte).
+#define DEF_VINS_RX(op)                                                    \
+  BufferOffset Assembler::as_##op(FloatRegister vrt, Register ra,          \
+                                  Register rb) {                           \
+    spew(#op "\tvr%u,%s,%s", uint32_t(vrt.encoding() & 31), ra.name(),     \
+         rb.name());                                                       \
+    return writeInst(PPC_##op |                                            \
+                     ((uint32_t(vrt.encoding()) & 31) << 21) |             \
+                     (uint32_t(ra.code()) << 16) |                         \
+                     (uint32_t(rb.code()) << 11));                         \
+  }
+DEF_VINS_RX(vinsbrx)
+DEF_VINS_RX(vinshrx)
+#undef DEF_VINS_RX
+
 // VMX binary VX-form pack/merge (re-use DEF_VMX_VVV pattern).
 #define DEF_VMX_VVV(op)                                                    \
   BufferOffset Assembler::as_##op(uint8_t vrt, uint8_t vra, uint8_t vrb) { \

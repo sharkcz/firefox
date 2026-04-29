@@ -734,6 +734,13 @@ enum PPCOpcodes {
   // VX-form, opcode 4. RB at bits 16..20, UIM at bits 11..15.
   PPC_vinsw = 0x100000CF,  // POWER10 (XO=207)
   PPC_vinsd = 0x100001CF,  // POWER10 (XO=463)
+  // POWER10 vector insert byte/halfword from GPR with register-supplied
+  // (right-indexed = LE-natural) byte position:
+  //   vinsbrx VRT, RA, RB   VRT.byte[RA & 0xF]  ← RB & 0xFF
+  //   vinshrx VRT, RA, RB   VRT.hword[(RA & 0xE)/2] ← RB & 0xFFFF
+  // VX-form, opcode 4. RA at bits 16..20, RB at bits 11..15.
+  PPC_vinsbrx = 0x1000030F,  // POWER10 (XO=783)
+  PPC_vinshrx = 0x1000034F,  // POWER10 (XO=847)
   PPC_vpopcntb = 0x10000703,
   PPC_vsl = 0x100001C4,
   PPC_vslb = 0x10000104,
@@ -2083,6 +2090,11 @@ class Assembler : public AssemblerShared {
   // UIM range: vinsw 0..12, vinsd 0..8 (caller must enforce).
   BufferOffset as_vinsw(FloatRegister vrt, Register rb, uint8_t uim);
   BufferOffset as_vinsd(FloatRegister vrt, Register rb, uint8_t uim);
+  // POWER10 (ISA 3.1) Vector Insert byte / halfword from GPR with the
+  // byte position supplied by another GPR (RA & 0xF for vinsbrx,
+  // RA & 0xE for vinshrx). "rx" = right-indexed = LE-natural.
+  BufferOffset as_vinsbrx(FloatRegister vrt, Register ra, Register rb);
+  BufferOffset as_vinshrx(FloatRegister vrt, Register ra, Register rb);
 
   // VA-form ternary VMX instructions.
   BufferOffset as_vmladduhm(uint8_t vrt, uint8_t vra, uint8_t vrb, uint8_t vrc);

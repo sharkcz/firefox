@@ -5377,6 +5377,28 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       goto vmx_done;  // Skip the trailing setVRBytes used by VR-targeting ops.
     }
 
+    // === POWER10 vinsbrx (XO=783) / vinshrx (XO=847) ===
+    // Right-indexed (LE-natural) byte/halfword insert from GPR. RA's
+    // low 4 bits supply the byte position (mod 16); for vinshrx the
+    // position is also masked to even (& 0xE) so the halfword is
+    // 2-byte aligned. RB's low 8 / 16 bits are inserted; other bytes
+    // of VRT are unchanged. RA and RB are GPRs (NOT VRs) — sim's
+    // pre-fetched `a` and `b` from getVRBytes are unused here.
+    case 783:    // vinsbrx
+    case 847: {  // vinshrx
+      uint64_t ra_val = U64(getRegister(int(vra)));
+      uint64_t rb_val = U64(getRegister(int(vrb)));
+      getVRBytes(vrt, r);  // start from current VRT
+      const bool isHalf = (xo == 847);
+      const uint32_t pos = isHalf ? uint32_t(ra_val & 0xEULL)
+                                  : uint32_t(ra_val & 0xFULL);
+      r[pos] = (uint8_t)(rb_val & 0xFFULL);
+      if (isHalf) {
+        r[pos + 1] = (uint8_t)((rb_val >> 8) & 0xFFULL);
+      }
+      setVRBytes(vrt, r); break;
+    }
+
     // === POWER10 vinsw (XO=207) / vinsd (XO=463) ===
     // VRT[UIM*8:UIM*8+N-1] (BE bits) ← RB low N bits, where N = 32 or 64.
     // RB is a GPR (the `vrb` field at sim bits 15..11). UIM is at sim

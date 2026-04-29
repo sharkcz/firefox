@@ -3598,6 +3598,15 @@ void MacroAssembler::extractLaneFloat64x2(uint32_t lane, FloatRegister src,
 void MacroAssembler::replaceLaneInt8x16(unsigned lane, Register rhs,
                                         FloatRegister lhsDest) {
   MOZ_ASSERT(lane < 16);
+  if (HasPOWER10()) {
+    // 2 insns + 1 GPR scratch: load lane index, vinsbrx (right-indexed
+    // = LE-natural). vinsbrx masks RA & 0xF, so the immediate fits.
+    UseScratchRegisterScope temps(asMasm());
+    Register idx = temps.Acquire();
+    xs_li(idx, int16_t(lane));
+    as_vinsbrx(lhsDest, idx, rhs);
+    return;
+  }
   {
     // Extract dword, use rldimi to insert byte, write back.
     // Only needs 1 GPR scratch.
@@ -3636,6 +3645,14 @@ void MacroAssembler::replaceLaneInt8x16(unsigned lane, Register rhs,
 void MacroAssembler::replaceLaneInt16x8(unsigned lane, Register rhs,
                                         FloatRegister lhsDest) {
   MOZ_ASSERT(lane < 8);
+  if (HasPOWER10()) {
+    // 2 insns + 1 GPR scratch: lane*2 → byte position, then vinshrx.
+    UseScratchRegisterScope temps(asMasm());
+    Register idx = temps.Acquire();
+    xs_li(idx, int16_t(lane * 2));
+    as_vinshrx(lhsDest, idx, rhs);
+    return;
+  }
   {
     // Extract dword, rldimi to insert halfword, write back. Same dw1-undef
     // invariant as replaceLaneInt8x16 above.
