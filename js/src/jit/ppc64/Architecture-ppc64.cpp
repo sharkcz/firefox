@@ -128,9 +128,11 @@ void ComputePPC64Flags() {
   // FORCE_POWER9/10 opt into the corresponding ISA fast paths. Useful under
   // the simulator; on real silicon below the gated level they are foot-guns
   // because the CPU will trap on undefined ops. Outside the JS_SIMULATOR
-  // guard so the sim can opt in via env. P9 and P10 forces are decoupled —
-  // setting P10 does not implicitly set P9; the caller decides whether to
-  // exercise both paths.
+  // guard so the sim can opt in via env.
+  //
+  // FORCE_POWER10 also implies FORCE_POWER9 — this matches what real-P10
+  // silicon advertises in hwcap2 (both ARCH_3_00 and ARCH_3_1 bits set), so
+  // we don't ask sim users to pass both vars separately.
   const char* forceP9 = getenv("MOZ_PPC64_FORCE_POWER9");
   if (forceP9 && forceP9[0] == '1') {
     sPOWER9Detected = true;
@@ -138,6 +140,7 @@ void ComputePPC64Flags() {
   const char* forceP10 = getenv("MOZ_PPC64_FORCE_POWER10");
   if (forceP10 && forceP10[0] == '1') {
     sPOWER10Detected = true;
+    sPOWER9Detected = true;
   }
   sCPUFlagsComputed = true;
 }
