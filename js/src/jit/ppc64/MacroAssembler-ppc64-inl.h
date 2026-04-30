@@ -155,6 +155,22 @@ void MacroAssembler::andPtr(Register src, Register dest) {
   as_and_(dest, dest, src);
 }
 
+// If `mask` is a non-zero, non-all-ones contiguous run of 1-bits in a
+// 32-bit value (LSB-numbering), set MB/ME to the BE bit positions
+// (PPC convention: bit 0 = MSB) needed by `rlwinm SH=0` and return true.
+// Otherwise return false. Run-time cost is at JIT emit time only.
+static inline bool IsContigMask32(uint32_t mask, unsigned& mb, unsigned& me) {
+  if (mask == 0 || mask == 0xFFFFFFFFu) return false;
+  unsigned tz = (unsigned)__builtin_ctz(mask);
+  uint32_t shifted = mask >> tz;
+  if ((shifted & (shifted + 1)) != 0) return false;  // Has a 0 between 1s.
+  unsigned width = 32 - (unsigned)__builtin_clz(shifted);
+  // LSB bits set: [tz, tz+width-1]. BE bits: [32-tz-width, 31-tz].
+  mb = 32 - tz - width;
+  me = 31 - tz;
+  return true;
+}
+
 void MacroAssembler::andPtr(Imm32 imm, Register dest) {
   // andi. handles 16-bit unsigned immediates in 1 insn (sets CR0).
   // For wider positive immediates, IsContigMask32 → rlwinm (1 insn,
@@ -198,22 +214,6 @@ void MacroAssembler::and64(Register64 src, Register64 dest) {
 void MacroAssembler::and32(Register src, Register dest) {
   as_and_(dest, dest, src);
   as_extsw(dest, dest);
-}
-
-// If `mask` is a non-zero, non-all-ones contiguous run of 1-bits in a
-// 32-bit value (LSB-numbering), set MB/ME to the BE bit positions
-// (PPC convention: bit 0 = MSB) needed by `rlwinm SH=0` and return true.
-// Otherwise return false. Run-time cost is at JIT emit time only.
-static inline bool IsContigMask32(uint32_t mask, unsigned& mb, unsigned& me) {
-  if (mask == 0 || mask == 0xFFFFFFFFu) return false;
-  unsigned tz = (unsigned)__builtin_ctz(mask);
-  uint32_t shifted = mask >> tz;
-  if ((shifted & (shifted + 1)) != 0) return false;  // Has a 0 between 1s.
-  unsigned width = 32 - (unsigned)__builtin_clz(shifted);
-  // LSB bits set: [tz, tz+width-1]. BE bits: [32-tz-width, 31-tz].
-  mb = 32 - tz - width;
-  me = 31 - tz;
-  return true;
 }
 
 void MacroAssembler::and32(Imm32 imm, Register dest) {
@@ -4821,21 +4821,6 @@ void MacroAssembler::convertInt32x4ToFloat32x4(FloatRegister src,
 void MacroAssembler::unsignedConvertInt32x4ToFloat32x4(FloatRegister src,
                                                        FloatRegister dest) {
   as_xvcvuxwsp(dest, src);
-}
-
-// Pull i32 lanes 0 and 1 of src into two GPRs (a=lane0, b=lane1) without
-// disturbing src. lanes 0 and 1 both live in the LE-low dword (BE-dw1):
-// after mfvsrld (POWER9) or xxpermdi-swap+mfvsrd (POWER8), bits[32:63] of
-// the GPR hold lane 0 and bits[0:31] hold lane 1.
-static void ExtractLow32x4Lanes(MacroAssembler& masm, FloatRegister src,
-                                Register a, Register b, FloatRegister scratch) {
-  if (HasPOWER9()) {
-    masm.as_mfvsrld(a, src);
-  } else {
-    masm.as_xxpermdi(scratch, src, src, 2);
-    masm.as_mfvsrd(a, scratch);
-  }
-  masm.x_srdi(b, a, 32);
 }
 
 // i32x4 (low 2 lanes) → f64x2. Wasm `f64x2.convert_low_i32x4_{s,u}`.
