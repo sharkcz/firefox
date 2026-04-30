@@ -3086,18 +3086,12 @@ void MacroAssemblerPPC64Compat::ma_add32TestCarry(Condition cond, Register rd,
                                                   Register rs, Imm32 imm,
                                                   Label* overflow) {
   MOZ_ASSERT(cond == Assembler::CarrySet || cond == Assembler::CarryClear);
-  UseScratchRegisterScope temps(*this);
-  Register scratch = temps.Acquire();
-  MOZ_ASSERT(rd != scratch && rs != scratch);
-  // Save original value zero-extended for comparison.
-  as_rldicl(scratch, rs, 0, 32);
-  // Compute rd = rs + imm (32-bit)
+  // cmplw compares only the low 32 bits as unsigned, so the explicit
+  // zero-extends on rs and rd are dead — drop them along with the
+  // scratch they needed.
   asMasm().move32(rs, rd);
   asMasm().add32(imm, rd);
-  // Zero-extend result for unsigned comparison.
-  as_rldicl(rd, rd, 0, 32);
-  // Unsigned compare: if result < original, carry occurred.
-  as_cmplw(rd, scratch);
+  as_cmplw(rd, rs);
   ma_b(cond == Assembler::CarrySet ? LessThan : GreaterThanOrEqual, overflow);
 }
 
@@ -3105,13 +3099,20 @@ void MacroAssemblerPPC64Compat::ma_addPtrTestCarry(Condition cond, Register rd,
                                                    Register rs, ImmWord imm,
                                                    Label* overflow) {
   MOZ_ASSERT(cond == Assembler::CarrySet || cond == Assembler::CarryClear);
-  UseScratchRegisterScope temps(*this);
-  Register scratch = temps.Acquire();
-  MOZ_ASSERT(rd != scratch && rs != scratch);
-  asMasm().movePtr(rs, scratch);
-  asMasm().movePtr(rs, rd);
-  asMasm().addPtr(ImmWord(imm.value), rd);
-  as_cmpld(rd, scratch);
+  if (rd != rs) {
+    // rs is preserved by addPtr, so we can compare result vs rs directly
+    // without saving rs to a scratch first.
+    asMasm().movePtr(rs, rd);
+    asMasm().addPtr(ImmWord(imm.value), rd);
+    as_cmpld(rd, rs);
+  } else {
+    // rd == rs: addPtr clobbers the input, so save it first.
+    UseScratchRegisterScope temps(*this);
+    Register scratch = temps.Acquire();
+    asMasm().movePtr(rs, scratch);
+    asMasm().addPtr(ImmWord(imm.value), rd);
+    as_cmpld(rd, scratch);
+  }
   ma_b(cond == Assembler::CarrySet ? LessThan : GreaterThanOrEqual, overflow);
 }
 

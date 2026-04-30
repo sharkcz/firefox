@@ -1420,7 +1420,16 @@ void MacroAssembler::rotateLeft64(Imm32 count, Register64 src, Register64 dest,
 
 void MacroAssembler::rotateRight(Register count, Register input,
                                  Register dest) {
-  // rotateRight(n) = rotateLeft(32-n). Negate count mod 32.
+  // rotateRight(n) = rotateLeft(32-n). When dest != input, the negated
+  // count can land directly in dest, dropping the GPR scratch. dest may
+  // alias count harmlessly (subfic reads count, then writes dest, then
+  // rlwnm consumes the new dest as its rotate-count).
+  if (dest != input) {
+    as_subfic(dest, count, 32);
+    as_rlwnm(dest, input, dest, 0, 31);
+    as_extsw(dest, dest);
+    return;
+  }
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   as_subfic(scratch, count, 32);
@@ -1435,6 +1444,13 @@ void MacroAssembler::rotateRight(Imm32 count, Register input, Register dest) {
 void MacroAssembler::rotateRight64(Register count, Register64 src,
                                    Register64 dest, Register temp) {
   MOZ_ASSERT(temp == Register::Invalid());
+  // Same shape as rotateRight32: when dest != src, the negated count
+  // can land directly in dest, dropping the GPR scratch.
+  if (dest.reg != src.reg) {
+    as_subfic(dest.reg, count, 64);
+    as_rldcl(dest.reg, src.reg, dest.reg, 0);
+    return;
+  }
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   as_subfic(scratch, count, 64);
@@ -2031,15 +2047,15 @@ void MacroAssembler::branchMul32(Condition cond, T src, Register dest,
   MOZ_ASSERT(cond == Overflow);
   // Do raw 64-bit multiply (no sign extension) so we can detect 32-bit
   // overflow. as_mulld gives full 64-bit low result; if extsw(result) !=
-  // result, overflow. Two scratches: one to hold src, one for the
-  // sign-extension round-trip comparison.
+  // result, overflow. scratch is dead after the mulld (consumed as RB),
+  // so the sign-extension round-trip reuses it instead of acquiring a
+  // second scratch.
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
-  Register scratch2 = temps.Acquire();
   move32(src, scratch);
   as_mulld(dest, dest, scratch);
-  as_extsw(scratch2, dest);
-  as_cmpd(dest, scratch2);
+  as_extsw(scratch, dest);
+  as_cmpd(dest, scratch);
   as_extsw(dest, dest);
   ma_b(NotEqual, overflow);
 }
@@ -2208,14 +2224,10 @@ void MacroAssembler::branchTest32(Condition cond, const Address& lhs, Imm32 rhs,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   load32(lhs, scratch);
-  if (is_uintN(rhs.value, 16)) {
-    as_andi_rc(scratch, scratch, rhs.value);
-  } else {
-    Register scratch2 = temps.Acquire();
-    move32(rhs, scratch2);
-    as_and_(scratch, scratch, scratch2);
-  }
-  as_extsw(scratch, scratch);
+  // and32 picks up the rlwinm contig-mask fast path for non-16-bit-fit
+  // immediates that are a contiguous run of 1-bits (common: tag masks,
+  // header bit-fields). It also emits the trailing extsw.
+  and32(rhs, scratch);
   as_cmpdi(scratch, 0);
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   ma_b(base, label);
@@ -2229,14 +2241,7 @@ void MacroAssembler::branchTest32(Condition cond, const AbsoluteAddress& lhs,
   Register scratch = temps.Acquire();
   movePtr(ImmWord((uintptr_t)lhs.addr), scratch);
   load32(Address(scratch, 0), scratch);
-  if (is_uintN(rhs.value, 16)) {
-    as_andi_rc(scratch, scratch, rhs.value);
-  } else {
-    Register scratch2 = temps.Acquire();
-    move32(rhs, scratch2);
-    as_and_(scratch, scratch, scratch2);
-  }
-  as_extsw(scratch, scratch);
+  and32(rhs, scratch);
   as_cmpdi(scratch, 0);
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   ma_b(base, label);
@@ -2293,13 +2298,9 @@ void MacroAssembler::branchTestPtr(Condition cond, const Address& lhs,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   loadPtr(lhs, scratch);
-  if (is_uintN(rhs.value, 16)) {
-    as_andi_rc(scratch, scratch, rhs.value);
-  } else {
-    Register scratch2 = temps.Acquire();
-    move32(rhs, scratch2);
-    as_and_(scratch, scratch, scratch2);
-  }
+  // andPtr picks up the rlwinm contig-mask fast path for non-16-bit-fit
+  // immediates that are a contiguous run of 1-bits.
+  andPtr(rhs, scratch);
   as_cmpdi(scratch, 0);
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   ma_b(base, label);
@@ -3004,13 +3005,7 @@ void MacroAssembler::test32MovePtr(Condition cond, const Address& addr,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   load32(addr, scratch);
-  if (is_uintN(mask.value, 16)) {
-    as_andi_rc(scratch, scratch, mask.value);
-  } else {
-    Register scratch2 = temps.Acquire();
-    move32(mask, scratch2);
-    as_and_(scratch, scratch, scratch2);
-  }
+  and32(mask, scratch);
   as_cmpdi(scratch, 0);
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   ma_cmp_move(dest, src, base);
@@ -3349,9 +3344,9 @@ FaultingCodeOffset MacroAssembler::loadUnalignedSimd128(const BaseIndex& src,
   Register scratch = temps.Acquire();
   computeScaledAddress(src, scratch);
   if (src.offset != 0) {
-    Register scratch2 = temps.Acquire();
-    movePtr(ImmWord(src.offset), scratch2);
-    as_add(scratch, scratch, scratch2);
+    // addPtr picks up POWER10 paddi (1 prefixed insn) when available;
+    // falls back to movePtr+add on P9/P8. Drops the explicit scratch2.
+    addPtr(ImmWord(src.offset), scratch);
   }
   if (HasPOWER9()) {
     return FaultingCodeOffset(as_lxvx(dest, r0, scratch).getOffset());
@@ -3394,9 +3389,7 @@ FaultingCodeOffset MacroAssembler::storeUnalignedSimd128(
   Register scratch = temps.Acquire();
   computeScaledAddress(dest, scratch);
   if (dest.offset != 0) {
-    Register scratch2 = temps.Acquire();
-    movePtr(ImmWord(dest.offset), scratch2);
-    as_add(scratch, scratch, scratch2);
+    addPtr(ImmWord(dest.offset), scratch);
   }
   if (HasPOWER9()) {
     return FaultingCodeOffset(as_stxvx(src, r0, scratch).getOffset());
@@ -5794,8 +5787,8 @@ void MacroAssembler::swizzleInt8x16(FloatRegister lhs, FloatRegister rhs,
 
   if (dest != rhs) {
     as_vspltisb(s, 15);
-    as_vsububs(s, s, r);                   // scratch = ctrl
-    as_vperm(d, l, l, s);                  // dest = vperm(lhs, lhs, ctrl)
+    as_vsububs(s, s, r);              // scratch = ctrl
+    as_vperm(d, l, l, s);              // dest = vperm(lhs, lhs, ctrl)
     as_vspltisb(s, 15);
     as_vcmpgtub(s, r, s);              // scratch = 0xFF where rhs > 15
     as_xxlandc(dest, dest, scratch);   // dest &= ~scratch (= bytes-to-keep)
