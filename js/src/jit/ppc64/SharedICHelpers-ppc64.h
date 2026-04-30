@@ -64,8 +64,12 @@ inline void EmitBaselineLeaveStubFrame(MacroAssembler& masm) {
   masm.Pop(ICTailCallReg);
   masm.xs_mtlr(ICTailCallReg);
 
-  // Discard the frame descriptor (no need to load the value).
-  masm.freeStack(sizeof(uintptr_t));
+  // Discard the frame descriptor.
+  {
+    UseScratchRegisterScope temps(masm);
+    Register scratch = temps.Acquire();
+    masm.Pop(scratch);
+  }
 }
 
 template <typename AddrType>

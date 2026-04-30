@@ -193,11 +193,10 @@ static inline bool IsContigMask64(uint64_t mask, unsigned& lsb,
 
 void MacroAssembler::andPtr(Imm32 imm, Register dest) {
   // andi. handles 16-bit unsigned immediates in 1 insn (sets CR0).
-  // For non-negative wider imms, the IsContigMask32 → rlwinm path (1
-  // insn) handles low-32-bit contig masks. For negative imms (Imm32
-  // sign-extends to 64-bit), the result is a 64-bit contig mask iff
-  // the sign-extended value is contig — alignment masks like
-  // Imm32(~15) → 0xFFFFFFFFFFFFFFF0 land here.
+  // For wider positive immediates, IsContigMask32 → rlwinm (1 insn,
+  // also sets CR0). NOTE: andPtr sign-extends Imm32 to 64-bit before
+  // ANDing, so contig-mask is only safe when the immediate is
+  // non-negative (high bit clear) — rlwinm always zeros the high 32.
   uint32_t uimm = uint32_t(imm.value);
   if (is_uintN(uimm, 16)) {
     as_andi_rc(dest, dest, uimm);
@@ -207,21 +206,6 @@ void MacroAssembler::andPtr(Imm32 imm, Register dest) {
   if (imm.value >= 0 && IsContigMask32(uimm, mb, me)) {
     as_rlwinm_rc(dest, dest, 0, mb, me);
     return;
-  }
-  if (imm.value < 0) {
-    uint64_t signExt = uint64_t(int64_t(imm.value));
-    unsigned lsb, width;
-    if (IsContigMask64(signExt, lsb, width)) {
-      if (lsb + width == 64) {
-        // High `width` bits set: rldicr SH=0 ME=width-1.
-        as_rldicr_rc(dest, dest, 0, width - 1);
-        return;
-      }
-      // lsb == 0 case can't occur for a negative-Imm32 sign-extension
-      // (the high 32 are all 1s, so width >= 32 and lsb >= 32). The
-      // lsb+width<=32 case is also impossible for the same reason.
-      // Mid-run sign-extended masks fall through to the scratch path.
-    }
   }
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
