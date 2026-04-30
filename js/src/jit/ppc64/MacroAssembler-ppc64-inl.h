@@ -4895,38 +4895,27 @@ void MacroAssembler::unsignedTruncFloat64x2ToInt32x4Relaxed(
   unsignedTruncSatFloat64x2ToInt32x4(src, dest, ScratchSimd128Reg);
 }
 
-// f64x2 → f32x4 (low 2 lanes; high lanes zero). Aliasing safe: src is only
-// read; dest is written only after both lanes' single-precision results
-// have been computed. POWER9 uses xxinsertw with a saved-lane-0 result in
-// ScratchDoubleReg; POWER8 combines via GPR or-shift before mtvsrd.
+// f64x2 → f32x4 (low 2 lanes; high lanes zero). Wasm `f32x4.demote_f64x2_zero`.
+// xvcvdpsp converts both doubles in one shot, replicating each result across
+// its dword: BE word lanes = [s(in.dw0), s(in.dw0), s(in.dw1), s(in.dw1)].
+// On PPC64LE wasm storage (lxvx-loaded), input.dw_BE[0] = wasm lane 1 and
+// input.dw_BE[1] = wasm lane 0, so we get [s(l1), s(l1), s(l0), s(l0)] in
+// BE word order. We then zero dest and inject s(l1) at BE word 2 (wasm
+// output lane 1) and s(l0) at BE word 3 (wasm output lane 0).
+//
+// xxextractuw reads VRB at the given BE byte position and places that word
+// at BE word 1 of VRT (zeroing the rest), where xxinsertw can then read it.
+// dest==src aliasing safe: src is consumed by xvcvdpsp before dest is zeroed.
+//
+// 5 insns, single ScratchSimd128 scope, no GPR scratch. All ops POWER7+.
 void MacroAssembler::convertFloat64x2ToFloat32x4(FloatRegister src,
                                                  FloatRegister dest) {
   ScratchSimd128Scope scratch(*this);
-  if (HasPOWER9()) {
-    ScratchDoubleScope dscratch(*this);
-    as_xxpermdi(scratch, src, src, 2);
-    as_xscvdpsp(scratch, scratch);
-    as_xxlor(dscratch, scratch, scratch);
-    as_xscvdpsp(scratch, src);
-    ZeroSimd128(*this, dest);
-    as_xxinsertw(dest, scratch, 8);
-    as_xxinsertw(dest, dscratch, 12);
-    return;
-  }
-  UseScratchRegisterScope temps(asMasm());
-  Register gprLo = temps.Acquire();
-  Register gprHi = temps.Acquire();
-  as_xxpermdi(scratch, src, src, 2);
-  as_xscvdpsp(scratch, scratch);
-  as_mfvsrd(gprLo, scratch);
-  x_srdi(gprLo, gprLo, 32);
-  as_xscvdpsp(scratch, src);
-  as_mfvsrd(gprHi, scratch);
-  as_rldicr(gprHi, gprHi, 0, 31);
-  as_or_(gprLo, gprLo, gprHi);
+  as_xvcvdpsp(scratch, src);
   ZeroSimd128(*this, dest);
-  as_mtvsrd(scratch, gprLo);
-  as_xxpermdi(dest, dest, scratch, 0);
+  as_xxinsertw(dest, scratch, 8);     // dest BE word 2 ← scratch.word[1] = s(lane1)
+  as_xxextractuw(scratch, scratch, 8);  // scratch.word[1] ← s(lane0)
+  as_xxinsertw(dest, scratch, 12);    // dest BE word 3 ← scratch.word[1] = s(lane0)
 }
 
 // f32x4 (low 2 lanes) → f64x2. xxspltw is XX2-form (full-VSR addressable);
