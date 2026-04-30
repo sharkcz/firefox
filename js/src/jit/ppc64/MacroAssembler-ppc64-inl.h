@@ -171,6 +171,26 @@ static inline bool IsContigMask32(uint32_t mask, unsigned& mb, unsigned& me) {
   return true;
 }
 
+// 64-bit contiguous-mask classification for AND-with-imm via PPC's
+// rotate-and-mask family (SH=0). On success, sets `lsb` (LSB-numbering
+// of lowest set bit) and `width` (number of contiguous 1-bits).
+// Caller picks the encoding:
+//   - lsb == 0:                low `width` bits set        → rldicl (mb6=64-width)
+//   - lsb + width == 64:       high `width` bits set       → rldicr (me6=width-1)
+//   - lsb + width <= 32:       contig mask within low 32   → rlwinm (zeros high 32)
+//   - otherwise (mid-run mask straddling bit 32 with lsb>0): no SH=0 single
+//     insn fits, return false to fall back to scratch+and.
+static inline bool IsContigMask64(uint64_t mask, unsigned& lsb,
+                                  unsigned& width) {
+  if (mask == 0 || mask == ~uint64_t(0)) return false;
+  unsigned tz = (unsigned)__builtin_ctzll(mask);
+  uint64_t shifted = mask >> tz;
+  if ((shifted & (shifted + 1)) != 0) return false;  // Has a 0 between 1s.
+  width = 64 - (unsigned)__builtin_clzll(shifted);
+  lsb = tz;
+  return true;
+}
+
 void MacroAssembler::andPtr(Imm32 imm, Register dest) {
   // andi. handles 16-bit unsigned immediates in 1 insn (sets CR0).
   // For wider positive immediates, IsContigMask32 → rlwinm (1 insn,
@@ -201,9 +221,36 @@ void MacroAssembler::andPtr(Imm32 imm, Register src, Register dest) {
 }
 
 void MacroAssembler::and64(Imm64 imm, Register64 dest) {
+  uint64_t u = imm.value;
+  // 16-bit unsigned → andi. (1 insn).
+  if (u <= 0xFFFFu) {
+    as_andi_rc(dest.reg, dest.reg, uint16_t(u));
+    return;
+  }
+  unsigned lsb, width;
+  if (IsContigMask64(u, lsb, width)) {
+    if (lsb == 0) {
+      // low `width` bits set: rldicl SH=0 MB=64-width.
+      as_rldicl_rc(dest.reg, dest.reg, 0, 64 - width);
+      return;
+    }
+    if (lsb + width == 64) {
+      // high `width` bits set: rldicr SH=0 ME=width-1.
+      as_rldicr_rc(dest.reg, dest.reg, 0, width - 1);
+      return;
+    }
+    if (lsb + width <= 32) {
+      // contig mask within low 32: rlwinm SH=0 zeros bits 0..31 too.
+      // BE positions: mb = 32 - lsb - width, me = 31 - lsb.
+      as_rlwinm_rc(dest.reg, dest.reg, 0, 32 - lsb - width, 31 - lsb);
+      return;
+    }
+    // mid-run mask straddling bit 32 (lsb>0, lsb+width>32, lsb+width<64):
+    // not encodable as SH=0 mask. Fall through to scratch+and.
+  }
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
-  movePtr(ImmWord(imm.value), scratch);
+  movePtr(ImmWord(u), scratch);
   as_and_(dest.reg, dest.reg, scratch);
 }
 
@@ -260,9 +307,26 @@ void MacroAssembler::and32(const Address& src, Register dest) {
 }
 
 void MacroAssembler::or64(Imm64 imm, Register64 dest) {
+  uint64_t u = imm.value;
+  // ori/oris zero-extend their immediates and don't touch other bits, so
+  // when imm fits in unsigned 32 (high 32 == 0) the pair handles it in
+  // 1-2 insns with no scratch.
+  if (u <= 0xFFFFFFFFu) {
+    uint16_t lo = uint16_t(u);
+    uint16_t hi = uint16_t(u >> 16);
+    if (hi == 0) {
+      as_ori(dest.reg, dest.reg, lo);
+    } else if (lo == 0) {
+      as_oris(dest.reg, dest.reg, hi);
+    } else {
+      as_ori(dest.reg, dest.reg, lo);
+      as_oris(dest.reg, dest.reg, hi);
+    }
+    return;
+  }
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
-  movePtr(ImmWord(imm.value), scratch);
+  movePtr(ImmWord(u), scratch);
   as_or_(dest.reg, dest.reg, scratch);
 }
 
@@ -307,9 +371,25 @@ void MacroAssembler::or32(Imm32 imm, const Address& dest) {
 }
 
 void MacroAssembler::xor64(Imm64 imm, Register64 dest) {
+  uint64_t u = imm.value;
+  // xori/xoris zero-extend their immediates; for unsigned-32-fit values
+  // they replace the scratch+xor sequence with 1-2 insns.
+  if (u <= 0xFFFFFFFFu) {
+    uint16_t lo = uint16_t(u);
+    uint16_t hi = uint16_t(u >> 16);
+    if (hi == 0) {
+      as_xori(dest.reg, dest.reg, lo);
+    } else if (lo == 0) {
+      as_xoris(dest.reg, dest.reg, hi);
+    } else {
+      as_xori(dest.reg, dest.reg, lo);
+      as_xoris(dest.reg, dest.reg, hi);
+    }
+    return;
+  }
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
-  movePtr(ImmWord(imm.value), scratch);
+  movePtr(ImmWord(u), scratch);
   as_xor_(dest.reg, dest.reg, scratch);
 }
 
