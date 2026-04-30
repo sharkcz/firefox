@@ -792,16 +792,14 @@ void MacroAssembler::patchNearAddressMove(CodeLocationLabel loc,
 // does make a C call after pushReturnAddress routes through
 // setupUnalignedABICall which re-aligns.
 void MacroAssembler::pushReturnAddress() {
-  UseScratchRegisterScope temps(asMasm());
-  Register scratch = temps.Acquire();
-  xs_mflr(scratch);
-  push(scratch);
+  // r0 is caller-saved per ELFv2 and not in the scratch pool, so we can
+  // use it directly without a temps.Acquire() round-trip.
+  xs_mflr(r0);
+  push(r0);
 }
 void MacroAssembler::popReturnAddress() {
-  UseScratchRegisterScope temps(asMasm());
-  Register scratch = temps.Acquire();
-  pop(scratch);
-  xs_mtlr(scratch);
+  pop(r0);
+  xs_mtlr(r0);
 }
 
 // ABI setup.
