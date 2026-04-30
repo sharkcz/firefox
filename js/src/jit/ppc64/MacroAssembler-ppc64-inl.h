@@ -5797,22 +5797,21 @@ void MacroAssembler::swizzleInt8x16(FloatRegister lhs, FloatRegister rhs,
     as_vsububs(s, s, r);                   // scratch = ctrl
     as_vperm(d, l, l, s);                  // dest = vperm(lhs, lhs, ctrl)
     as_vspltisb(s, 15);
-    as_vcmpgtub(s, r, s);                  // scratch = 0xFF where rhs > 15
-    as_xxlnor(scratch, scratch, scratch);  // scratch = mask
-    as_xxland(dest, dest, scratch);
+    as_vcmpgtub(s, r, s);              // scratch = 0xFF where rhs > 15
+    as_xxlandc(dest, dest, scratch);   // dest &= ~scratch (= bytes-to-keep)
     return;
   }
 
-  // dest == rhs: vperm clobbers rhs, so build the mask first and stash it.
+  // dest == rhs: vperm clobbers rhs, so build the bytes-to-zero mask first
+  // and stash it. The xxlandc at the end consumes the un-inverted form.
   as_vspltisb(s, 15);
-  as_vcmpgtub(s, r, s);                  // scratch = 0xFF where rhs > 15
-  as_xxlnor(scratch, scratch, scratch);  // scratch = mask
+  as_vcmpgtub(s, r, s);                // scratch = 0xFF where rhs > 15
   RedZoneStashSimd128(*this, scratch, 0);
   as_vspltisb(s, 15);
-  as_vsububs(s, s, r);                   // scratch = ctrl
-  as_vperm(d, l, l, s);                  // dest = vperm(lhs, lhs, ctrl)
+  as_vsububs(s, s, r);                 // scratch = ctrl
+  as_vperm(d, l, l, s);                // dest = vperm(lhs, lhs, ctrl)
   RedZoneRestoreSimd128(*this, 0, scratch);
-  as_xxland(dest, dest, scratch);
+  as_xxlandc(dest, dest, scratch);     // dest &= ~scratch (= bytes-to-keep)
 }
 // SIMD 3-operand arithmetic (continued).
 
