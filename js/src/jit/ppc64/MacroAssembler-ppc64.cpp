@@ -891,9 +891,18 @@ void MacroAssembler::nearbyIntDouble(RoundingMode mode, FloatRegister src,
       if (src != dest) {
         moveDouble(src, dest);
       }
-      as_mfvsrd(scratch, ScratchDoubleReg);
-      x_srdi(scratch, scratch, 52);
-      as_andi_rc(scratch, scratch, 0x7FF);
+      if (HasPOWER9()) {
+        // xsxexpdp lays the 11-bit biased exponent in XT.dw0 with the
+        // rest zeroed, so mfvsrd reads it directly — drops the
+        // srdi+andi. masking pair.
+        ScratchSimd128Scope expScratch(*this);
+        as_xsxexpdp(expScratch, ScratchDoubleReg);
+        as_mfvsrd(scratch, expScratch);
+      } else {
+        as_mfvsrd(scratch, ScratchDoubleReg);
+        x_srdi(scratch, scratch, 52);
+        as_andi_rc(scratch, scratch, 0x7FF);
+      }
       // Biased exponent >= 1075 (= 1023+52) means |val| >= 2^52.
       // Also catches Inf (exp=2047) and NaN (exp=2047).
       ma_cmp(scratch, Imm32(1075), Assembler::GreaterThanOrEqual);

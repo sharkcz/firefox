@@ -1451,6 +1451,11 @@ BufferOffset Assembler::as_xscvhpdp(FloatRegister xt, FloatRegister xb) {
   return writeInst(XX2Form(PPC_xscvhpdp, xt.encoding(), xb.encoding()));
 }
 
+BufferOffset Assembler::as_xsxexpdp(FloatRegister xt, FloatRegister xb) {
+  spew("xsxexpdp\t%3s,%3s", xt.name(), xb.name());
+  return writeInst(XX2Form(PPC_xsxexpdp, xt.encoding(), xb.encoding()));
+}
+
 // POWER9 (ISA 3.0) FP16 load/store, X-form indexed. lxsihzx loads
 // 16 bits into VSR dword 0 word 1's low halfword (zeroing the rest);
 // stxsihx stores from there. The XT[5]/XS[5] bit travels via the

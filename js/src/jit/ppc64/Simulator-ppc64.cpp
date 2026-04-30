@@ -6099,8 +6099,9 @@ void Simulator::decodeVSX(SimInstruction* instr) {
       break;
     }
     case 347: {
-      // FP16 scalar conversions (POWER9, XX2-form). Both share XO9=347;
-      // disambiguated by the 5-bit A immediate (sim bits 20..16):
+      // POWER9 XX2-form ops sharing XO=347; disambiguated by the 5-bit
+      // A immediate (sim bits 20..16):
+      //   A=0  -> xsxexpdp  (extract biased exponent into 11 LSBs of XT.dw0)
       //   A=16 -> xscvhpdp  (FP16 -> FP64)
       //   A=17 -> xscvdphp  (FP64 -> FP16)
       // Half placement (verified empirically on real POWER9): the FP16
@@ -6127,6 +6128,14 @@ void Simulator::decodeVSX(SimInstruction* instr) {
         uint16_t h = (uint16_t)bb[8] | ((uint16_t)bb[9] << 8);
         double d = static_cast<double>(js::float16::fromRawBits(h));
         memcpy(out + 8, &d, 8);
+      } else if (aImm == 0) {
+        // xsxexpdp: read FP64 from LE bytes 8..15 of XB, extract biased
+        // exponent (bits 1..11 of the IEEE-754 double = bits 52..62 of
+        // the 64-bit pattern), place into XT.dw0 with rest zeroed.
+        uint64_t bits = 0;
+        for (int i = 0; i < 8; i++) bits |= uint64_t(bb[8 + i]) << (i * 8);
+        uint64_t exp = (bits >> 52) & 0x7FF;
+        for (int i = 0; i < 8; i++) out[8 + i] = (uint8_t)(exp >> (i * 8));
       } else {
         MOZ_CRASH_UNSAFE_PRINTF(
             "decodeVSX XO=347 with unexpected A=%u (instr 0x%08x)",

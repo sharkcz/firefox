@@ -805,6 +805,11 @@ enum PPCOpcodes {
   // Encodings cross-checked against binutils with `.machine power9`.
   PPC_xscvdphp = 0xF011056C,
   PPC_xscvhpdp = 0xF010056C,
+  // POWER9 (ISA 3.0) scalar VSX extract biased exponent, XX2-form.
+  // XT.dword[0] = (zero || biased_exp_11bit), XT.dword[1] = 0. XO=347
+  // (shares XO with xscv{dp,hp}{hp,dp} — disambiguated by bits 16-20=0).
+  // Encoding cross-checked against binutils with `.machine power9`.
+  PPC_xsxexpdp = 0xF000056C,
   // POWER9 (ISA 3.0) scalar FP16 load/store, X-form (opcode 31).
   // lxsihzx zero-extends; stxsihx writes 16 bits from VSR dword 0
   // word 1's low halfword.
@@ -1880,6 +1885,8 @@ class Assembler : public AssemblerShared {
   // POWER9 (ISA 3.0) scalar FP16 conversions.
   BufferOffset as_xscvdphp(FloatRegister xt, FloatRegister xb);
   BufferOffset as_xscvhpdp(FloatRegister xt, FloatRegister xb);
+  // POWER9 (ISA 3.0) scalar extract biased exponent.
+  BufferOffset as_xsxexpdp(FloatRegister xt, FloatRegister xb);
   // POWER9 (ISA 3.0) scalar FP16 load/store, X-form indexed.
   BufferOffset as_lxsihzx(FloatRegister xt, Register ra, Register rb);
   BufferOffset as_stxsihx(FloatRegister xs, Register ra, Register rb);
