@@ -5820,6 +5820,45 @@ void Simulator::decodeVSX(SimInstruction* instr) {
       setVSR128(xt, out);
       break;
     }
+    case 393: {
+      // xvcvdpsp: convert two doubles to two singles, replicating each
+      // result across its dword. BE words = [s(BE_dw0), s(BE_dw0),
+      // s(BE_dw1), s(BE_dw1)]. SIGNALING form per ISA: sNaN inputs are
+      // quieted (high-order fraction bit set in result).
+      // Verified empirically on real P9 silicon (probe_xvcvdpsp_full.c).
+      int xt = int(rt | (instr->bit(0) << 5));
+      int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
+      uint8_t bb[16], out[16];
+      getVSR128(xb, bb);
+      uint32_t fbits[2];
+      // BE_dw0 = LE bytes 8..15, BE_dw1 = LE bytes 0..7.
+      for (int dw = 0; dw < 2; dw++) {
+        int leOff = (dw == 0) ? 8 : 0;
+        uint64_t dbits = 0;
+        for (int i = 0; i < 8; i++) {
+          dbits |= ((uint64_t)bb[leOff + i]) << (i * 8);
+        }
+        double frb;
+        memcpy(&frb, &dbits, sizeof(frb));
+        float result = demoteDoublePreservingNaN(frb);
+        memcpy(&fbits[dw], &result, sizeof(uint32_t));
+        if ((fbits[dw] & 0x7F800000u) == 0x7F800000u &&
+            (fbits[dw] & 0x007FFFFFu) != 0) {
+          fbits[dw] |= 0x00400000u;  // quiet sNaN result
+        }
+      }
+      // LE words: [s(dw1), s(dw1), s(dw0), s(dw0)]
+      // (LE word 0 = BE word 3 = s(dw1); LE word 3 = BE word 0 = s(dw0)).
+      uint32_t leWords[4] = {fbits[1], fbits[1], fbits[0], fbits[0]};
+      for (int w = 0; w < 4; w++) {
+        out[w * 4]     = (uint8_t)leWords[w];
+        out[w * 4 + 1] = (uint8_t)(leWords[w] >> 8);
+        out[w * 4 + 2] = (uint8_t)(leWords[w] >> 16);
+        out[w * 4 + 3] = (uint8_t)(leWords[w] >> 24);
+      }
+      setVSR128(xt, out);
+      break;
+    }
     case 329: {
       // xscvspdp: single→double from BE word 0 of XB. SIGNALING form;
       // per Power ISA v3.0B §7.6.1.10 an sNaN input yields a qNaN
@@ -6065,7 +6104,7 @@ void Simulator::decodeVSX(SimInstruction* instr) {
     // POWER8 splatX4 path — mtvsrd puts the GPR's low 32 bits in BE
     // word 1 (= LE word 2 on HW), so xxspltw UIM=1 picks up exactly
     // that word and splats it to every lane.
-    case 164: case 165: {  // xxspltw, with TX bit
+    case 164: {  // xxspltw
       int xt = int(rt | (instr->bit(0) << 5));
       int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
       uint32_t uim = (instr->instructionBits() >> 16) & 0x3;
@@ -6082,6 +6121,28 @@ void Simulator::decodeVSX(SimInstruction* instr) {
         result[i * 4 + 2] = (uint8_t)((word >> 16) & 0xFF);
         result[i * 4 + 3] = (uint8_t)((word >> 24) & 0xFF);
       }
+      setVSR128(xt, result);
+      break;
+    }
+
+    // === XX2-form: xxextractuw (extract word at BE byte UIM, place at BE word 1) ===
+    //
+    // Per Power ISA v3.0 §7.6.1 xxextractuw XT, XB, UIM:
+    //   "Bytes [4:7] of XT receive bytes [UIM:UIM+3] of XB. Bytes [0:3]
+    //    and [8:15] of XT are set to zero."
+    // UIM ∈ {0, 4, 8, 12} (caller responsible for alignment).
+    // BE byte i ↔ LE byte (15-i), so the word at XB BE bytes UIM..UIM+3
+    // sits at XB LE bytes (12-UIM)..(15-UIM), and lands at XT LE bytes
+    // 8..11 (= XT BE word 1).
+    case 165: {  // xxextractuw
+      int xt = int(rt | (instr->bit(0) << 5));
+      int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
+      uint32_t uim = (instr->instructionBits() >> 16) & 0xF;
+      uint8_t bb[16], result[16];
+      getVSR128(xb, bb);
+      memset(result, 0, sizeof(result));
+      // result.LE[8..11] = XB.LE[(12-UIM)..(15-UIM)] (preserves byte order).
+      memcpy(result + 8, bb + (12 - uim), 4);
       setVSR128(xt, result);
       break;
     }
