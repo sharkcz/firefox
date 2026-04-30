@@ -5859,6 +5859,62 @@ void Simulator::decodeVSX(SimInstruction* instr) {
       setVSR128(xt, out);
       break;
     }
+    case 216:    // xvcvdpsxws: double → signed word, saturating, RTZ (vector)
+    case 200: {  // xvcvdpuxws: double → unsigned word, saturating, RTZ (vector)
+      // Per ISA v3.0B §7.6.1.16/17:
+      //   src1 := XB.dword_BE[0]; src2 := XB.dword_BE[1]
+      //   r1 := ConvertDPtoSat(src1); r2 := ConvertDPtoSat(src2)
+      //   XT.word_BE[0] := r1; XT.word_BE[1] := r1 (replicated)
+      //   XT.word_BE[2] := r2; XT.word_BE[3] := r2 (replicated)
+      // Saturation: signed clamps to [INT32_MIN, INT32_MAX] with NaN→INT32_MIN;
+      //             unsigned clamps to [0, UINT32_MAX] with NaN→0 and neg→0.
+      // BE_dw0 = LE bytes 8..15; BE_dw1 = LE bytes 0..7.
+      bool isSigned = (xo == 216);
+      int xt = int(rt | (instr->bit(0) << 5));
+      int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
+      uint8_t bb[16], out[16];
+      getVSR128(xb, bb);
+      const int srcOffsets[2] = {8, 0};   // BE_dw0 (LE 8..15), BE_dw1 (LE 0..7)
+      uint32_t results[2];
+      for (int lane = 0; lane < 2; lane++) {
+        uint64_t dbits = 0;
+        for (int j = 0; j < 8; j++) {
+          dbits |= ((uint64_t)bb[srcOffsets[lane] + j]) << (j * 8);
+        }
+        double dval;
+        memcpy(&dval, &dbits, sizeof(dval));
+        if (std::isnan(dval)) {
+          results[lane] = isSigned ? 0x80000000u : 0u;
+        } else if (isSigned) {
+          if (dval >= 2147483647.0) {
+            results[lane] = 0x7FFFFFFFu;
+          } else if (dval <= -2147483648.0) {
+            results[lane] = 0x80000000u;
+          } else {
+            results[lane] = (uint32_t)(int32_t)dval;  // RTZ
+          }
+        } else {  // unsigned
+          if (dval <= 0.0) {
+            results[lane] = 0u;
+          } else if (dval >= 4294967295.0) {
+            results[lane] = 0xFFFFFFFFu;
+          } else {
+            results[lane] = (uint32_t)dval;  // RTZ
+          }
+        }
+      }
+      // Replicated layout: BE words [r1, r1, r2, r2]; in LE bytes
+      // [r2, r2, r1, r1] (LE word 0 = BE word 3 = r2, LE word 3 = BE word 0 = r1).
+      uint32_t leWords[4] = {results[1], results[1], results[0], results[0]};
+      for (int w = 0; w < 4; w++) {
+        out[w * 4]     = (uint8_t)leWords[w];
+        out[w * 4 + 1] = (uint8_t)(leWords[w] >> 8);
+        out[w * 4 + 2] = (uint8_t)(leWords[w] >> 16);
+        out[w * 4 + 3] = (uint8_t)(leWords[w] >> 24);
+      }
+      setVSR128(xt, out);
+      break;
+    }
     case 248:    // xvcvsxwdp: signed word → double (vector)
     case 232: {  // xvcvuxwdp: unsigned word → double (vector)
       // Per ISA v3.0B §7.6.1.16/17:
