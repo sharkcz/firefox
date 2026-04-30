@@ -1703,6 +1703,7 @@ DEF_VMX_VVV(vmaxud)
 DEF_VMX_VVV(vavgub)
 DEF_VMX_VVV(vavguh)
 DEF_VMX_VVV(vmuluwm)
+DEF_VMX_VVV(vmulld)
 
 DEF_VMX_VVV(vslb)
 DEF_VMX_VVV(vslh)
@@ -2138,6 +2139,14 @@ BufferOffset Assembler::as_vspltish(uint8_t vrt, int8_t simm5) {
   MOZ_ASSERT(simm5 >= -16 && simm5 <= 15);
   spew("vspltish\tvr%d,%d", vrt, simm5);
   return writeInst(PPC_vspltish | uint32_t(vrt) << 21 |
+                   (uint32_t(simm5) & 0x1F) << 16);
+}
+
+BufferOffset Assembler::as_vspltisw(uint8_t vrt, int8_t simm5) {
+  MOZ_ASSERT(vrt < 32);
+  MOZ_ASSERT(simm5 >= -16 && simm5 <= 15);
+  spew("vspltisw\tvr%d,%d", vrt, simm5);
+  return writeInst(PPC_vspltisw | uint32_t(vrt) << 21 |
                    (uint32_t(simm5) & 0x1F) << 16);
 }
 

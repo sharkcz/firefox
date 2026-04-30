@@ -3454,21 +3454,32 @@ void MacroAssembler::splatX2(FloatRegister src, FloatRegister dest) {
 // Helpers: splat Imm32 into SIMD register at various element widths.
 // VMX shift instructions read the shift count from EACH element independently,
 // so the count must be replicated to every byte/halfword/word as appropriate.
+//
+// Fast path for small constants: vspltis{b,h,w} (POWER7+) splats a 5-bit
+// signed immediate to all lanes in 1 insn with no pool entry. For values
+// outside [-16, 15] we fall back to the inline-pool path.
 static void SplatImm8(MacroAssembler& masm, Imm32 imm, FloatRegister dest) {
-  uint8_t val = uint8_t(imm.value);
-  if (HasPOWER9()) {
-    // Single instruction; avoids the inline-pool 3-insn dance below.
-    masm.as_xxspltib(dest, val);
+  int8_t val = (int8_t)imm.value;
+  if (val >= -16 && val <= 15) {
+    masm.as_vspltisb(dest.encoding() & 31, val);
     return;
   }
-  // POWER8: build splatted constant at compile time to avoid GPR scratch.
+  if (HasPOWER9()) {
+    // P9 xxspltib handles the full 8-bit range in 1 insn.
+    masm.as_xxspltib(dest, (uint8_t)val);
+    return;
+  }
   int8_t bytes[16];
   for (int i = 0; i < 16; i++) bytes[i] = val;
   masm.loadConstantSimd128(SimdConstant::CreateX16(bytes), dest);
 }
 
 static void SplatImm16(MacroAssembler& masm, Imm32 imm, FloatRegister dest) {
-  uint16_t val = uint16_t(imm.value);
+  int16_t val = (int16_t)imm.value;
+  if (val >= -16 && val <= 15) {
+    masm.as_vspltish(dest.encoding() & 31, (int8_t)val);
+    return;
+  }
   int16_t halfs[8];
   for (int i = 0; i < 8; i++) halfs[i] = val;
   masm.loadConstantSimd128(SimdConstant::CreateX8(halfs), dest);
@@ -3476,6 +3487,10 @@ static void SplatImm16(MacroAssembler& masm, Imm32 imm, FloatRegister dest) {
 
 static void SplatImm32(MacroAssembler& masm, Imm32 imm, FloatRegister dest) {
   int32_t val = imm.value;
+  if (val >= -16 && val <= 15) {
+    masm.as_vspltisw(dest.encoding() & 31, (int8_t)val);
+    return;
+  }
   int32_t words[4] = {val, val, val, val};
   masm.loadConstantSimd128(SimdConstant::CreateX4(words), dest);
 }
@@ -5233,10 +5248,14 @@ void MacroAssembler::rotateRightSimd128(FloatRegister src, FloatRegister dest,
 void MacroAssembler::mulInt64x2(FloatRegister lhs, FloatRegister rhs,
                                 FloatRegister dest, FloatRegister temp1,
                                 FloatRegister temp2) {
-  // No single VMX instruction for i64x2 multiply. Extract each lane pair
-  // into GPRs (mfvsrld for LE-dw0/Wasm-lane-0, mfvsrd for LE-dw1/lane-1),
-  // multiply, and reassemble via mtvsrd + xxpermdi.
-  //
+  // POWER10 collapses the entire i64x2 multiply to a single vmulld.
+  // POWER9/POWER8 fall back to the GPR round-trip path: extract each
+  // lane pair into GPRs (mfvsrld for LE-dw0/Wasm-lane-0, mfvsrd for
+  // LE-dw1/lane-1), multiply, and reassemble via mtvsrd + xxpermdi.
+  if (HasPOWER10()) {
+    as_vmulld(dest.encoding() & 31, lhs.encoding() & 31, rhs.encoding() & 31);
+    return;
+  }
   // Aliasing safety: stash the lane-0 product in ScratchSimd128 (which
   // is non-allocatable, so cannot alias lhs/rhs) and only write dest at
   // the very end, after both lhs and rhs have been fully consumed.

@@ -702,6 +702,7 @@ enum PPCOpcodes {
   PPC_vnegd = 0x10070602,
   PPC_vmladduhm = 0x10000022,
   PPC_vmuluwm = 0x10000089,
+  PPC_vmulld = 0x100001C9,      // POWER10 (XO=457, vector i64x2 multiply low)
   PPC_vmulesb = 0x10000308,
   PPC_vmuleub = 0x10000208,
   PPC_vmulesh = 0x10000348,
@@ -754,6 +755,7 @@ enum PPCOpcodes {
   PPC_vextractuh = 0x1000024D,  // POWER9 (XO=589)
   PPC_vspltisb = 0x1000030C,    // POWER7+ (XO=780, splat 5-bit SIMM to all 16 byte lanes)
   PPC_vspltish = 0x1000034C,    // POWER7+ (XO=844, splat 5-bit SIMM to all 8 i16 lanes)
+  PPC_vspltisw = 0x1000038C,    // POWER7+ (XO=908, splat 5-bit SIMM to all 4 i32 lanes)
   PPC_vpopcntb = 0x10000703,
   PPC_vsl = 0x100001C4,
   PPC_vslb = 0x10000104,
@@ -1974,6 +1976,7 @@ class Assembler : public AssemblerShared {
   BufferOffset as_vavgub(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vavguh(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmuluwm(uint8_t vrt, uint8_t vra, uint8_t vrb);
+  BufferOffset as_vmulld(uint8_t vrt, uint8_t vra, uint8_t vrb);
   // VMX shift (VR0-31 only).
   BufferOffset as_vslb(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vslh(uint8_t vrt, uint8_t vra, uint8_t vrb);
@@ -2122,9 +2125,10 @@ class Assembler : public AssemblerShared {
   BufferOffset as_vextractub(FloatRegister vrt, FloatRegister vrb, uint8_t uim);
   BufferOffset as_vextractuh(FloatRegister vrt, FloatRegister vrb, uint8_t uim);
   // VX-form with 5-bit signed immediate splat: each lane of VRT is
-  // set to sign_extend(SIMM5) (range [-16, 15]) at byte/halfword granularity.
+  // set to sign_extend(SIMM5) (range [-16, 15]) at byte/halfword/word granularity.
   BufferOffset as_vspltisb(uint8_t vrt, int8_t simm5);
   BufferOffset as_vspltish(uint8_t vrt, int8_t simm5);
+  BufferOffset as_vspltisw(uint8_t vrt, int8_t simm5);
 
   // VA-form ternary VMX instructions.
   BufferOffset as_vmladduhm(uint8_t vrt, uint8_t vra, uint8_t vrb, uint8_t vrc);
