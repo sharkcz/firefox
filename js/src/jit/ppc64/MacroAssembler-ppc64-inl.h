@@ -1420,7 +1420,16 @@ void MacroAssembler::rotateLeft64(Imm32 count, Register64 src, Register64 dest,
 
 void MacroAssembler::rotateRight(Register count, Register input,
                                  Register dest) {
-  // rotateRight(n) = rotateLeft(32-n). Negate count mod 32.
+  // rotateRight(n) = rotateLeft(32-n). When dest != input, the negated
+  // count can land directly in dest, dropping the GPR scratch. dest may
+  // alias count harmlessly (subfic reads count, then writes dest, then
+  // rlwnm consumes the new dest as its rotate-count).
+  if (dest != input) {
+    as_subfic(dest, count, 32);
+    as_rlwnm(dest, input, dest, 0, 31);
+    as_extsw(dest, dest);
+    return;
+  }
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   as_subfic(scratch, count, 32);
@@ -1435,6 +1444,13 @@ void MacroAssembler::rotateRight(Imm32 count, Register input, Register dest) {
 void MacroAssembler::rotateRight64(Register count, Register64 src,
                                    Register64 dest, Register temp) {
   MOZ_ASSERT(temp == Register::Invalid());
+  // Same shape as rotateRight32: when dest != src, the negated count
+  // can land directly in dest, dropping the GPR scratch.
+  if (dest.reg != src.reg) {
+    as_subfic(dest.reg, count, 64);
+    as_rldcl(dest.reg, src.reg, dest.reg, 0);
+    return;
+  }
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   as_subfic(scratch, count, 64);
