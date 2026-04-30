@@ -4641,25 +4641,24 @@ void MacroAssembler::bitwiseNotAndSimd128(FloatRegister rhs,
 }
 
 void MacroAssembler::anyTrueSimd128(FloatRegister src, Register dest) {
-  // Extract both doublewords and OR them.
-  UseScratchRegisterScope temps(asMasm());
-  Register tmp = temps.Acquire();
-  as_mfvsrd(dest, src);
-  if (HasPOWER9()) {
-    as_mfvsrld(tmp, src);
-  } else {
-    ScratchSimd128Scope scratch(*this);
-    as_xxpermdi(scratch, src, src, 2);
-    as_mfvsrd(tmp, scratch);
-  }
-  as_or_(dest, dest, tmp);
-  // dest = (any byte nonzero) ? 1 : 0
-  // subfic 0-x: CA=1 iff x==0 (no carry-out only when subtracting 0).
-  // subfe x,x,x: ¬x + x + CA = -1 + CA → 0 if any-true, -1 if all-zero.
-  // neg flips that to 1 if any-true, 0 if all-zero.
-  as_subfic(tmp, dest, 0);
-  as_subfe(dest, dest, dest);
-  as_neg(dest, dest);
+  // vcmpequd. (POWER8+) against zero sets CR6:
+  //   - CR6.LT (BE bit 24) = 1 iff the per-lane result is all-1s, i.e.
+  //     every doubleword of src equals zero (= src is all-zero).
+  //   - CR6.EQ (BE bit 26) = 1 iff no lane was equal (= any nonzero).
+  // any-true = !all-zero = !CR6.LT.
+  //
+  // Mirrors the EmitAllTrueInt template (which extracts CR6.EQ via
+  // rlwinm SH=27); here we extract CR6.LT (SH=25) and xori-flip.
+  // No GPR scratch, no FPR↔GPR mfvsrd round-trip.
+  ScratchSimd128Scope scratch(*this);
+  uint8_t s = scratch.encoding() & 31;
+  as_xxlxor(scratch, scratch, scratch);
+  as_vcmpequd_rc(s, src.encoding() & 31, s);
+  as_mfocrf(dest, cr6);
+  // CR6.LT is at BE bit 24 of the GPR. rlwinm sh=25 rotates left 25:
+  // bit (24 - 25) mod 32 = 31 (LSB). Mask 31..31 keeps just bit 31.
+  as_rlwinm(dest, dest, 25, 31, 31);
+  as_xori(dest, dest, 1);
 }
 
 // vcmpequX. against zero sets CR6: LT = all input lanes were zero,
