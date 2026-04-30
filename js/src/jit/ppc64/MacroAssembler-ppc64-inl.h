@@ -4918,17 +4918,24 @@ void MacroAssembler::convertFloat64x2ToFloat32x4(FloatRegister src,
   as_xxinsertw(dest, scratch, 12);    // dest BE word 3 ← scratch.word[1] = s(lane0)
 }
 
-// f32x4 (low 2 lanes) → f64x2. xxspltw is XX2-form (full-VSR addressable);
-// no VR staging needed. Aliasing safe: src is read in both xxspltws before
-// dest is written.
+// f32x4 (low 2 lanes) → f64x2. Wasm `f64x2.promote_low_f32x4`. xvcvspdp
+// converts both BE word 0 and BE word 2 of its source to doubles in BE
+// dwords 0 and 1 respectively. To get wasm lanes 0 and 1 (= input BE
+// words 3 and 2) into those source positions, vmrglw merges low words:
+// VRT.word[0] = VRA.word[2] = wasm lane 1, VRT.word[2] = VRA.word[3] =
+// wasm lane 0 (with replicated copies in odd word slots that xvcvspdp
+// ignores). Output BE dwords land as [double(lane1), double(lane0)],
+// which on PPC64LE storage is exactly the wasm f64x2 output layout.
+//
+// dest==src aliasing safe: vmrglw consumes src into a separate scratch
+// before dest is written.
+//
+// 2 insns, single ScratchSimd128 scope. All ops POWER7+.
 void MacroAssembler::convertFloat32x4ToFloat64x2(FloatRegister src,
                                                  FloatRegister dest) {
   ScratchSimd128Scope scratch(*this);
-  as_xxspltw(scratch, src, 3);
-  as_xscvspdp(scratch, scratch);
-  as_xxspltw(dest, src, 2);
-  as_xscvspdp(dest, dest);
-  as_xxpermdi(dest, dest, scratch, 0);
+  as_vmrglw(scratch.encoding() & 31, src.encoding() & 31, src.encoding() & 31);
+  as_xvcvspdp(dest, scratch);
 }
 
 void MacroAssembler::unsignedNarrowInt16x8(FloatRegister lhs, FloatRegister rhs,
