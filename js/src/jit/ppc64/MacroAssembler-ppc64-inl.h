@@ -470,23 +470,33 @@ void MacroAssembler::addPtr(Imm32 imm, Register dest) {
   int32_t val = imm.value;
   if (is_intN(val, 16)) {
     as_addi(dest, dest, val);
-  } else {
-    UseScratchRegisterScope temps(asMasm());
-    Register scratch = temps.Acquire();
-    movePtr(ImmWord(int64_t(val)), scratch);
-    as_add(dest, dest, scratch);
+    return;
   }
+  if (HasPOWER10()) {
+    // Imm32 always fits 34-bit signed; paddi does dest = dest + imm in one
+    // prefixed instruction with no scratch.
+    as_paddi(dest, dest, int64_t(val), /*R=*/false);
+    return;
+  }
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  movePtr(ImmWord(int64_t(val)), scratch);
+  as_add(dest, dest, scratch);
 }
 
 void MacroAssembler::addPtr(ImmWord imm, Register dest) {
   if (is_intN(int64_t(imm.value), 16)) {
     as_addi(dest, dest, int16_t(imm.value));
-  } else {
-    UseScratchRegisterScope temps(asMasm());
-    Register scratch = temps.Acquire();
-    movePtr(imm, scratch);
-    as_add(dest, dest, scratch);
+    return;
   }
+  if (HasPOWER10() && is_intN((intptr_t)imm.value, 34)) {
+    as_paddi(dest, dest, (int64_t)imm.value, /*R=*/false);
+    return;
+  }
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  movePtr(imm, scratch);
+  as_add(dest, dest, scratch);
 }
 
 void MacroAssembler::add64(Register64 src, Register64 dest) {
@@ -500,13 +510,17 @@ void MacroAssembler::add64(Imm32 imm, Register64 dest) {
 void MacroAssembler::add64(Imm64 imm, Register64 dest) {
   if (is_intN(int64_t(imm.value), 16)) {
     as_addi(dest.reg, dest.reg, int16_t(imm.value));
-  } else {
-    UseScratchRegisterScope temps(asMasm());
-    Register scratch = temps.Acquire();
-    MOZ_ASSERT(dest.reg != scratch);
-    movePtr(ImmWord(imm.value), scratch);
-    as_add(dest.reg, dest.reg, scratch);
+    return;
   }
+  if (HasPOWER10() && is_intN((int64_t)imm.value, 34)) {
+    as_paddi(dest.reg, dest.reg, (int64_t)imm.value, /*R=*/false);
+    return;
+  }
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  MOZ_ASSERT(dest.reg != scratch);
+  movePtr(ImmWord(imm.value), scratch);
+  as_add(dest.reg, dest.reg, scratch);
 }
 
 void MacroAssembler::add32(Register src, Register dest) {
@@ -589,12 +603,19 @@ void MacroAssembler::subPtr(Register src, Register dest) {
 void MacroAssembler::subPtr(Imm32 imm, Register dest) {
   if (is_intN(-int64_t(imm.value), 16)) {
     as_addi(dest, dest, -imm.value);
-  } else {
-    UseScratchRegisterScope temps(asMasm());
-    Register scratch = temps.Acquire();
-    movePtr(ImmWord(int64_t(imm.value)), scratch);
-    as_subf(dest, scratch, dest);
+    return;
   }
+  if (HasPOWER10()) {
+    // -Imm32 fits 34-bit signed (worst case -INT32_MIN = +2^31, well within
+    // ±2^33). paddi with the negated immediate does the subtract in 1 prefixed
+    // insn with no scratch.
+    as_paddi(dest, dest, -int64_t(imm.value), /*R=*/false);
+    return;
+  }
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  movePtr(ImmWord(int64_t(imm.value)), scratch);
+  as_subf(dest, scratch, dest);
 }
 
 void MacroAssembler::sub64(Register64 src, Register64 dest) {
@@ -604,13 +625,17 @@ void MacroAssembler::sub64(Register64 src, Register64 dest) {
 void MacroAssembler::sub64(Imm64 imm, Register64 dest) {
   if (is_intN(-int64_t(imm.value), 16)) {
     as_addi(dest.reg, dest.reg, int16_t(-int64_t(imm.value)));
-  } else {
-    UseScratchRegisterScope temps(asMasm());
-    Register scratch = temps.Acquire();
-    MOZ_ASSERT(dest.reg != scratch);
-    movePtr(ImmWord(imm.value), scratch);
-    as_subf(dest.reg, scratch, dest.reg);
+    return;
   }
+  if (HasPOWER10() && is_intN(-(int64_t)imm.value, 34)) {
+    as_paddi(dest.reg, dest.reg, -(int64_t)imm.value, /*R=*/false);
+    return;
+  }
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  MOZ_ASSERT(dest.reg != scratch);
+  movePtr(ImmWord(imm.value), scratch);
+  as_subf(dest.reg, scratch, dest.reg);
 }
 
 void MacroAssembler::sub32(Register src, Register dest) {
