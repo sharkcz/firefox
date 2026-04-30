@@ -859,6 +859,10 @@ void MacroAssembler::mulPtr(Register rhs, Register srcDest) {
 }
 
 void MacroAssembler::mulPtr(ImmWord rhs, Register srcDest) {
+  if (is_intN(int64_t(rhs.value), 16)) {
+    as_mulli(srcDest, srcDest, int16_t(rhs.value));
+    return;
+  }
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   MOZ_ASSERT(srcDest != scratch);
@@ -867,11 +871,9 @@ void MacroAssembler::mulPtr(ImmWord rhs, Register srcDest) {
 }
 
 void MacroAssembler::mulBy3(Register src, Register dest) {
-  UseScratchRegisterScope temps(asMasm());
-  Register scratch = temps.Acquire();
-  MOZ_ASSERT(src != scratch);
-  as_add(scratch, src, src);
-  as_add(dest, scratch, src);
+  // mulli is the 16-bit-immediate form of mulld. 1 insn, no scratch,
+  // src==dest aliasing safe (RA read before RT write).
+  as_mulli(dest, src, 3);
 }
 
 void MacroAssembler::mul32(Register rhs, Register srcDest) {
