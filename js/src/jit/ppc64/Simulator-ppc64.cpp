@@ -4623,7 +4623,7 @@ void Simulator::decodeVMX(SimInstruction* instr) {
   // handled in the switch below.
   {
     uint32_t va_xo = xo & 0x3Fu;
-    if (va_xo == 32 || va_xo == 33 || va_xo == 34 ||
+    if (va_xo == 32 || va_xo == 33 || va_xo == 34 || va_xo == 40 ||
         va_xo == 42 || va_xo == 43) {
       uint32_t vrc = (instr->instructionBits() >> 6) & 0x1F;
       uint8_t cv[16];
@@ -4656,6 +4656,22 @@ void Simulator::decodeVMX(SimInstruction* instr) {
         for (int i = 0; i < 8; i++) {
           uint16_t prod = LANE_U16(a, i) * LANE_U16(b, i);
           SET_LANE_U16(r, i, prod + LANE_U16(cv, i));
+        }
+      } else if (va_xo == 40) {
+        // vmsumshm VT,VA,VB,VC : pairwise multiply-sum of signed halfwords
+        // into i32 lanes, modulo i32 wrap.
+        //   VT.i32[k] = VC.i32[k] + VA.i16[2k]*VB.i16[2k]
+        //                         + VA.i16[2k+1]*VB.i16[2k+1]
+        // Used by wasm i32x4.dot_i16x8_s with VC = 0.
+        for (int k = 0; k < 4; k++) {
+          int32_t a0 = (int32_t)LANE_S16(a, 2 * k);
+          int32_t a1 = (int32_t)LANE_S16(a, 2 * k + 1);
+          int32_t b0 = (int32_t)LANE_S16(b, 2 * k);
+          int32_t b1 = (int32_t)LANE_S16(b, 2 * k + 1);
+          int32_t c  = LANE_S32(cv, k);
+          int32_t result = (int32_t)((uint32_t)c + (uint32_t)(a0 * b0) +
+                                     (uint32_t)(a1 * b1));
+          SET_LANE_U32(r, k, (uint32_t)result);
         }
       } else if (va_xo == 42) {
         // vsel VT,VA,VB,VC : VT[i] = (VC[i] & VB[i]) | (~VC[i] & VA[i])
