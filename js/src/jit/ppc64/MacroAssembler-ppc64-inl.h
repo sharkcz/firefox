@@ -156,6 +156,21 @@ void MacroAssembler::andPtr(Register src, Register dest) {
 }
 
 void MacroAssembler::andPtr(Imm32 imm, Register dest) {
+  // andi. handles 16-bit unsigned immediates in 1 insn (sets CR0).
+  // For wider positive immediates, IsContigMask32 → rlwinm (1 insn,
+  // also sets CR0). NOTE: andPtr sign-extends Imm32 to 64-bit before
+  // ANDing, so contig-mask is only safe when the immediate is
+  // non-negative (high bit clear) — rlwinm always zeros the high 32.
+  uint32_t uimm = uint32_t(imm.value);
+  if (is_uintN(uimm, 16)) {
+    as_andi_rc(dest, dest, uimm);
+    return;
+  }
+  unsigned mb, me;
+  if (imm.value >= 0 && IsContigMask32(uimm, mb, me)) {
+    as_rlwinm_rc(dest, dest, 0, mb, me);
+    return;
+  }
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   movePtr(ImmWord(uintptr_t(intptr_t(imm.value))), scratch);
@@ -185,15 +200,38 @@ void MacroAssembler::and32(Register src, Register dest) {
   as_extsw(dest, dest);
 }
 
+// If `mask` is a non-zero, non-all-ones contiguous run of 1-bits in a
+// 32-bit value (LSB-numbering), set MB/ME to the BE bit positions
+// (PPC convention: bit 0 = MSB) needed by `rlwinm SH=0` and return true.
+// Otherwise return false. Run-time cost is at JIT emit time only.
+static inline bool IsContigMask32(uint32_t mask, unsigned& mb, unsigned& me) {
+  if (mask == 0 || mask == 0xFFFFFFFFu) return false;
+  unsigned tz = (unsigned)__builtin_ctz(mask);
+  uint32_t shifted = mask >> tz;
+  if ((shifted & (shifted + 1)) != 0) return false;  // Has a 0 between 1s.
+  unsigned width = 32 - (unsigned)__builtin_clz(shifted);
+  // LSB bits set: [tz, tz+width-1]. BE bits: [32-tz-width, 31-tz].
+  mb = 32 - tz - width;
+  me = 31 - tz;
+  return true;
+}
+
 void MacroAssembler::and32(Imm32 imm, Register dest) {
   uint32_t uimm = uint32_t(imm.value);
   if (is_uintN(uimm, 16)) {
     as_andi_rc(dest, dest, uimm);
   } else {
-    UseScratchRegisterScope temps(asMasm());
-    Register scratch = temps.Acquire();
-    move32(imm, scratch);
-    as_and_(dest, dest, scratch);
+    unsigned mb, me;
+    if (IsContigMask32(uimm, mb, me)) {
+      // rlwinm.SH=0 ANDs with the contiguous mask; record form sets CR0
+      // to match the side-effect of the andi. fast path above.
+      as_rlwinm_rc(dest, dest, 0, mb, me);
+    } else {
+      UseScratchRegisterScope temps(asMasm());
+      Register scratch = temps.Acquire();
+      move32(imm, scratch);
+      as_and_(dest, dest, scratch);
+    }
   }
   as_extsw(dest, dest);
 }
