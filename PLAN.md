@@ -369,6 +369,14 @@ Counterpart to `feedback_no_for_future_use_helpers.md` (don't add speculative he
 - **Host:** `tle@192.168.64.3`
 - Used for `obj-sim-ppc64` builds — runs the PPC64 sim on ARM64.
 
+### POWER10 box (real silicon)
+
+- **Host:** `power10` (SSH alias defined in local `~/.ssh/config`; the upstream IP is intentionally not committed to source — the box is internet-reachable, so resolve via the alias).
+- **OS:** Fedora, ppc64le, POWER10, ELFv2
+- **Source path:** `~/Work/firefox` (rsynced from local Mac; same workflow as the P9 box — no VCS on remote, full-tree rsync with `--exclude='obj-*'` etc. per the rsync recipe in the testing notes below).
+- **Use:** the P10-specific code paths (paddi/pld/plxv/plfd/plfs prefixed-load-store, vextract{b,h,w,d}m, setbc, vmulld, vmsumudm, etc.) used to be reachable only via the ARM64 simulator with `MOZ_PPC64_FORCE_POWER10=1`. Now they can be verified on real silicon — the simulator is still useful for cross-checking the encoder, but real-P10 traps catch instruction-availability bugs the sim happily executes.
+- Treat any sim-only P10 PASS as provisional until cross-checked here. Gate-flip mismatches between `getauxval(AT_HWCAP2)` and the runtime cpuid the sim reports are a known divergence source.
+
 ### Build directories
 
 | Directory | Config | Use for |
@@ -441,7 +449,7 @@ JetStream 3's argon2-wasm was a pre-existing Ion-only miscompile (fixed, commit 
 
 Any non-trivial PPC64 codegen change runs the full 10-sweep matrix below before commit. "PASSED ALL" / "PASS, 0 regressions" on every cell is the bar. Sweeps are sequential per host (no concurrent heavy commands on the PPC64 box; sim host serialised to avoid CPU contention).
 
-**Real PPC64 silicon** (`tle@192.168.1.247`, `obj-sm-dbgopt`):
+**Real PPC64 silicon — POWER9** (`tle@192.168.1.247`, `obj-sm-dbgopt`):
 
 | # | Suite | Env |
 |---|---|---|
@@ -450,16 +458,24 @@ Any non-trivial PPC64 codegen change runs the full 10-sweep matrix below before 
 | 3 | jstests | default — invoked as `MACH_MAIN_PID=$$ ./mach jstests --shell <js> -- --no-progress --timeout 300` to bypass the unrelated `libglean_ffi.so` segfault on `./mach jstests` start-up |
 | 4 | jstests | `MOZ_PPC64_FORCE_POWER8=1` (with the same `MACH_MAIN_PID` workaround) |
 
-**ARM64-host simulator** (`tle@192.168.64.3`, `obj-sim-ppc64`):
+**Real PPC64 silicon — POWER10** (`power10` SSH alias, `obj-sm-dbgopt`):
 
 | # | Suite | Env |
 |---|---|---|
-| 5 | jit-test | `MOZ_PPC64_FORCE_POWER9=1` |
-| 6 | jit-test | `MOZ_PPC64_FORCE_POWER10=1` (implies `FORCE_POWER9=1`) |
-| 7 | jit-test | `MOZ_PPC64_FORCE_POWER8=1` |
-| 8 | jstests | `MOZ_PPC64_FORCE_POWER9=1` |
-| 9 | jstests | `MOZ_PPC64_FORCE_POWER10=1` |
-| 10 | jstests | `MOZ_PPC64_FORCE_POWER8=1` |
+| 5 | jit-test | default (P10 native — exercises paddi/pld/plxv/setbc/vextract{b,h,w,d}m/vmulld/vmsumudm) |
+| 6 | jit-test | `MOZ_PPC64_FORCE_POWER9=1` (P9 path on P10 silicon — second sanity check on the P9 codegen) |
+| 7 | jstests | default (with `MACH_MAIN_PID=$$` workaround as for P9) |
+
+**ARM64-host simulator** (`tle@192.168.64.3`, `obj-sim-ppc64`) — keep as the third source of truth for cross-checking encoder bytes, especially for SIMD/LE byte-order paths:
+
+| # | Suite | Env |
+|---|---|---|
+| 8 | jit-test | `MOZ_PPC64_FORCE_POWER9=1` |
+| 9 | jit-test | `MOZ_PPC64_FORCE_POWER10=1` (implies `FORCE_POWER9=1`) |
+| 10 | jit-test | `MOZ_PPC64_FORCE_POWER8=1` |
+| 11 | jstests | `MOZ_PPC64_FORCE_POWER9=1` |
+| 12 | jstests | `MOZ_PPC64_FORCE_POWER10=1` |
+| 13 | jstests | `MOZ_PPC64_FORCE_POWER8=1` |
 
 Test commands (all background-able via `Bash run_in_background:true` per `feedback_no_blocking_poll.md`):
 
@@ -470,6 +486,14 @@ ssh tle@192.168.1.247 'cd /home/tle/Work/firefox && \
 
 # jstests (real P9, MACH_MAIN_PID=$$ workaround)
 ssh tle@192.168.1.247 'cd /home/tle/Work/firefox && \
+  MACH_MAIN_PID=$$ ./mach jstests --shell obj-sm-dbgopt/dist/bin/js -- --no-progress --timeout 300' > log
+
+# jit-test (real P10)
+ssh power10 'cd ~/Work/firefox && \
+  python3 js/src/jit-test/jit_test.py --no-progress -f --timeout 300 obj-sm-dbgopt/dist/bin/js' > log
+
+# jstests (real P10, MACH_MAIN_PID=$$ workaround)
+ssh power10 'cd ~/Work/firefox && \
   MACH_MAIN_PID=$$ ./mach jstests --shell obj-sm-dbgopt/dist/bin/js -- --no-progress --timeout 300' > log
 
 # jit-test (sim, prepend MOZ_PPC64_FORCE_POWER{8,9,10}=1)
