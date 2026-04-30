@@ -2208,14 +2208,10 @@ void MacroAssembler::branchTest32(Condition cond, const Address& lhs, Imm32 rhs,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   load32(lhs, scratch);
-  if (is_uintN(rhs.value, 16)) {
-    as_andi_rc(scratch, scratch, rhs.value);
-  } else {
-    Register scratch2 = temps.Acquire();
-    move32(rhs, scratch2);
-    as_and_(scratch, scratch, scratch2);
-  }
-  as_extsw(scratch, scratch);
+  // and32 picks up the rlwinm contig-mask fast path for non-16-bit-fit
+  // immediates that are a contiguous run of 1-bits (common: tag masks,
+  // header bit-fields). It also emits the trailing extsw.
+  and32(rhs, scratch);
   as_cmpdi(scratch, 0);
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   ma_b(base, label);
@@ -2229,14 +2225,7 @@ void MacroAssembler::branchTest32(Condition cond, const AbsoluteAddress& lhs,
   Register scratch = temps.Acquire();
   movePtr(ImmWord((uintptr_t)lhs.addr), scratch);
   load32(Address(scratch, 0), scratch);
-  if (is_uintN(rhs.value, 16)) {
-    as_andi_rc(scratch, scratch, rhs.value);
-  } else {
-    Register scratch2 = temps.Acquire();
-    move32(rhs, scratch2);
-    as_and_(scratch, scratch, scratch2);
-  }
-  as_extsw(scratch, scratch);
+  and32(rhs, scratch);
   as_cmpdi(scratch, 0);
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   ma_b(base, label);
@@ -2293,13 +2282,9 @@ void MacroAssembler::branchTestPtr(Condition cond, const Address& lhs,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   loadPtr(lhs, scratch);
-  if (is_uintN(rhs.value, 16)) {
-    as_andi_rc(scratch, scratch, rhs.value);
-  } else {
-    Register scratch2 = temps.Acquire();
-    move32(rhs, scratch2);
-    as_and_(scratch, scratch, scratch2);
-  }
+  // andPtr picks up the rlwinm contig-mask fast path for non-16-bit-fit
+  // immediates that are a contiguous run of 1-bits.
+  andPtr(rhs, scratch);
   as_cmpdi(scratch, 0);
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   ma_b(base, label);
@@ -3004,13 +2989,7 @@ void MacroAssembler::test32MovePtr(Condition cond, const Address& addr,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   load32(addr, scratch);
-  if (is_uintN(mask.value, 16)) {
-    as_andi_rc(scratch, scratch, mask.value);
-  } else {
-    Register scratch2 = temps.Acquire();
-    move32(mask, scratch2);
-    as_and_(scratch, scratch, scratch2);
-  }
+  and32(mask, scratch);
   as_cmpdi(scratch, 0);
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   ma_cmp_move(dest, src, base);
