@@ -5859,6 +5859,36 @@ void Simulator::decodeVSX(SimInstruction* instr) {
       setVSR128(xt, out);
       break;
     }
+    case 248:    // xvcvsxwdp: signed word → double (vector)
+    case 232: {  // xvcvuxwdp: unsigned word → double (vector)
+      // Per ISA v3.0B §7.6.1.16/17:
+      //   src1 := XB.word_BE[0]; src2 := XB.word_BE[2]
+      //   XT.dword_BE[0] := Convert(src1); XT.dword_BE[1] := Convert(src2)
+      // BE word 0 = LE bytes 12..15; BE word 2 = LE bytes 4..7.
+      // Output BE dword 0 = LE bytes 8..15; BE dword 1 = LE bytes 0..7.
+      // No NaN handling needed (integer source).
+      bool isSigned = (xo == 248);
+      int xt = int(rt | (instr->bit(0) << 5));
+      int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
+      uint8_t bb[16], out[16];
+      getVSR128(xb, bb);
+      const int srcOffsets[2] = {12, 4};
+      const int dstOffsets[2] = {8, 0};
+      for (int lane = 0; lane < 2; lane++) {
+        uint32_t bits = (uint32_t)bb[srcOffsets[lane]] |
+                        ((uint32_t)bb[srcOffsets[lane] + 1] << 8) |
+                        ((uint32_t)bb[srcOffsets[lane] + 2] << 16) |
+                        ((uint32_t)bb[srcOffsets[lane] + 3] << 24);
+        double dval = isSigned ? (double)(int32_t)bits : (double)bits;
+        uint64_t dbits;
+        memcpy(&dbits, &dval, sizeof(dbits));
+        for (int i = 0; i < 8; i++) {
+          out[dstOffsets[lane] + i] = (uint8_t)(dbits >> (i * 8));
+        }
+      }
+      setVSR128(xt, out);
+      break;
+    }
     case 457: {
       // xvcvspdp: convert two singles to two doubles. SIGNALING form
       // per ISA: sNaN inputs are quieted in the result (bit 51 set).
