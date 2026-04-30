@@ -2031,15 +2031,15 @@ void MacroAssembler::branchMul32(Condition cond, T src, Register dest,
   MOZ_ASSERT(cond == Overflow);
   // Do raw 64-bit multiply (no sign extension) so we can detect 32-bit
   // overflow. as_mulld gives full 64-bit low result; if extsw(result) !=
-  // result, overflow. Two scratches: one to hold src, one for the
-  // sign-extension round-trip comparison.
+  // result, overflow. scratch is dead after the mulld (consumed as RB),
+  // so the sign-extension round-trip reuses it instead of acquiring a
+  // second scratch.
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
-  Register scratch2 = temps.Acquire();
   move32(src, scratch);
   as_mulld(dest, dest, scratch);
-  as_extsw(scratch2, dest);
-  as_cmpd(dest, scratch2);
+  as_extsw(scratch, dest);
+  as_cmpd(dest, scratch);
   as_extsw(dest, dest);
   ma_b(NotEqual, overflow);
 }
