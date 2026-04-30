@@ -182,32 +182,6 @@ void MacroAssemblerPPC64Compat::convertFloat32ToInt32(FloatRegister src,
   }
 }
 
-void MacroAssemblerPPC64Compat::convertUInt64ToDouble(Register src,
-                                                      FloatRegister dest) {
-  Label positive, done;
-  as_cmpdi(src, 0);
-  ma_b(Assembler::GreaterThanOrEqual, &positive);
-
-  {
-    UseScratchRegisterScope temps(*this);
-    Register scratch = temps.Acquire();
-    Register scratch2 = temps.Acquire();
-    as_rlwinm(scratch, src, 0, 31, 31);  // scratch = src & 1
-    x_srdi(scratch2, src, 1);
-    as_or_(scratch2, scratch2, scratch);
-    as_mtvsrd(dest, scratch2);
-    as_fcfid(dest, dest);
-    asMasm().addDouble(dest, dest);
-    jump(&done);
-  }
-
-  bind(&positive);
-  as_mtvsrd(dest, src);
-  as_fcfid(dest, dest);
-
-  bind(&done);
-}
-
 CodeOffset MacroAssemblerPPC64Compat::toggledCall(JitCode* target,
                                                   bool enabled) {
   UseScratchRegisterScope temps(asMasm());
@@ -2195,8 +2169,6 @@ static void CompareExchange(MacroAssembler& masm,
   Register scratch = temps.Acquire();
   masm.computeEffectiveAddress(mem, scratch);
 
-  Register scratch2 = temps.Acquire();
-
   if (nbytes == 4) {
     masm.memoryBarrierBefore(sync);
     masm.bind(&again);
@@ -2213,8 +2185,8 @@ static void CompareExchange(MacroAssembler& masm,
     // 32 bits of oldval are ignored, so no canonicalising extsw needed.
     masm.ma_cmp(output, oldval, Assembler::NotEqual, /* is32bit */ true);
     masm.ma_b(Assembler::NotEqual, &end);
-    masm.xs_mr(scratch2, newval);
-    masm.as_stwcx(scratch2, r0, scratch);
+    // stwcx. reads RS (newval) and does not modify it (ISA v3.0B §3.3.16).
+    masm.as_stwcx(newval, r0, scratch);
     masm.ma_b(Assembler::NotEqual, &again);
 
     masm.memoryBarrierAfter(sync);
@@ -2292,8 +2264,6 @@ static void CompareExchange64(MacroAssembler& masm,
   Register scratch = temps.Acquire();
   masm.computeEffectiveAddress(mem, scratch);
 
-  Register scratch2 = temps.Acquire();
-
   Label tryAgain;
   Label exit;
 
@@ -2311,8 +2281,8 @@ static void CompareExchange64(MacroAssembler& masm,
 
   masm.ma_cmp(output.reg, expect.reg, Assembler::NotEqual);
   masm.ma_b(Assembler::NotEqual, &exit);
-  masm.movePtr(replace.reg, scratch2);
-  masm.as_stdcx(scratch2, r0, scratch);
+  // stdcx. reads RS and does not modify it (ISA v3.0B §3.3.16).
+  masm.as_stdcx(replace.reg, r0, scratch);
   masm.ma_b(Assembler::NotEqual, &tryAgain);
 
   masm.memoryBarrierAfter(sync);
@@ -2349,8 +2319,6 @@ static void AtomicExchange(MacroAssembler& masm,
   Register memTemp = temps.Acquire();
   masm.computeEffectiveAddress(mem, memTemp);
 
-  Register scratch = temps.Acquire();
-
   if (nbytes == 4) {
     masm.memoryBarrierBefore(sync);
     masm.bind(&again);
@@ -2362,8 +2330,8 @@ static void AtomicExchange(MacroAssembler& masm,
     }
 
     masm.as_lwarx(output, r0, memTemp);
-    masm.xs_mr(scratch, value);
-    masm.as_stwcx(scratch, r0, memTemp);
+    // stwcx. reads RS (value) and does not modify it (ISA v3.0B §3.3.16).
+    masm.as_stwcx(value, r0, memTemp);
     masm.ma_b(Assembler::NotEqual, &again);
 
     masm.memoryBarrierAfter(sync);
@@ -2422,8 +2390,6 @@ static void AtomicExchange64(MacroAssembler& masm,
   Register scratch = temps.Acquire();
   masm.computeEffectiveAddress(mem, scratch);
 
-  Register scratch2 = temps.Acquire();
-
   Label tryAgain;
 
   masm.memoryBarrierBefore(sync);
@@ -2438,8 +2404,8 @@ static void AtomicExchange64(MacroAssembler& masm,
 
   masm.as_ldarx(output.reg, r0, scratch);
 
-  masm.movePtr(value.reg, scratch2);
-  masm.as_stdcx(scratch2, r0, scratch);
+  // stdcx. reads RS (value) and does not modify it (ISA v3.0B §3.3.16).
+  masm.as_stdcx(value.reg, r0, scratch);
   masm.ma_b(Assembler::NotEqual, &tryAgain);
 
   masm.memoryBarrierAfter(sync);

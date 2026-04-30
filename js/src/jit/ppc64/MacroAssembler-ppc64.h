@@ -243,7 +243,6 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     }
     as_fcfids(dest, dest);
   }
-  void convertUInt64ToDouble(Register src, FloatRegister dest);
 
   // POWER9 FP16 load: lxsihzx writes the 2 memory bytes directly into
   // dw[0] low 16 bits with the rest zeroed — matching the layout that
