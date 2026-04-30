@@ -5172,9 +5172,16 @@ void MacroAssembler::dotInt8x16Int7x16ThenAdd(FloatRegister lhs,
                                               FloatRegister dest,
                                               FloatRegister temp) {
   // dest += pairwise_widen_i16_to_i32(dot_i8x16(lhs, rhs)).
-  // Avoid VR-staging entirely: keep the i16x8 dot in `temp`, recompute
-  // splat_hw(1) in scratch, and stack-spill dest's original accumulator
-  // so we can use dest as a working register for the i32 partials.
+  //
+  // Step 1: i16x8 dot of i8 byte pairs (vmulesb/vmulosb/vadduhm). Keeps
+  // the existing signed-byte multiply semantics that match ARM64 sdot
+  // and x86 vpdpbssd (vmsummbm would be signed×unsigned and diverge for
+  // i7 lanes that bit-pattern as negative).
+  //
+  // Step 2: vmsumshm dest, dot, splat_hw(1), dest computes
+  //   dest.i32[k] = dest.i32[k] + dot.i16[2k]*1 + dot.i16[2k+1]*1
+  // which is exactly pairwise widen + accumulate in a single insn.
+  // splat_hw(1) is a single vspltish (5-bit SIMM splat to all 8 halfwords).
   ScratchSimd128Scope scratch(*this);
   uint8_t l = lhs.encoding() & 31;
   uint8_t r = rhs.encoding() & 31;
@@ -5182,30 +5189,11 @@ void MacroAssembler::dotInt8x16Int7x16ThenAdd(FloatRegister lhs,
   uint8_t s = scratch.encoding() & 31;
   uint8_t t = temp.encoding() & 31;
 
-  // Step 1: i16x8 dot = vadduhm(vmulesb(lhs,rhs), vmulosb(lhs,rhs)) → temp.
   as_vmulesb(s, l, r);
   as_vmulosb(t, l, r);
   as_vadduhm(t, s, t);
-
-  // Spill original accumulator before clobbering dest as a product temp.
-  RedZoneStashSimd128(*this, dest, 0);
-
-  // Step 2: splat_hw(1) → scratch.
-  {
-    UseScratchRegisterScope temps(asMasm());
-    Register tmp = temps.Acquire();
-    movePtr(ImmWord(1), tmp);
-    splatX8(tmp, scratch);
-  }
-
-  // Step 3: pairwise widen i16→i32 = vadduwm(vmulesh(dot,1), vmulosh(dot,1)).
-  as_vmulesh(d, t, s);
-  as_vmulosh(s, t, s);
-  as_vadduwm(d, d, s);
-
-  // Step 4: dest += original accumulator.
-  RedZoneRestoreSimd128(*this, 0, scratch);
-  as_vadduwm(d, d, s);
+  as_vspltish(s, 1);
+  as_vmsumshm(d, t, s, d);
 }
 
 // SIMD ops ported from arm64- and x86/x64-shaped signatures.

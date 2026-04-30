@@ -752,6 +752,7 @@ enum PPCOpcodes {
   PPC_vinserth = 0x1000034D,  // POWER9 (XO=845)
   PPC_vextractub = 0x1000020D,  // POWER9 (XO=525)
   PPC_vextractuh = 0x1000024D,  // POWER9 (XO=589)
+  PPC_vspltish = 0x1000034C,    // POWER7+ (XO=844, splat 5-bit SIMM to all 8 i16 lanes)
   PPC_vpopcntb = 0x10000703,
   PPC_vsl = 0x100001C4,
   PPC_vslb = 0x10000104,
@@ -2119,6 +2120,9 @@ class Assembler : public AssemblerShared {
   // of the GPR with implicit zero-extension.
   BufferOffset as_vextractub(FloatRegister vrt, FloatRegister vrb, uint8_t uim);
   BufferOffset as_vextractuh(FloatRegister vrt, FloatRegister vrb, uint8_t uim);
+  // VX-form with 5-bit signed immediate splat: each i16 lane of VRT is
+  // set to sign_extend(SIMM5) (range [-16, 15]).
+  BufferOffset as_vspltish(uint8_t vrt, int8_t simm5);
 
   // VA-form ternary VMX instructions.
   BufferOffset as_vmladduhm(uint8_t vrt, uint8_t vra, uint8_t vrb, uint8_t vrc);
