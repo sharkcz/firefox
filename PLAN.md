@@ -23,7 +23,7 @@
 | `wasm/simd`, 191 tests | PASSED ALL | PASSED ALL |
 | Full `jstests` (JSPI on) | 54,398 / 54,398 | 54,398 / 54,398 |
 
-**ARM64-host simulator** (`tle@192.168.64.3`, `obj-sim-ppc64`, last sweep 2026-04-29):
+**ARM64-host simulator** (`tle@192.168.64.3`, `obj-sim-ppc64`, last sweep 2026-04-30):
 
 | Suite | `FORCE_POWER8=1` | `FORCE_POWER9=1` | `FORCE_POWER10=1` |
 |---|---|---|---|
@@ -88,7 +88,7 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
    - For uniform Int32x4 SIMD constants, 2 prefixed `xxsplti32dx` (16 bytes code) replaces 1 `plxv` + 16-byte pool entry (24 bytes). Saves bytes only when the constant isn't shareable across other simd-const sites.
    - Conclusion: not a clear net win in current SpiderMonkey usage. Revisit if a future pattern emerges where `xxsplti32dx` clearly dominates (e.g., compiler emits an Int32x4 splat hot enough to dwarf coalescing).
 
-7. **POWER9 opcode adoption to shrink hot sequences.** Some POWER9 (ISA 3.0) opcodes were either never wired or removed pre-VR-namespace migration. Re-evaluated post-migration (Simd128 in VSR32-63):
+7. **VSX/VMX opcode adoption to shrink hot sequences.** ISA opcodes that were either never wired, removed pre-VR-namespace migration, or used in suboptimal sequences. Re-evaluated post-migration (Simd128 in VSR32-63):
 
    | # | Opcode(s) | Replaces | Savings |
    |---|---|---|---|
@@ -96,6 +96,7 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
    | 2 | `vspltb` / `vsplth` ✅ DONE (commit `3f9917b69328`; POWER8+, no gating) | `splatX16(Register)` / `splatX8(Register)` 6-7-insn replicate-then-`splatX4` | **4-5 insns** + drops the "splatX16/splatX8 clobber `src`" footgun (path: `mtvsrd dest, rhs; vsplt{b,h} dest, dest, UIM`) |
    | 3 | `vextractub` / `vextractuh` ✅ DONE (commit `b5d8e883fb90`) | `(unsigned)?ExtractLaneInt{8x16,16x8}` 3-4-insn `mfvsrd[ld]/srdi/extsb-h-or-rldicl` | **1-2 insns** (P9 path: `vextract{ub,uh} v0, src, BE_idx; mfvsrd dest, v0; [extsb/h]`) |
    | 4 | `vextractuw` / `vextractd` ✗ EVALUATED, NOT WORTH IT (see below) | `(unsigned)?ExtractLane{Int32x4,Int64x2}` `mfvsrd[ld] [+ srdi 32]` | break-even or net regression depending on lane |
+   | 5 | `xvcvdpsp` + `xxextractuw` ✅ DONE (commit `f16b2c24b735`; POWER7+) | `convertFloat64x2ToFloat32x4` 7-insn P9 / 12-insn P8 (per-lane scalar `xscvdpsp` + GPR or-shift combine) | **2 insns P9 / 7 insns P8**, single ScratchSimd128 scope (path: `xvcvdpsp scratch, src; xxlxor dest; xxinsertw dest, scratch, 8; xxextractuw scratch, scratch, 8; xxinsertw dest, scratch, 12`) |
 
    **Notes on item #1 (`vinsertb`/`vinserth`, shipped):** re-introduces what `66fa9e6625` removed earlier. That removal was correct AT THE TIME — it predated the VR-namespace migration when Simd128 lived in VSR0-31; the V-form VRT field would have addressed the wrong physical register. Post-migration the encoding mismatch is gone. First sim-decoder pass had the byte-pair order flipped for `vinserth`; caught by running the same wasm test on real P9 silicon (rather than only the sim) and observing the byte-level mismatch. Verified across 10 sweeps (real P9 jit-test/jstests with default + `FORCE_POWER8=1`; sim jit-test/jstests with `FORCE_POWER9/10/8=1`).
 
@@ -110,6 +111,8 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
    - i64x2 is always 1 insn (`mfvsrd` for lane 1, `mfvsrld` for lane 0 on P9, `xxpermdi + mfvsrd` 2 insns on P8). vextractd would always be 2 insns. Net regression on P9, same on P8.
 
    Don't add. If a future ISA-level sibling appears that does fuse the extract+move (something like a hypothetical `mfvsrd-from-immediate-word`), revisit.
+
+   **Notes on item #5 (`xvcvdpsp + xxextractuw`, shipped):** the wasm `f32x4.demote_f64x2_zero` lowering used 7 insns on P9 (per-lane `xscvdpsp` + xxlor save + zero + 2× xxinsertw, plus an input-swap `xxpermdi`) and ~12 on P8 (the same shape but combining via GPR or-shift). New unified path uses `xvcvdpsp` (vector form, POWER7+) which converts both doubles in one shot and replicates each result into its dword (BE words `[s(dw0), s(dw0), s(dw1), s(dw1)]` per ISA v3.0B §7.6.1). Then `xxinsertw` picks up `s(input.dw_BE[0])` from the source's word 1 (where the replication put it) and writes it to `dest` BE word 2. `xxextractuw` rotates the same data so word 1 now holds `s(input.dw_BE[1])`, and a second `xxinsertw` lands it at `dest` BE word 3. Single `ScratchSimd128Scope`, no GPR scratch, no `ScratchDoubleScope`. dest==src aliasing safe (xvcvdpsp consumes src before dest is zeroed). **Two latent sim decoders surfaced**: `xvcvdpsp` (XO=393) had no decoder at all and would `MOZ_CRASH` with SIGSEGV; `xxextractuw` (XO=165) was incorrectly merged with `xxspltw` (XO=164) under a "case 164: case 165:" block that misread the TX bit position. Both fixed in commit `dd9ba7770e6b`. Verified across 10 sweeps (same matrix as item #1).
 
 ### External (non-JIT) issues affecting PPC64
 
@@ -223,7 +226,7 @@ Power ISA v3.1 prefixed instructions are 8 bytes (4-byte prefix word + 4-byte su
 - **`plxv` repurposes suffix bit 26 as TX.** Its opcode field is 5 bits at LE 31..27 (= 25), not the standard 6-bit field. The bit is the high bit of the 6-bit XT VSR number; consumers must extract `(rt | (TX << 5))`.
 - **`pld` is not a win for FP constants.** `pld + mtvsrd` is 2 insns vs P9's `addpcis + lfd` 2 insns — same. The FP win requires `plfd`/`plfs` (direct FPR target). Easy trap when the deferred-item list says "pld/plxv".
 - **64-byte boundary guard at emit time vs patch time.** For freely-emitted prefixed insns the assembler inserts a leading nop when `currentOffset() % 64 == 60`. For pool-load patches (where the slot offset is fixed by `loadFromPool*` ahead of time), the guard is at patch time: choose between slot 0 and slot 1 for the prefix based on `loadAddr % 64`. Both encode the same rule; the placement differs.
-- **`MOZ_PPC64_FORCE_POWER10` implies `MOZ_PPC64_FORCE_POWER9` (commit `4eceafe77158`).** Real silicon sets both via `hwcap2`, so the env-var convention follows. The decoupled form was a transitional measure during the historical P9 sim coverage gap (undecoded P9 instructions tripping ~40 wasm/simd tests). That gap was closed 2026-04-29 by adding decoders for `addpcis`, `mods*/modu*`, `mtvsrws`, `xxspltib`, `xxinsertw`, `xscvdpsp(n)` HW conformance, `xs{max,min}jdp`, `xscvdphp`/`xscvhpdp` and mirroring OV→OV32 in the sim's XER. Full sim sweeps now PASS under `FORCE_POWER9=1` alone or `FORCE_POWER10=1` alone.
+- **`MOZ_PPC64_FORCE_POWER10` implies `MOZ_PPC64_FORCE_POWER9` (commit `4eceafe77158`).** Real silicon sets both via `hwcap2`, so the env-var convention follows. The decoupled form was a transitional measure during the historical P9 sim coverage gap (undecoded P9 instructions tripping ~40 wasm/simd tests). That gap was closed 2026-04-29/30 by adding decoders for `addpcis`, `mods*/modu*`, `mtvsrws`, `xxspltib`, `xxinsertw`, `xscvdpsp(n)` HW conformance, `xs{max,min}jdp`, `xscvdphp`/`xscvhpdp`, `vinsertb`/`vinserth`, `vextractub`/`vextractuh`, `xxextractuw` (split from `xxspltw`), `xvcvdpsp`, fixing `vsplt{b,h,w}` BE-vs-LE indexing, and mirroring OV→OV32 in the sim's XER. Full sim sweeps now PASS under `FORCE_POWER9=1` alone or `FORCE_POWER10=1` alone.
 
 ### Simd128 VR-namespace migration
 
