@@ -2185,7 +2185,6 @@ static void CompareExchange(MacroAssembler& masm,
     // 32 bits of oldval are ignored, so no canonicalising extsw needed.
     masm.ma_cmp(output, oldval, Assembler::NotEqual, /* is32bit */ true);
     masm.ma_b(Assembler::NotEqual, &end);
-    // stwcx. reads RS (newval) and does not modify it (ISA v3.0B §3.3.16).
     masm.as_stwcx(newval, r0, scratch);
     masm.ma_b(Assembler::NotEqual, &again);
 
@@ -2281,7 +2280,6 @@ static void CompareExchange64(MacroAssembler& masm,
 
   masm.ma_cmp(output.reg, expect.reg, Assembler::NotEqual);
   masm.ma_b(Assembler::NotEqual, &exit);
-  // stdcx. reads RS and does not modify it (ISA v3.0B §3.3.16).
   masm.as_stdcx(replace.reg, r0, scratch);
   masm.ma_b(Assembler::NotEqual, &tryAgain);
 
@@ -2330,7 +2328,6 @@ static void AtomicExchange(MacroAssembler& masm,
     }
 
     masm.as_lwarx(output, r0, memTemp);
-    // stwcx. reads RS (value) and does not modify it (ISA v3.0B §3.3.16).
     masm.as_stwcx(value, r0, memTemp);
     masm.ma_b(Assembler::NotEqual, &again);
 
@@ -2404,7 +2401,6 @@ static void AtomicExchange64(MacroAssembler& masm,
 
   masm.as_ldarx(output.reg, r0, scratch);
 
-  // stdcx. reads RS (value) and does not modify it (ISA v3.0B §3.3.16).
   masm.as_stdcx(value.reg, r0, scratch);
   masm.ma_b(Assembler::NotEqual, &tryAgain);
 
