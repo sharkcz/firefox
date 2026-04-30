@@ -5215,6 +5215,15 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       }
       setVRBytes(vrt, r); break;
 
+    // === Splat 5-bit signed immediate to all byte lanes ===
+    case 780: {  // vspltisb VRT, SIMM5
+      int32_t simm5 = (int32_t)((instr->instructionBits() >> 16) & 0x1F);
+      if (simm5 & 0x10) simm5 |= ~0x1F;
+      uint8_t b = (uint8_t)(int8_t)simm5;
+      memset(r, b, 16);
+      setVRBytes(vrt, r); break;
+    }
+
     // === Splat 5-bit signed immediate to all halfword lanes ===
     case 844: {  // vspltish VRT, SIMM5
       // SIMM5 occupies bits 11..15 of the instruction (VRA field). It
