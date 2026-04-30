@@ -280,10 +280,13 @@ void MacroAssembler::or32(Imm32 imm, Register dest) {
   } else if (lo == 0) {
     as_oris(dest, dest, hi);
   } else {
-    UseScratchRegisterScope temps(asMasm());
-    Register scratch = temps.Acquire();
-    move32(imm, scratch);
-    as_or_(dest, dest, scratch);
+    // ori + oris pair handles arbitrary 32-bit unsigned imm in 2 insns
+    // without a scratch GPR. ori/oris are non-record forms (don't touch
+    // CR0), matching the behavior of the previous scratch+or_ path
+    // (or_ is the record form, but the value-only result is what callers
+    // observe through dest).
+    as_ori(dest, dest, lo);
+    as_oris(dest, dest, hi);
   }
   as_extsw(dest, dest);
 }
@@ -318,16 +321,25 @@ void MacroAssembler::orPtr(Imm32 imm, Register dest) {
   uint32_t uimm = uint32_t(imm.value);
   uint16_t lo = uimm & 0xFFFF;
   uint16_t hi = (uimm >> 16) & 0xFFFF;
-  if (imm.value >= 0 && hi == 0) {
-    as_ori(dest, dest, lo);
-  } else if (imm.value >= 0 && lo == 0) {
-    as_oris(dest, dest, hi);
-  } else {
-    UseScratchRegisterScope temps(asMasm());
-    Register scratch = temps.Acquire();
-    movePtr(ImmWord(uintptr_t(intptr_t(imm.value))), scratch);
-    as_or_(dest, dest, scratch);
+  // ori/oris zero-extend their immediates, so for non-negative Imm32 (high
+  // 32 of sign-extended value = 0) we can use ori+oris to OR the full
+  // 32-bit pattern in 1-2 insns. Negative Imm32 sign-extends to set high
+  // bits 32..63 in the OR — those bits would be lost with ori+oris alone.
+  if (imm.value >= 0) {
+    if (hi == 0) {
+      as_ori(dest, dest, lo);
+    } else if (lo == 0) {
+      as_oris(dest, dest, hi);
+    } else {
+      as_ori(dest, dest, lo);
+      as_oris(dest, dest, hi);
+    }
+    return;
   }
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  movePtr(ImmWord(uintptr_t(intptr_t(imm.value))), scratch);
+  as_or_(dest, dest, scratch);
 }
 
 void MacroAssembler::orPtr(Imm32 imm, Register src, Register dest) {
@@ -353,14 +365,21 @@ void MacroAssembler::xorPtr(Imm32 imm, Register dest) {
   uint32_t uimm = uint32_t(imm.value);
   uint16_t lo = uimm & 0xFFFF;
   uint16_t hi = (uimm >> 16) & 0xFFFF;
-  if (imm.value >= 0 && hi == 0) {
-    as_xori(dest, dest, lo);
-  } else {
-    UseScratchRegisterScope temps(asMasm());
-    Register scratch = temps.Acquire();
-    movePtr(ImmWord(uintptr_t(intptr_t(imm.value))), scratch);
-    as_xor_(dest, dest, scratch);
+  if (imm.value >= 0) {
+    if (hi == 0) {
+      as_xori(dest, dest, lo);
+    } else if (lo == 0) {
+      as_xoris(dest, dest, hi);
+    } else {
+      as_xori(dest, dest, lo);
+      as_xoris(dest, dest, hi);
+    }
+    return;
   }
+  UseScratchRegisterScope temps(asMasm());
+  Register scratch = temps.Acquire();
+  movePtr(ImmWord(uintptr_t(intptr_t(imm.value))), scratch);
+  as_xor_(dest, dest, scratch);
 }
 
 void MacroAssembler::xorPtr(Imm32 imm, Register src, Register dest) {
@@ -377,13 +396,16 @@ void MacroAssembler::xor32(Register src, Register dest) {
 
 void MacroAssembler::xor32(Imm32 imm, Register dest) {
   uint32_t uimm = uint32_t(imm.value);
-  if (is_uintN(uimm, 16)) {
-    as_xori(dest, dest, uimm);
+  uint16_t lo = uimm & 0xFFFF;
+  uint16_t hi = (uimm >> 16) & 0xFFFF;
+  if (hi == 0) {
+    as_xori(dest, dest, lo);
+  } else if (lo == 0) {
+    as_xoris(dest, dest, hi);
   } else {
-    UseScratchRegisterScope temps(asMasm());
-    Register scratch = temps.Acquire();
-    move32(imm, scratch);
-    as_xor_(dest, dest, scratch);
+    // xori + xoris pair — 2 insns, no scratch GPR.
+    as_xori(dest, dest, lo);
+    as_xoris(dest, dest, hi);
   }
   as_extsw(dest, dest);
 }
