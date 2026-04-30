@@ -1486,8 +1486,9 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     if (is_intN(src.offset, 16)) {
       return FaultingCodeOffset(as_lfd(dest, scratch, src.offset).getOffset());
     }
-    addPtr(ImmWord(src.offset), scratch);
-    return FaultingCodeOffset(as_lfd(dest, scratch, 0).getOffset());
+    Register scratch2 = temps.Acquire();
+    movePtr(ImmWord(src.offset), scratch2);
+    return FaultingCodeOffset(as_lfdx(dest, scratch, scratch2).getOffset());
   }
   FaultingCodeOffset loadFloat32(const Address& addr, FloatRegister dest) {
     if (is_intN(addr.offset, 16)) {
@@ -1506,8 +1507,9 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     if (is_intN(src.offset, 16)) {
       return FaultingCodeOffset(as_lfs(dest, scratch, src.offset).getOffset());
     }
-    addPtr(ImmWord(src.offset), scratch);
-    return FaultingCodeOffset(as_lfs(dest, scratch, 0).getOffset());
+    Register scratch2 = temps.Acquire();
+    movePtr(ImmWord(src.offset), scratch2);
+    return FaultingCodeOffset(as_lfsx(dest, scratch, scratch2).getOffset());
   }
   // Load a FP constant into `dest`.
   //
@@ -1722,8 +1724,9 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       return FaultingCodeOffset(
           as_stb(src, scratch, address.offset).getOffset());
     }
-    addPtr(ImmWord(address.offset), scratch);
-    return FaultingCodeOffset(as_stb(src, scratch, 0).getOffset());
+    Register scratch2 = temps.Acquire();
+    movePtr(ImmWord(address.offset), scratch2);
+    return FaultingCodeOffset(as_stbx(src, scratch, scratch2).getOffset());
   }
   void store8(Imm32 imm, const Address& address) {
     UseScratchRegisterScope temps(*this);
@@ -1756,8 +1759,9 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       return FaultingCodeOffset(
           as_sth(src, scratch, address.offset).getOffset());
     }
-    addPtr(ImmWord(address.offset), scratch);
-    return FaultingCodeOffset(as_sth(src, scratch, 0).getOffset());
+    Register scratch2 = temps.Acquire();
+    movePtr(ImmWord(address.offset), scratch2);
+    return FaultingCodeOffset(as_sthx(src, scratch, scratch2).getOffset());
   }
   void store16(Imm32 imm, const Address& address) {
     UseScratchRegisterScope temps(*this);
@@ -1794,8 +1798,9 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       return FaultingCodeOffset(
           as_stw(src, scratch, address.offset).getOffset());
     }
-    addPtr(ImmWord(address.offset), scratch);
-    return FaultingCodeOffset(as_stw(src, scratch, 0).getOffset());
+    Register scratch2 = temps.Acquire();
+    movePtr(ImmWord(address.offset), scratch2);
+    return FaultingCodeOffset(as_stwx(src, scratch, scratch2).getOffset());
   }
   void store32(Register src, AbsoluteAddress address) {
     UseScratchRegisterScope temps(*this);
@@ -1886,8 +1891,9 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       return FaultingCodeOffset(
           as_std(src, scratch, address.offset).getOffset());
     }
-    addPtr(ImmWord(address.offset), scratch);
-    return FaultingCodeOffset(as_stdx(src, r0, scratch).getOffset());
+    Register scratch2 = temps.Acquire();
+    movePtr(ImmWord(address.offset), scratch2);
+    return FaultingCodeOffset(as_stdx(src, scratch, scratch2).getOffset());
   }
 
   // ===============================================================
