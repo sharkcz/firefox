@@ -4673,36 +4673,35 @@ void MacroAssembler::absFloat64x2(FloatRegister src, FloatRegister dest) {
 // there. ScratchSimd128Reg + red-zone stash is the safe contract.)
 // Always-safe pattern: stash src to red zone so dest can be freely overwritten,
 // stash even to red zone after first vmul so we can rebuild splat(1) for the
-// second vmul.
-#define DEF_EXT_ADD_PAIRWISE(helper, splatFn, vmulEvenOp, vmulOddOp, vaddOp) \
+// second vmul. The splat-of-1 is now `vspltis{b,h}` (5-bit signed immediate
+// splat) — 1 insn vs the 3-insn movePtr+mtvsrd+vsplt sequence the previous
+// path used.
+#define DEF_EXT_ADD_PAIRWISE(helper, vsplti, vmulEvenOp, vmulOddOp, vaddOp)  \
   void MacroAssembler::helper(FloatRegister src, FloatRegister dest) {       \
     ScratchSimd128Scope scratch(*this);                                      \
     uint8_t s = scratch.encoding() & 31;                                     \
     uint8_t srcEnc = src.encoding() & 31;                                    \
     uint8_t destEnc = dest.encoding() & 31;                                  \
-    UseScratchRegisterScope temps(asMasm());                                 \
-    Register tmp = temps.Acquire();                                          \
     /* Slot 0 = src (so dest may freely alias src).                        */\
     /* Slot 1 = even product (freed into scratch before second vmul).      */\
     RedZoneStashSimd128(*this, src, 0);                                      \
-    movePtr(ImmWord(0x01), tmp);                                             \
-    splatFn(tmp, scratch);          /* scratch = splat(1) */                 \
+    vsplti(s, 1);                   /* scratch = splat(1) */                 \
     vmulEvenOp(destEnc, srcEnc, s); /* dest = even */                        \
     RedZoneStashSimd128(*this, dest, 1);                                     \
-    RedZoneRestoreSimd128(*this, 0, scratch);                                \
-    splatFn(tmp, dest);                                                      \
+    RedZoneRestoreSimd128(*this, 0, scratch); /* scratch = src */            \
+    vsplti(destEnc, 1);             /* dest = splat(1) */                    \
     vmulOddOp(destEnc, s, destEnc); /* dest = odd */                         \
     RedZoneRestoreSimd128(*this, 1, scratch);                                \
     vaddOp(destEnc, destEnc, s); /* dest = odd + even */                     \
   }
 
-DEF_EXT_ADD_PAIRWISE(extAddPairwiseInt8x16, splatX16, as_vmulesb, as_vmulosb,
-                     as_vadduhm)
-DEF_EXT_ADD_PAIRWISE(unsignedExtAddPairwiseInt8x16, splatX16, as_vmuleub,
+DEF_EXT_ADD_PAIRWISE(extAddPairwiseInt8x16, as_vspltisb, as_vmulesb,
+                     as_vmulosb, as_vadduhm)
+DEF_EXT_ADD_PAIRWISE(unsignedExtAddPairwiseInt8x16, as_vspltisb, as_vmuleub,
                      as_vmuloub, as_vadduhm)
-DEF_EXT_ADD_PAIRWISE(extAddPairwiseInt16x8, splatX8, as_vmulesh, as_vmulosh,
-                     as_vadduwm)
-DEF_EXT_ADD_PAIRWISE(unsignedExtAddPairwiseInt16x8, splatX8, as_vmuleuh,
+DEF_EXT_ADD_PAIRWISE(extAddPairwiseInt16x8, as_vspltish, as_vmulesh,
+                     as_vmulosh, as_vadduwm)
+DEF_EXT_ADD_PAIRWISE(unsignedExtAddPairwiseInt16x8, as_vspltish, as_vmuleuh,
                      as_vmulouh, as_vadduwm)
 #undef DEF_EXT_ADD_PAIRWISE
 

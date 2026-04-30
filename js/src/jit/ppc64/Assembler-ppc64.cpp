@@ -2125,6 +2125,14 @@ BufferOffset Assembler::as_vmsumshm(uint8_t vrt, uint8_t vra, uint8_t vrb,
                    vrc << 6);
 }
 
+BufferOffset Assembler::as_vspltisb(uint8_t vrt, int8_t simm5) {
+  MOZ_ASSERT(vrt < 32);
+  MOZ_ASSERT(simm5 >= -16 && simm5 <= 15);
+  spew("vspltisb\tvr%d,%d", vrt, simm5);
+  return writeInst(PPC_vspltisb | uint32_t(vrt) << 21 |
+                   (uint32_t(simm5) & 0x1F) << 16);
+}
+
 BufferOffset Assembler::as_vspltish(uint8_t vrt, int8_t simm5) {
   MOZ_ASSERT(vrt < 32);
   MOZ_ASSERT(simm5 >= -16 && simm5 <= 15);
