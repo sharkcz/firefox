@@ -5859,6 +5859,43 @@ void Simulator::decodeVSX(SimInstruction* instr) {
       setVSR128(xt, out);
       break;
     }
+    case 457: {
+      // xvcvspdp: convert two singles to two doubles. SIGNALING form
+      // per ISA: sNaN inputs are quieted in the result (bit 51 set).
+      //   src1 := XB.word_BE[0]; src2 := XB.word_BE[2]
+      //   XT.dword_BE[0] := ConvertSPtoDP(src1)
+      //   XT.dword_BE[1] := ConvertSPtoDP(src2)
+      // BE word 0 = LE bytes 12..15; BE word 2 = LE bytes 4..7.
+      // Output BE dword 0 = LE bytes 8..15; BE dword 1 = LE bytes 0..7.
+      int xt = int(rt | (instr->bit(0) << 5));
+      int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
+      uint8_t bb[16], out[16];
+      getVSR128(xb, bb);
+      // src1 from BE word 0 (LE 12..15), output dword at LE 8..15.
+      // src2 from BE word 2 (LE 4..7),   output dword at LE 0..7.
+      const int srcOffsets[2] = {12, 4};   // LE byte offsets of word_BE[0], word_BE[2]
+      const int dstOffsets[2] = {8, 0};    // LE byte offsets of dword_BE[0], dword_BE[1]
+      for (int lane = 0; lane < 2; lane++) {
+        uint32_t fbits = (uint32_t)bb[srcOffsets[lane]] |
+                         ((uint32_t)bb[srcOffsets[lane] + 1] << 8) |
+                         ((uint32_t)bb[srcOffsets[lane] + 2] << 16) |
+                         ((uint32_t)bb[srcOffsets[lane] + 3] << 24);
+        float fval;
+        memcpy(&fval, &fbits, sizeof(fval));
+        double dval = promoteFloatPreservingNaN(fval);
+        uint64_t dbits;
+        memcpy(&dbits, &dval, sizeof(dbits));
+        if ((dbits & 0x7FF0000000000000ULL) == 0x7FF0000000000000ULL &&
+            (dbits & 0x000FFFFFFFFFFFFFULL) != 0) {
+          dbits |= 0x0008000000000000ULL;  // quiet sNaN result
+        }
+        for (int i = 0; i < 8; i++) {
+          out[dstOffsets[lane] + i] = (uint8_t)(dbits >> (i * 8));
+        }
+      }
+      setVSR128(xt, out);
+      break;
+    }
     case 329: {
       // xscvspdp: single→double from BE word 0 of XB. SIGNALING form;
       // per Power ISA v3.0B §7.6.1.10 an sNaN input yields a qNaN
