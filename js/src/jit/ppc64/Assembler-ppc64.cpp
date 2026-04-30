@@ -2117,6 +2117,14 @@ BufferOffset Assembler::as_vmhraddshs(uint8_t vrt, uint8_t vra, uint8_t vrb,
                    vrc << 6);
 }
 
+BufferOffset Assembler::as_vmsumshm(uint8_t vrt, uint8_t vra, uint8_t vrb,
+                                    uint8_t vrc) {
+  MOZ_ASSERT(vrt < 32 && vra < 32 && vrb < 32 && vrc < 32);
+  spew("vmsumshm\tvr%d,vr%d,vr%d,vr%d", vrt, vra, vrb, vrc);
+  return writeInst(PPC_vmsumshm | vrt << 21 | vra << 16 | vrb << 11 |
+                   vrc << 6);
+}
+
 // --- Traps ---
 
 BufferOffset Assembler::as_tw(uint8_t to, Register ra, Register rb) {

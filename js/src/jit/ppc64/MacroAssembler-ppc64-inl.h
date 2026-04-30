@@ -5744,16 +5744,15 @@ void MacroAssembler::subSatInt8x16(FloatRegister lhs, FloatRegister rhs,
 void MacroAssembler::widenDotInt16x8(FloatRegister lhs, FloatRegister rhs,
                                      FloatRegister dest) {
   // i32x4.dot_i16x8_s: result[k] = lhs[2k]*rhs[2k] + lhs[2k+1]*rhs[2k+1].
-  // vmulesh + vmulosh produce even/odd 32-bit products in matching word
-  // lanes; vadduwm sums them per lane.
+  // vmsumshm computes exactly that for each i32 lane plus an addend (VRC).
+  // With VRC = 0, the addend disappears and we get the wasm spec result in
+  // a single instruction. xxlxor zeros the scratch in 1 insn, so total is
+  // 2 insns vs the old vmulesh/vmulosh/vadduwm trio.
+  // Empirically verified on real POWER9 (probe_vmsumshm.c).
   ScratchSimd128Scope scratch(*this);
-  uint8_t l = lhs.encoding() & 31;
-  uint8_t r = rhs.encoding() & 31;
-  uint8_t d = dest.encoding() & 31;
-  uint8_t s = scratch.encoding() & 31;
-  as_vmulesh(s, l, r);
-  as_vmulosh(d, l, r);
-  as_vadduwm(d, s, d);
+  as_xxlxor(scratch, scratch, scratch);
+  as_vmsumshm(dest.encoding() & 31, lhs.encoding() & 31, rhs.encoding() & 31,
+              scratch.encoding() & 31);
 }
 
 // SIMD variable-shift and FMA helpers.
