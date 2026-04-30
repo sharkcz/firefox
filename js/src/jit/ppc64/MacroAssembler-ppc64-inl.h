@@ -4787,74 +4787,39 @@ void MacroAssembler::truncSatFloat32x4ToInt32x4(FloatRegister src,
 void MacroAssembler::truncSatFloat64x2ToInt32x4(FloatRegister src,
                                                 FloatRegister dest,
                                                 FloatRegister temp) {
-  UseScratchRegisterScope temps(asMasm());
-  ScratchDoubleScope dscratch(*this);
-  Register a = temps.Acquire();
-  Register b = temps.Acquire();
-  // Lane 0: lane 0 = LE dw0 = BE dw1 → swap into dscratch BE dw0.
-  as_xxpermdi(dscratch, src, src, 2);
-  as_fcmpu(dscratch, dscratch);
-  as_fctiwz(dscratch, dscratch);
-  as_mfvsrd(a, dscratch);
-  Label notNaN0;
-  ma_b(DoubleOrdered, &notNaN0);
-  xs_li(a, 0);
-  bind(&notNaN0);
-  // Lane 1: lane 1 = BE dw0 → xxlor straight into dscratch.
-  as_xxlor(dscratch, src, src);
-  as_fcmpu(dscratch, dscratch);
-  as_fctiwz(dscratch, dscratch);
-  as_mfvsrd(b, dscratch);
-  Label notNaN1;
-  ma_b(DoubleOrdered, &notNaN1);
-  xs_li(b, 0);
-  bind(&notNaN1);
-  // src no longer needed; dest may now be safely overwritten.
-  // rldimi(a, b, 32, 0): a.bits[0:31] ← b.bits[32:63]; a.bits[32:63] kept.
-  // Result: a = [b_int32, a_int32]. mtvsrd puts it in DW0; DW1 = 0.
-  // xxpermdi 2 swaps DWs so result is [0, 0, b_int32, a_int32].
-  as_rldimi(a, b, 32, 0);
-  as_mtvsrd(dest, a);
-  as_xxpermdi(dest, dest, dest, 2);
+  // Wasm `i32x4.trunc_sat_f64x2_s_zero`. xvcvdpsxws saturates to INT32_MIN
+  // on overflow/NaN (per ISA); wasm requires NaN → 0, so a per-dword NaN
+  // mask via xvcmpeqdp clamps NaN lanes to 0 before laying out the result.
+  // Output BE word positions need wasm lane order: lane 1 → BE word 2,
+  // lane 0 → BE word 3. xvcvdpsxws lands its results at BE words 0 and 2
+  // (with replication into 1/3); the xxinsertw + xxextractuw + xxinsertw
+  // dance moves them into the right positions while zeroing the rest.
+  // dest==src safe: src is consumed by xvcvdpsxws and xvcmpeqdp before
+  // dest is zeroed.
+  ScratchSimd128Scope scratch(*this);
+  as_xvcvdpsxws(scratch, src);
+  as_xvcmpeqdp(dest, src, src);  // NaN-mask: 0xFF...F per dword for non-NaN, 0 for NaN
+  as_xxland(scratch, scratch, dest);
+  as_xxlxor(dest, dest, dest);
+  as_xxinsertw(dest, scratch, 8);     // BE word 2 ← scratch.word_BE[1] = sat(wasm lane 1)
+  as_xxextractuw(scratch, scratch, 8); // scratch.word_BE[1] ← sat(wasm lane 0)
+  as_xxinsertw(dest, scratch, 12);    // BE word 3 ← scratch.word_BE[1] = sat(wasm lane 0)
 }
 
 void MacroAssembler::unsignedTruncSatFloat64x2ToInt32x4(FloatRegister src,
                                                         FloatRegister dest,
                                                         FloatRegister temp) {
-  UseScratchRegisterScope temps(asMasm());
-  ScratchDoubleScope dscratch(*this);
-  Register a = temps.Acquire();
-  Register b = temps.Acquire();
-  // Lane 0
-  as_xxpermdi(dscratch, src, src, 2);
-  as_fctiduz(dscratch, dscratch);
-  as_mfvsrd(a, dscratch);
-  {
-    Label noClamp;
-    x_srdi(a, a, 32);
-    as_cmpldi(a, 0);
-    as_mfvsrd(a, dscratch);
-    ma_b(Assembler::Equal, &noClamp);
-    xs_li(a, -1);
-    bind(&noClamp);
-  }
-  // Lane 1
-  as_xxlor(dscratch, src, src);
-  as_fctiduz(dscratch, dscratch);
-  as_mfvsrd(b, dscratch);
-  {
-    Label noClamp;
-    x_srdi(b, b, 32);
-    as_cmpldi(b, 0);
-    as_mfvsrd(b, dscratch);
-    ma_b(Assembler::Equal, &noClamp);
-    xs_li(b, -1);
-    bind(&noClamp);
-  }
-  // Same rldimi + mtvsrd + xxpermdi pack as the signed variant above.
-  as_rldimi(a, b, 32, 0);
-  as_mtvsrd(dest, a);
-  as_xxpermdi(dest, dest, dest, 2);
+  // Wasm `i32x4.trunc_sat_f64x2_u_zero`. xvcvdpuxws semantics already
+  // match the wasm spec without any masking: NaN → 0, negative → 0,
+  // positive overflow → UINT32_MAX. So no NaN mask needed; just position
+  // the saturated results into BE words 2,3 with zeros at words 0,1.
+  // dest==src safe: src consumed by xvcvdpuxws before dest is zeroed.
+  ScratchSimd128Scope scratch(*this);
+  as_xvcvdpuxws(scratch, src);
+  as_xxlxor(dest, dest, dest);
+  as_xxinsertw(dest, scratch, 8);     // BE word 2 ← scratch.word_BE[1] = sat(wasm lane 1)
+  as_xxextractuw(scratch, scratch, 8); // scratch.word_BE[1] ← sat(wasm lane 0)
+  as_xxinsertw(dest, scratch, 12);    // BE word 3 ← scratch.word_BE[1] = sat(wasm lane 0)
 }
 
 void MacroAssembler::truncFloat32x4ToInt32x4Relaxed(FloatRegister src,
