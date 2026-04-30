@@ -1712,29 +1712,10 @@ void MacroAssembler::call(ImmWord imm) { call(ImmPtr((void*)imm.value)); }
 void MacroAssembler::convertUInt64ToDouble(Register64 src, FloatRegister dest,
                                            Register temp) {
   MOZ_ASSERT(temp == Register::Invalid());
-  Label done, positive;
-  // Check if the value is positive (fits in signed int64).
-  as_cmpdi(src.reg, 0);
-  ma_b(GreaterThanOrEqual, &positive);
-  {
-    // Negative int64 (i.e., uint64 >= 2^63): split into two halves.
-    // result = (double)(int64_t)(src >> 1 | (src & 1)) * 2.0
-    UseScratchRegisterScope temps(asMasm());
-    Register scratch = temps.Acquire();
-    xs_mr(scratch, src.reg);
-    as_rldicl(scratch, scratch, 63, 1);  // scratch = src >> 1
-    Register scratch2 = temps.Acquire();
-    as_andi_rc(scratch2, src.reg, 1);
-    as_or_(scratch, scratch, scratch2);
-    as_mtvsrd(dest, scratch);
-    as_fcfid(dest, dest);
-    as_fadd(dest, dest, dest);
-    jump(&done);
-  }
-  bind(&positive);
+  // POWER7+ has fcfidu (unsigned i64 → f64) as a single instruction; no
+  // sign-split / branch / GPR scratch needed.
   as_mtvsrd(dest, src.reg);
-  as_fcfid(dest, dest);
-  bind(&done);
+  as_fcfidu(dest, dest);
 }
 
 void MacroAssembler::convertInt64ToFloat32(Register64 src, FloatRegister dest) {
@@ -1745,26 +1726,9 @@ void MacroAssembler::convertInt64ToFloat32(Register64 src, FloatRegister dest) {
 void MacroAssembler::convertUInt64ToFloat32(Register64 src, FloatRegister dest,
                                             Register temp) {
   MOZ_ASSERT(temp == Register::Invalid());
-  Label done, positive;
-  as_cmpdi(src.reg, 0);
-  ma_b(GreaterThanOrEqual, &positive);
-  {
-    UseScratchRegisterScope temps(asMasm());
-    Register scratch = temps.Acquire();
-    xs_mr(scratch, src.reg);
-    as_rldicl(scratch, scratch, 63, 1);
-    Register scratch2 = temps.Acquire();
-    as_andi_rc(scratch2, src.reg, 1);
-    as_or_(scratch, scratch, scratch2);
-    as_mtvsrd(dest, scratch);
-    as_fcfids(dest, dest);
-    as_fadds(dest, dest, dest);
-    jump(&done);
-  }
-  bind(&positive);
+  // POWER7+ has fcfidus (unsigned i64 → f32) as a single instruction.
   as_mtvsrd(dest, src.reg);
-  as_fcfids(dest, dest);
-  bind(&done);
+  as_fcfidus(dest, dest);
 }
 
 void MacroAssembler::flexibleQuotient32(
