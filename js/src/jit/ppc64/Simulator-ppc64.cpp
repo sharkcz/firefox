@@ -5215,6 +5215,20 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       }
       setVRBytes(vrt, r); break;
 
+    // === Splat 5-bit signed immediate to all halfword lanes ===
+    case 844: {  // vspltish VRT, SIMM5
+      // SIMM5 occupies bits 11..15 of the instruction (VRA field). It
+      // is sign-extended to 16 bits and replicated across all 8 halfword
+      // lanes of VRT. Range: [-16, 15].
+      int32_t simm5 = (int32_t)((instr->instructionBits() >> 16) & 0x1F);
+      if (simm5 & 0x10) simm5 |= ~0x1F;  // sign-extend bit 4
+      int16_t hw = (int16_t)simm5;
+      for (int i = 0; i < 8; i++) {
+        SET_LANE_U16(r, i, (uint16_t)hw);
+      }
+      setVRBytes(vrt, r); break;
+    }
+
     // === Merge (interleave) ===
     //
     // Power ISA §6.9.3 defines vmrgh* / vmrgl* in BE numbering; the
