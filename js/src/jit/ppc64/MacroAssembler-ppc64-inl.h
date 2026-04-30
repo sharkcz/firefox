@@ -3328,9 +3328,9 @@ FaultingCodeOffset MacroAssembler::loadUnalignedSimd128(const BaseIndex& src,
   Register scratch = temps.Acquire();
   computeScaledAddress(src, scratch);
   if (src.offset != 0) {
-    Register scratch2 = temps.Acquire();
-    movePtr(ImmWord(src.offset), scratch2);
-    as_add(scratch, scratch, scratch2);
+    // addPtr picks up POWER10 paddi (1 prefixed insn) when available;
+    // falls back to movePtr+add on P9/P8. Drops the explicit scratch2.
+    addPtr(ImmWord(src.offset), scratch);
   }
   if (HasPOWER9()) {
     return FaultingCodeOffset(as_lxvx(dest, r0, scratch).getOffset());
@@ -3373,9 +3373,7 @@ FaultingCodeOffset MacroAssembler::storeUnalignedSimd128(
   Register scratch = temps.Acquire();
   computeScaledAddress(dest, scratch);
   if (dest.offset != 0) {
-    Register scratch2 = temps.Acquire();
-    movePtr(ImmWord(dest.offset), scratch2);
-    as_add(scratch, scratch, scratch2);
+    addPtr(ImmWord(dest.offset), scratch);
   }
   if (HasPOWER9()) {
     return FaultingCodeOffset(as_stxvx(src, r0, scratch).getOffset());
