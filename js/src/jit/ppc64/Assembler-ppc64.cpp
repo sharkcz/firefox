@@ -2052,9 +2052,8 @@ DEF_VINS_RX(vinshrx)
 
 // POWER9 (ISA 3.0) V-form 3-operand instructions with VRT, UIM, VRB at
 // bits 21..25, 16..20, 11..15 respectively (vinsert{b,h}, vextract{ub,uh}).
-// Both VRT and VRB are masked to the 5-bit VR field via `encoding() & 31` —
-// the JIT's Simd128 lives in VSR32-63 (= VR0-31) post-Phase 2.0, so this
-// maps cleanly.
+// Simd128 lives in VSR32-63 (= VR0-31), so we mask VRT and VRB to the
+// 5-bit VR field via `encoding() & 31`.
 #define DEF_VRT_UIM_VRB(op, max_uim, uim_step)                              \
   BufferOffset Assembler::as_##op(FloatRegister vrt, FloatRegister vrb,    \
                                   uint8_t uim) {                           \

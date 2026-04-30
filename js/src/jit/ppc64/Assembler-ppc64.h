@@ -745,11 +745,9 @@ enum PPCOpcodes {
   // byte position:
   //   vinsertb VRT, VRB, UIM  VRT.byte[UIM]      ← VRB.byte[7]    (BE)
   //   vinserth VRT, VRB, UIM  VRT.hword[UIM..+1] ← VRB.byte[6..7] (BE)
-  // V-form, opcode 4. VRB at bits 11..15, UIM at bits 16..20. Re-introduces
-  // what 66fa9e6625 removed — that removal was pre-VR-namespace migration
-  // when Simd128 lived in VSR0-31. Post-Phase 2.0 (same day), Simd128 is
-  // in VSR32-63 and the V-form VRT field correctly addresses our Simd128
-  // storage via `encoding() & 31`.
+  // V-form, opcode 4. VRB at bits 11..15, UIM at bits 16..20. Simd128
+  // lives in VSR32-63 (= VR0-31), so the V-form VRT field addresses our
+  // Simd128 storage via `encoding() & 31`.
   PPC_vinsertb = 0x1000030D,  // POWER9 (XO=781)
   PPC_vinserth = 0x1000034D,  // POWER9 (XO=845)
   PPC_vextractub = 0x1000020D,  // POWER9 (XO=525)

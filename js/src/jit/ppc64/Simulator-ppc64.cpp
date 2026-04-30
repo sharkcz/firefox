@@ -6837,7 +6837,7 @@ void Simulator::instructionDecode(SimInstruction* instr) {
 
     // VMX (AltiVec) — primary opcode 4. Vector arithmetic / compare / shift /
     // splat / merge / pack / unpack on VR0-VR31. The wasm SIMD lowering
-    // emits these directly post-Phase-2 (Simd128 lives in the VR namespace).
+    // emits these directly (Simd128 lives in the VR namespace).
     case 4:
       decodeVMX(instr);
       break;
