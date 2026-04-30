@@ -4842,6 +4842,22 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       setVRBytes(vrt, r); break;
     }
 
+    // === POWER10 vmulld: per-lane i64 multiply (low 64 bits) ===
+    case 457: {
+      for (int i = 0; i < 2; i++) {
+        uint64_t av = 0, bv = 0;
+        for (int j = 0; j < 8; j++) {
+          av |= ((uint64_t)a[i * 8 + j]) << (j * 8);
+          bv |= ((uint64_t)b[i * 8 + j]) << (j * 8);
+        }
+        uint64_t prod = av * bv;  // low 64 bits, modulo wrap
+        for (int j = 0; j < 8; j++) {
+          r[i * 8 + j] = (uint8_t)(prod >> (j * 8));
+        }
+      }
+      setVRBytes(vrt, r); break;
+    }
+
     // === vmule/vmulo* (multiply even/odd lanes, widening) ===
     //
     // All XO values below were verified by disassembling the
@@ -5234,6 +5250,16 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       int16_t hw = (int16_t)simm5;
       for (int i = 0; i < 8; i++) {
         SET_LANE_U16(r, i, (uint16_t)hw);
+      }
+      setVRBytes(vrt, r); break;
+    }
+
+    // === Splat 5-bit signed immediate to all word lanes ===
+    case 908: {  // vspltisw VRT, SIMM5
+      int32_t simm5 = (int32_t)((instr->instructionBits() >> 16) & 0x1F);
+      if (simm5 & 0x10) simm5 |= ~0x1F;
+      for (int i = 0; i < 4; i++) {
+        SET_LANE_U32(r, i, (uint32_t)simm5);
       }
       setVRBytes(vrt, r); break;
     }
