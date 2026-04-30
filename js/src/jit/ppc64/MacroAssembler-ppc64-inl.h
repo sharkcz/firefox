@@ -5769,34 +5769,49 @@ void MacroAssembler::subInt32x4(FloatRegister lhs, FloatRegister rhs,
 void MacroAssembler::swizzleInt8x16(FloatRegister lhs, FloatRegister rhs,
                                     FloatRegister dest) {
   // Wasm i8x16.swizzle: result[i] = (rhs[i] < 16) ? lhs[rhs[i]] : 0.
-  // Strategy without a separate "zero source" register:
-  //   1. mask = vcmpgtub(splat(16), rhs) — 0xFF where rhs < 16, else 0.
-  //      Stash to red zone since the only Simd128 scratch we have is
-  //      needed below for ctrl.
-  //   2. ctrl = vsububs(splat(15), rhs) — max(0, 15-rhs).
-  //   3. dest = vperm(lhs, lhs, ctrl) — bytes from lhs (bogus where
-  //      ctrl was clamped to 0; will be masked off).
-  //   4. dest = dest & mask — zero the bogus positions.
+  //
+  // Strategy: build ctrl in ScratchSimd128 (which can't alias inputs
+  // because v0 is non-allocatable). Use vsububs(splat(15), rhs) to
+  // produce ctrl = max(0, 15 - rhs); the saturation clamps out-of-range
+  // indices to 0, and those positions get masked off below.
+  //
+  // The mask is computed via vcmpgtub(rhs, splat(15)) + xxlnor — 0xFF
+  // where rhs <= 15. Reformulating "rhs < 16" as "!(rhs > 15)" lets us
+  // use vspltisb with a 5-bit signed immediate (P7+, 1 insn, no GPR
+  // scratch) for both splat-of-15 sites, replacing the previous
+  // movePtr(0x0F0F0F0F)/movePtr(0x10101010) + splatX4 dance.
+  //
+  // Aliasing: dest may equal lhs (wasm baseline calls swizzleInt8x16(
+  // rsd, rs, rsd); Ion's useRegisterAtStart permits the same). When
+  // dest != rhs, ctrl can be built in scratch and the mask computed
+  // after the permute (rhs is still alive). When dest == rhs, the
+  // permute would clobber rhs before we could compute the mask, so the
+  // mask goes to the red zone first.
   ScratchSimd128Scope scratch(*this);
-  {
-    UseScratchRegisterScope temps(asMasm());
-    Register tmp = temps.Acquire();
-    movePtr(ImmWord(0x10101010), tmp);
-    splatX4(tmp, scratch);
+  uint8_t s = scratch.encoding() & 31;
+  uint8_t l = lhs.encoding() & 31;
+  uint8_t r = rhs.encoding() & 31;
+  uint8_t d = dest.encoding() & 31;
+
+  if (dest != rhs) {
+    as_vspltisb(s, 15);
+    as_vsububs(s, s, r);                   // scratch = ctrl
+    as_vperm(d, l, l, s);                  // dest = vperm(lhs, lhs, ctrl)
+    as_vspltisb(s, 15);
+    as_vcmpgtub(s, r, s);                  // scratch = 0xFF where rhs > 15
+    as_xxlnor(scratch, scratch, scratch);  // scratch = mask
+    as_xxland(dest, dest, scratch);
+    return;
   }
-  as_vcmpgtub(scratch.encoding() & 31, scratch.encoding() & 31,
-              rhs.encoding() & 31);
+
+  // dest == rhs: vperm clobbers rhs, so build the mask first and stash it.
+  as_vspltisb(s, 15);
+  as_vcmpgtub(s, r, s);                  // scratch = 0xFF where rhs > 15
+  as_xxlnor(scratch, scratch, scratch);  // scratch = mask
   RedZoneStashSimd128(*this, scratch, 0);
-  {
-    UseScratchRegisterScope temps(asMasm());
-    Register tmp = temps.Acquire();
-    movePtr(ImmWord(0x0F0F0F0F), tmp);
-    splatX4(tmp, scratch);
-  }
-  as_vsububs(scratch.encoding() & 31, scratch.encoding() & 31,
-             rhs.encoding() & 31);
-  as_vperm(dest.encoding() & 31, lhs.encoding() & 31, lhs.encoding() & 31,
-           scratch.encoding() & 31);
+  as_vspltisb(s, 15);
+  as_vsububs(s, s, r);                   // scratch = ctrl
+  as_vperm(d, l, l, s);                  // dest = vperm(lhs, lhs, ctrl)
   RedZoneRestoreSimd128(*this, 0, scratch);
   as_xxland(dest, dest, scratch);
 }
