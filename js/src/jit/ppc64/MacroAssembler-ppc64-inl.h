@@ -2140,8 +2140,9 @@ void MacroAssembler::branchSubPtr(Condition cond, T src, Register dest,
       as_xor_(SecondScratchReg, scratch,
               SecondScratchReg);        // old_dest ^ src_value
       as_xor_(scratch, scratch, dest);  // old_dest ^ result
-      as_and_(scratch, scratch, SecondScratchReg);
-      as_cmpdi(scratch, 0);
+      // Record-form AND sets CR0 to the signed compare of the result vs 0,
+      // so a separate cmpdi is unnecessary; LessThan reads CR0.LT.
+      as_and__rc(scratch, scratch, SecondScratchReg);
       ma_b(LessThan, label);
       break;
     }
@@ -2256,8 +2257,8 @@ void MacroAssembler::branchTestPtr(Condition cond, Register lhs, Register rhs,
   } else {
     UseScratchRegisterScope temps(asMasm());
     Register scratch = temps.Acquire();
-    as_and_(scratch, lhs, rhs);
-    as_cmpdi(scratch, 0);
+    // Record-form AND sets CR0; no follow-up cmpdi needed.
+    as_and__rc(scratch, lhs, rhs);
   }
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   ma_b(base, label);
@@ -2287,8 +2288,7 @@ void MacroAssembler::branchTestPtr(Condition cond, Register lhs, ImmWord rhs,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   movePtr(rhs, scratch);
-  as_and_(scratch, lhs, scratch);
-  as_cmpdi(scratch, 0);
+  as_and__rc(scratch, lhs, scratch);
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   ma_b(base, label);
 }
@@ -2313,8 +2313,7 @@ void MacroAssembler::branchTest64(Condition cond, Register64 lhs,
              cond == NotSigned);
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
-  as_and_(scratch, lhs.reg, rhs.reg);
-  as_cmpdi(scratch, 0);
+  as_and__rc(scratch, lhs.reg, rhs.reg);
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   if (fail) {
     ma_b(base, success);
@@ -2331,8 +2330,7 @@ void MacroAssembler::branchTest64(Condition cond, Register64 lhs, Imm64 rhs,
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   movePtr(ImmWord(uint64_t(rhs.value)), scratch);
-  as_and_(scratch, lhs.reg, scratch);
-  as_cmpdi(scratch, 0);
+  as_and__rc(scratch, lhs.reg, scratch);
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   if (fail) {
     ma_b(base, success);
