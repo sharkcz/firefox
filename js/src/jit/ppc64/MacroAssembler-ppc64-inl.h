@@ -4699,6 +4699,12 @@ static void EmitAllTrueInt(MacroAssembler& masm, FloatRegister src,
   ZeroSimd128(masm, scratch);
   uint8_t s = scratch.encoding() & 31;
   vmxCmpRc(static_cast<Assembler&>(masm), s, src.encoding() & 31, s);
+  if (HasPOWER10()) {
+    // setbc materialises CR6.EQ directly into dest (1 insn vs the 2-insn
+    // mfocrf + rlwinm extract). Already wired in ma_cmp_set.
+    masm.as_setbc(dest, Assembler::Equal, cr6);
+    return;
+  }
   masm.as_mfocrf(dest, cr6);
   masm.as_rlwinm(dest, dest, 27, 31, 31);
 }
