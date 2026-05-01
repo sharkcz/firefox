@@ -3315,6 +3315,12 @@ inline void MacroAssembler::cmp32Set(Assembler::Condition cond, Address lhs,
 FaultingCodeOffset MacroAssembler::loadUnalignedSimd128(const Address& src,
                                                         FloatRegister dest) {
   UseScratchRegisterScope temps(asMasm());
+  if (HasPOWER10() && is_intN((intptr_t)src.offset, 34)) {
+    // POWER10 prefixed load — natural-LE byte order, no GPR scratch.
+    return FaultingCodeOffset(
+        as_plxv(dest.encoding(), src.base, (int64_t)src.offset, /*R=*/false)
+            .getOffset());
+  }
   if (HasPOWER9()) {
     // POWER9: lxvx (X-form, indexed) loads 128 bits in correct LE order.
     Register scratch = temps.Acquire();

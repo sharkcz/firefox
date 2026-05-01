@@ -1439,6 +1439,11 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       return FaultingCodeOffset(
           as_ld(dest, address.base, address.offset).getOffset());
     }
+    if (HasPOWER10() && is_intN((intptr_t)address.offset, 34)) {
+      return FaultingCodeOffset(
+          as_pld(dest, address.base, (int64_t)address.offset, /*R=*/false)
+              .getOffset());
+    }
     UseScratchRegisterScope temps(*this);
     Register scratch = temps.Acquire();
     MOZ_ASSERT(scratch != dest);
@@ -1474,6 +1479,11 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       return FaultingCodeOffset(
           as_lfd(dest, addr.base, addr.offset).getOffset());
     }
+    if (HasPOWER10() && is_intN((intptr_t)addr.offset, 34)) {
+      return FaultingCodeOffset(
+          as_plfd(dest, addr.base, (int64_t)addr.offset, /*R=*/false)
+              .getOffset());
+    }
     UseScratchRegisterScope temps(*this);
     Register scratch = temps.Acquire();
     movePtr(ImmWord(addr.offset), scratch);
@@ -1494,6 +1504,11 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
     if (is_intN(addr.offset, 16)) {
       return FaultingCodeOffset(
           as_lfs(dest, addr.base, addr.offset).getOffset());
+    }
+    if (HasPOWER10() && is_intN((intptr_t)addr.offset, 34)) {
+      return FaultingCodeOffset(
+          as_plfs(dest, addr.base, (int64_t)addr.offset, /*R=*/false)
+              .getOffset());
     }
     UseScratchRegisterScope temps(*this);
     Register scratch = temps.Acquire();
