@@ -2564,7 +2564,10 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
       // MLS prefixed FP load. plfd suffix opcode = 50, plfs = 48. Same
       // alignment-driven slot placement as PoolLoadSimd128 above.
       uint64_t loadAddrBits = reinterpret_cast<uint64_t>(loadAddr);
-      bool needLeadingNop = (loadAddrBits & 63) == 60;
+      // loadAddr is the buffer-time pointer; the final executable base is
+      // only 16-byte aligned, so the unsafe straddle is when
+      // (loadAddrBits & 15) == 12 (matches ensurePrefixedAlignment above).
+      bool needLeadingNop = (loadAddrBits & 15) == 12;
       int prefixSlot = needLeadingNop ? 1 : 0;
       int prefixByteOffset = prefixSlot * 4;
       int64_t SI = int64_t(displacement) + 4 - prefixByteOffset;
@@ -2638,7 +2641,10 @@ bool Assembler::PatchConstantPoolLoad(void* loadAddr, void* constPoolAddr) {
       // Place plxv prefix at the highest 4-byte-aligned offset within
       // the 5 reserved slots that doesn't straddle a 64-byte block.
       uint64_t loadAddrBits = reinterpret_cast<uint64_t>(loadAddr);
-      bool needLeadingNop = (loadAddrBits & 63) == 60;
+      // loadAddr is the buffer-time pointer; the final executable base is
+      // only 16-byte aligned, so the unsafe straddle is when
+      // (loadAddrBits & 15) == 12 (matches ensurePrefixedAlignment above).
+      bool needLeadingNop = (loadAddrBits & 15) == 12;
       int prefixSlot = needLeadingNop ? 1 : 0;
       int prefixByteOffset = prefixSlot * 4;
       // SI = (pool entry addr) - (prefix addr)
