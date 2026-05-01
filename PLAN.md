@@ -445,6 +445,65 @@ MOZ_PPC64_FORCE_POWER8=1 python3 js/src/jit-test/jit_test.py $JS --jitflags=none
 
 JetStream 3's argon2-wasm was a pre-existing Ion-only miscompile (fixed, commit `03a42ebec3`). Infrastructure at `/tmp/JetStream_argon2/` and `/tmp/test_argon2_ref.js` on the PPC64 box is still useful as a smoke test whenever SIMD work lands — compares the raw 24-byte hash to the Python `argon2-cffi` reference `60c920340f5dbf67...` and prints `CORRECT` or `MISCOMPILED`. Use the `_ref.js` variant; the original's self-verify hid single-tier miscompiles.
 
+### Headless Speedometer benchmarking
+
+Speedometer 4 is a browser-only benchmark — it requires DOM, ES modules, fetch, custom elements, the SPA frameworks (React/Vue/Angular/Svelte/etc.). It cannot run in the SpiderMonkey JS shell. To get clean numbers on a headless box (no GUI) we run the actual built Firefox in `--headless` mode locally, with a tiny instrumentation hook that surfaces the score to the terminal.
+
+**Why not X11 over SSH:** every paint and event round-trips over SSH, so you'd measure SSH/X latency rather than the JIT. `firefox --headless` runs the browser entirely in-process with no display server, which is what Mozilla's own perf CI uses.
+
+**Setup (one-time per host):**
+
+1. Full Firefox at `obj-ff-ppc64/dist/bin/firefox` (the SM-shell-only `obj-sm-dbgopt` is not enough; we need the full browser).
+2. The Speedometer 4 source tree at `~/Work/speedometer` (rsync from the local Mac, or clone `WebKit/Speedometer`).
+3. Append a post-run hook to `~/Work/speedometer/index.html` so the score reaches stdout/stderr when the run completes:
+
+   ```html
+   <script>
+   window.addEventListener("SpeedometerDone", () => {
+       const score = document.getElementById("result-number").textContent;
+       const conf  = document.getElementById("confidence-number").textContent;
+       dump(`\n###SPEEDOMETER_SCORE: ${score} ${conf}###\n`);
+       console.log(`###SPEEDOMETER_SCORE: ${score} ${conf}###`);
+       setTimeout(() => window.close(), 500);
+   });
+   </script>
+   ```
+
+   The runner emits `SpeedometerDone` when iteration loop finishes; `dump()` writes to stderr from the page context; `window.close()` makes Firefox exit cleanly so we can collect logs.
+
+**Run:**
+
+```sh
+# 1. Local HTTP server (Speedometer 4 needs http://, not file://)
+cd ~/Work/speedometer && python3 -m http.server 8765 > /tmp/sm-http.log 2>&1 &
+
+# 2. Headless Firefox with auto-run params
+rm -rf /tmp/ff-sm-prof && mkdir /tmp/ff-sm-prof
+~/Work/firefox/obj-ff-ppc64/dist/bin/firefox --headless --no-remote \
+    --profile /tmp/ff-sm-prof \
+    'http://localhost:8765/?startAutomatically=true&iterationCount=10' \
+    > /tmp/ff-sm-out.log 2> /tmp/ff-sm-err.log
+
+# 3. Collect the score
+grep SPEEDOMETER_SCORE /tmp/ff-sm-err.log /tmp/ff-sm-out.log
+```
+
+Use `iterationCount=1` for a quick smoke (~1-2 min), `iterationCount=10` for a real number (~10-15 min).
+
+URL params worth knowing:
+- `startAutomatically=true` — start without clicking the button
+- `iterationCount=N` — number of iterations to average over
+- `developerMode=true` — verbose logging, individual workload timings (slower, not for scoring)
+- `suite=NAME` — restrict to a single suite (e.g. `TodoMVC-React-Complex`)
+
+**Notes:**
+- The graphics-warning lines (`RenderCompositorSWGL failed mapping default framebuffer`) on stderr are harmless under SW compositing in headless mode. The `SearchSERPTelemetry.sys.mjs` `TypeError`s are also unrelated noise from a non-search context.
+- A fresh `--profile /tmp/...` per run avoids profile-corruption surprises if a prior run got OOM'd or killed.
+- `window.close()` does not actually terminate Firefox cleanly under `--headless` (the score is logged but the process keeps a tracker open). Wrap the run in `timeout 600` (1-iter smoke) or `timeout 1800` (10-iter real run) and treat exit code 124 as success once `SPEEDOMETER_SCORE: ...` appears in the captured stderr/stdout.
+- Baseline (P9, `obj-ff-ppc64`, release build, 2026-05-01, 10 iterations via this harness): **Speedometer 4.0.0-alpha = 24.9 ± 0.64 pts**. Single-iteration smoke from the same setup landed at 23.61 pts.
+- Once the P10 box has `obj-ff-ppc64` built, the same recipe applies — only the host alias changes (`ssh power10 ...` instead of `ssh tle@192.168.1.247 ...`).
+- The PR description's existing P9 numbers (Speedometer 3.1 = 5.69 pts) were taken interactively against an older Speedometer release; the 4-alpha number above is from this headless harness and is reproducible. Different Speedometer versions are NOT directly comparable.
+
 ### Verification matrix for codegen changes
 
 Any non-trivial PPC64 codegen change runs the full 10-sweep matrix below before commit. "PASSED ALL" / "PASS, 0 regressions" on every cell is the bar. Sweeps are sequential per host (no concurrent heavy commands on the PPC64 box; sim host serialised to avoid CPU contention).
