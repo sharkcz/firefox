@@ -78,7 +78,7 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
    | 5 | `xxsplti32dx` ✗ EVALUATED, NOT WORTH IT (see below) | `loadConstantFloat32` / Int32x4-uniform constants | break-even on insns; loses pool coalescing |
    | 6 | `mtvsrbmi` ✅ DONE (commit `74aff397dcfb`; POWER10) | `blendInt8x16` / `blendInt16x8` byte-mask constants — was `loadConstantSimd128` (1 prefixed `plxv` + 16-byte pool entry) | **1 insn, drops the 16-byte pool entry**. Bit→byte mapping confirmed direct (IMM bit i → LE byte i) on real POWER10 silicon. Encoding empirically derived against `gcc -mcpu=power10 -c` + objdump. Real-P9 + real-P10 + sim FORCE_POWER10 verified. |
    | 7 (defer) | `xxblendv{b,h,w,d}` | element-aligned `xxsel` sites (~36 today) | same insn count; potential µarch-fusion gain only |
-   | 8 (defer, low ROI) | `setbc` for `allTrueInt{8x16,16x8,32x4,64x2}` CR6-EQ extraction | current path is `mfocrf cr6 + rlwinm dest,dest,27,31,31` (2 insns); `setbc dest, BI_CR6_EQ` is 1 insn | 1 insn per call on POWER10 |
+   | 8 | `setbc` for `allTrueInt{8x16,16x8,32x4,64x2}` ✅ DONE (commit `4829851f1236`; POWER10) | CR6.EQ extraction was `mfocrf cr6 + rlwinm dest,dest,27,31,31` (2 insns) | **1 insn per call** via `setbc dest, EQ, cr6`. Single change in `EmitAllTrueInt` covers all four allTrue helpers. Real-P9 + real-P10 + sim FORCE_POWER10 verified. |
 
    Niche / no current consumer (don't add yet): `vrlq`/`vsrq`/`vslq`/`vsraq`, `cfuged`/`pdepd`/`pextd`, `cntlzdm`/`cnttzdm`, `lxvkq`, `xxgenpcvbm`. Each item also needs a matching sim decoder so `obj-sim-ppc64` with `FORCE_POWER10=1` keeps PASSING ALL.
 
