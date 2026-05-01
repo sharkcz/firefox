@@ -396,6 +396,10 @@ ac_add_options --disable-tests
 ac_add_options --disable-jemalloc
 mk_add_options AUTOCONF=/usr/bin/autoconf
 mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-sm-dbgopt
+# Auto-tune to the build host's silicon. See note in the full Firefox
+# mozconfig below for portability override.
+export CFLAGS="${CFLAGS} -mcpu=native -mtune=native"
+export CXXFLAGS="${CXXFLAGS} -mcpu=native -mtune=native"
 ```
 
 ### Mozconfig (full Firefox)
@@ -415,6 +419,13 @@ ac_add_options --with-ccache
 ac_add_options --with-libclang-path=/usr/lib64
 ac_add_options --without-wasm-sandboxed-libraries
 ac_add_options --enable-linker=lld
+# Auto-tune to the build host's silicon. Override with -mcpu=power8
+# -mtune=power9 if you need a binary that runs on older PPC64 silicon
+# (the JIT-side runtime detection via getauxval(AT_HWCAP2) handles the
+# POWER8/9/10 dispatch independently; this flag only affects the C++
+# side's ISA target).
+export CFLAGS="${CFLAGS} -mcpu=native -mtune=native"
+export CXXFLAGS="${CXXFLAGS} -mcpu=native -mtune=native"
 ```
 
 ### Building and testing
