@@ -4004,6 +4004,21 @@ void MacroAssembler::shuffleInt8x16(const uint8_t lanes[16], FloatRegister lhs,
 
 void MacroAssembler::blendInt16x8(const uint16_t lanes[8], FloatRegister lhs,
                                   FloatRegister rhs, FloatRegister dest) {
+  ScratchSimd128Scope scratch(*this);
+  if (HasPOWER10()) {
+    // mtvsrbmi: IMM bit i directly sets LE byte i to 0xFF (or 0x00).
+    // Each halfword lane covers 2 consecutive bytes, so set the matching
+    // bit pair for each true lane.
+    uint16_t imm = 0;
+    for (int i = 0; i < 8; i++) {
+      if (lanes[i]) {
+        imm |= uint16_t(0x3) << (i * 2);
+      }
+    }
+    as_mtvsrbmi(scratch, imm);
+    as_xxsel(dest, lhs, rhs, scratch);
+    return;
+  }
   // Build a byte mask from the halfword lane selectors, then xxsel.
   int8_t mask[16];
   for (int i = 0; i < 8; i++) {
@@ -4011,7 +4026,6 @@ void MacroAssembler::blendInt16x8(const uint16_t lanes[8], FloatRegister lhs,
     mask[i * 2] = val;
     mask[i * 2 + 1] = val;
   }
-  ScratchSimd128Scope scratch(*this);
   loadConstantSimd128(SimdConstant::CreateX16(mask), scratch);
   // xxsel: XC=0→XA, XC=1→XB. mask=0→lhs, mask=-1→rhs.
   as_xxsel(dest, lhs, rhs, scratch);
@@ -5378,11 +5392,23 @@ void MacroAssembler::dotInt8x16Int7x16ThenAdd(FloatRegister lhs,
 
 void MacroAssembler::blendInt8x16(const uint8_t lanes[16], FloatRegister lhs,
                                   FloatRegister rhs, FloatRegister dest) {
+  ScratchSimd128Scope scratch(*this);
+  if (HasPOWER10()) {
+    // mtvsrbmi: one bit per byte lane, direct LE mapping.
+    uint16_t imm = 0;
+    for (int i = 0; i < 16; i++) {
+      if (lanes[i]) {
+        imm |= uint16_t(1) << i;
+      }
+    }
+    as_mtvsrbmi(scratch, imm);
+    as_xxsel(dest, lhs, rhs, scratch);
+    return;
+  }
   int8_t mask[16];
   for (int i = 0; i < 16; i++) {
     mask[i] = lanes[i] ? -1 : 0;
   }
-  ScratchSimd128Scope scratch(*this);
   loadConstantSimd128(SimdConstant::CreateX16(mask), scratch);
   as_xxsel(dest, lhs, rhs, scratch);
 }

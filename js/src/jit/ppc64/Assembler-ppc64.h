@@ -2117,6 +2117,11 @@ class Assembler : public AssemblerShared {
   BufferOffset as_vextracthm(Register rt, FloatRegister vrb);
   BufferOffset as_vextractwm(Register rt, FloatRegister vrb);
   BufferOffset as_vextractdm(Register rt, FloatRegister vrb);
+  // POWER10 (ISA 3.1) Move To Vector Special Register Byte Mask Immediate.
+  // Sets VRT[byte i] = 0xFF iff IMM bit i is set, for i in 0..15 (LE byte
+  // order). One insn replaces a 16-byte pool entry + plxv for any
+  // 0xFF/0x00 byte-mask blendInt8x16 / blendInt16x8 control.
+  BufferOffset as_mtvsrbmi(FloatRegister vrt, uint16_t imm);
   // POWER10 (ISA 3.1) Vector Insert from GPR at immediate byte offset.
   // UIM range: vinsw 0..12, vinsd 0..8 (caller must enforce).
   BufferOffset as_vinsw(FloatRegister vrt, Register rb, uint8_t uim);
