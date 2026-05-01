@@ -1893,6 +1893,11 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
       return FaultingCodeOffset(
           as_std(src, address.base, address.offset).getOffset());
     }
+    if (HasPOWER10() && is_intN((intptr_t)address.offset, 34)) {
+      return FaultingCodeOffset(
+          as_pstd(src, address.base, (int64_t)address.offset, /*R=*/false)
+              .getOffset());
+    }
     UseScratchRegisterScope temps(*this);
     Register scratch = temps.Acquire();
     movePtr(ImmWord(address.offset), scratch);

@@ -3087,6 +3087,10 @@ FaultingCodeOffset MacroAssembler::storeFloat32(FloatRegister src,
   if (is_intN(addr.offset, 16)) {
     return FaultingCodeOffset(as_stfs(src, addr.base, addr.offset).getOffset());
   }
+  if (HasPOWER10() && is_intN((intptr_t)addr.offset, 34)) {
+    return FaultingCodeOffset(
+        as_pstfs(src, addr.base, (int64_t)addr.offset, /*R=*/false).getOffset());
+  }
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
   movePtr(ImmWord(addr.offset), scratch);
@@ -3106,6 +3110,10 @@ FaultingCodeOffset MacroAssembler::storeDouble(FloatRegister src,
   MOZ_ASSERT(addr.base != r0);
   if (is_intN(addr.offset, 16)) {
     return FaultingCodeOffset(as_stfd(src, addr.base, addr.offset).getOffset());
+  }
+  if (HasPOWER10() && is_intN((intptr_t)addr.offset, 34)) {
+    return FaultingCodeOffset(
+        as_pstfd(src, addr.base, (int64_t)addr.offset, /*R=*/false).getOffset());
   }
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
@@ -3365,6 +3373,12 @@ FaultingCodeOffset MacroAssembler::loadUnalignedSimd128(const BaseIndex& src,
 FaultingCodeOffset MacroAssembler::storeUnalignedSimd128(FloatRegister src,
                                                          const Address& dest) {
   UseScratchRegisterScope temps(asMasm());
+  if (HasPOWER10() && is_intN((intptr_t)dest.offset, 34)) {
+    // POWER10 prefixed store — natural-LE byte order, no GPR scratch.
+    return FaultingCodeOffset(
+        as_pstxv(src.encoding(), dest.base, (int64_t)dest.offset, /*R=*/false)
+            .getOffset());
+  }
   if (HasPOWER9()) {
     Register scratch = temps.Acquire();
     if (dest.offset == 0) {

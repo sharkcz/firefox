@@ -2008,6 +2008,86 @@ BufferOffset Assembler::as_plfs(FloatRegister frt, Register ra, int64_t imm34,
   return bo;
 }
 
+// pstd RS, D(RA), R   (8LS, suffix opcode 61 = std D-form)
+BufferOffset Assembler::as_pstd(Register rs, Register ra, int64_t imm34,
+                                 bool R) {
+  MOZ_ASSERT_IF(R, ra == r0);
+  spew("pstd\t%s,%lld(%s),%d", rs.name(), (long long)imm34, ra.name(),
+       R ? 1 : 0);
+  uint32_t d0, d1;
+  SplitImm34(imm34, &d0, &d1);
+  uint32_t prefix = EncodePower10Prefix(/*type=8LS*/ 0, R, d0);
+  uint32_t suffix = (61u << 26) | (uint32_t(rs.code()) << 21) |
+                    (uint32_t(ra.code()) << 16) | d1;
+  m_buffer.enterNoPool(3);
+  ensurePrefixedAlignment();
+  BufferOffset bo = writeInst(prefix);
+  writeInst(suffix);
+  m_buffer.leaveNoPool();
+  return bo;
+}
+
+// pstxv XS, D(RA), R   (8LS, 5-bit suffix opcode 27, SX in suffix bit 26)
+//   XS is 6-bit: SX (high) || S (low 5) — matches stxvx convention.
+BufferOffset Assembler::as_pstxv(uint8_t xs, Register ra, int64_t imm34,
+                                  bool R) {
+  MOZ_ASSERT(xs < 64);
+  MOZ_ASSERT_IF(R, ra == r0);
+  spew("pstxv\tvs%u,%lld(%s),%d", xs, (long long)imm34, ra.name(),
+       R ? 1 : 0);
+  uint32_t d0, d1;
+  SplitImm34(imm34, &d0, &d1);
+  uint32_t prefix = EncodePower10Prefix(/*type=8LS*/ 0, R, d0);
+  uint32_t sx = (xs >> 5) & 1;
+  uint32_t s = xs & 0x1F;
+  uint32_t suffix = (27u << 27) | (sx << 26) | (s << 21) |
+                    (uint32_t(ra.code()) << 16) | d1;
+  m_buffer.enterNoPool(3);
+  ensurePrefixedAlignment();
+  BufferOffset bo = writeInst(prefix);
+  writeInst(suffix);
+  m_buffer.leaveNoPool();
+  return bo;
+}
+
+// pstfd FRS, D(RA), R   (MLS, suffix opcode 54 = stfd)
+BufferOffset Assembler::as_pstfd(FloatRegister frs, Register ra, int64_t imm34,
+                                  bool R) {
+  MOZ_ASSERT_IF(R, ra == r0);
+  spew("pstfd\tf%u,%lld(%s),%d", uint32_t(frs.encoding()),
+       (long long)imm34, ra.name(), R ? 1 : 0);
+  uint32_t d0, d1;
+  SplitImm34(imm34, &d0, &d1);
+  uint32_t prefix = EncodePower10Prefix(/*type=MLS*/ 2, R, d0);
+  uint32_t suffix = (54u << 26) | (uint32_t(frs.encoding()) << 21) |
+                    (uint32_t(ra.code()) << 16) | d1;
+  m_buffer.enterNoPool(3);
+  ensurePrefixedAlignment();
+  BufferOffset bo = writeInst(prefix);
+  writeInst(suffix);
+  m_buffer.leaveNoPool();
+  return bo;
+}
+
+// pstfs FRS, D(RA), R   (MLS, suffix opcode 52 = stfs)
+BufferOffset Assembler::as_pstfs(FloatRegister frs, Register ra, int64_t imm34,
+                                  bool R) {
+  MOZ_ASSERT_IF(R, ra == r0);
+  spew("pstfs\tf%u,%lld(%s),%d", uint32_t(frs.encoding()),
+       (long long)imm34, ra.name(), R ? 1 : 0);
+  uint32_t d0, d1;
+  SplitImm34(imm34, &d0, &d1);
+  uint32_t prefix = EncodePower10Prefix(/*type=MLS*/ 2, R, d0);
+  uint32_t suffix = (52u << 26) | (uint32_t(frs.encoding()) << 21) |
+                    (uint32_t(ra.code()) << 16) | d1;
+  m_buffer.enterNoPool(3);
+  ensurePrefixedAlignment();
+  BufferOffset bo = writeInst(prefix);
+  writeInst(suffix);
+  m_buffer.leaveNoPool();
+  return bo;
+}
+
 // POWER10 (ISA 3.1) Vector Extract Mask. RT (GPR) gets the wasm-spec
 // bitmask (one bit per lane MSB) directly in low 16/8/4/2 bits. UIM
 // is baked into PPC_vextract{b,h,w,d}m (8/9/10/11). Caller must have

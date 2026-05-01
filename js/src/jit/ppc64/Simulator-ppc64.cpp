@@ -6952,6 +6952,42 @@ void Simulator::decodePrefixed(SimInstruction* prefix) {
       memcpy(buf, reinterpret_cast<const void*>(ea), 16);
       setVSR128(xt, buf);
     }
+  } else if (type == 0 && suffixOp6 == 61) {
+    // pstd RS, D(RA), R (8LS) — store doubleword.
+    uint64_t ea = R ? prefixAddr + static_cast<uint64_t>(imm34)
+                    : (ra == 0 ? 0 : getRegister(ra)) +
+                          static_cast<uint64_t>(imm34);
+    if (!handleWasmSegFault(ea, 8)) {
+      writeDW(ea, getRegister(rt), prefix);
+    }
+  } else if (type == 2 && suffixOp6 == 54) {
+    // pstfd FRS, D(RA), R (MLS) — store double.
+    uint64_t ea = R ? prefixAddr + static_cast<uint64_t>(imm34)
+                    : (ra == 0 ? 0 : getRegister(ra)) +
+                          static_cast<uint64_t>(imm34);
+    if (!handleWasmSegFault(ea, 8)) {
+      writeD(ea, getFpuRegisterDouble(rt), prefix);
+    }
+  } else if (type == 2 && suffixOp6 == 52) {
+    // pstfs FRS, D(RA), R (MLS) — store single (narrow from double in FPR).
+    uint64_t ea = R ? prefixAddr + static_cast<uint64_t>(imm34)
+                    : (ra == 0 ? 0 : getRegister(ra)) +
+                          static_cast<uint64_t>(imm34);
+    if (!handleWasmSegFault(ea, 4)) {
+      double dval = getFpuRegisterDouble(rt);
+      *reinterpret_cast<float*>(ea) = demoteDoublePreservingNaN(dval);
+    }
+  } else if (type == 0 && suffixOp5 == 27) {
+    // pstxv XS, D(RA), R (8LS) — XS = (SX << 5) | S, SX at suffix bit 26.
+    int xs = static_cast<int>(rt | (plxvTX << 5));
+    uint64_t ea = R ? prefixAddr + static_cast<uint64_t>(imm34)
+                    : (ra == 0 ? 0 : getRegister(ra)) +
+                          static_cast<uint64_t>(imm34);
+    if (!handleWasmSegFault(ea, 16)) {
+      uint8_t buf[16];
+      getVSR128(xs, buf);
+      memcpy(reinterpret_cast<void*>(ea), buf, 16);
+    }
   } else {
     MOZ_CRASH_UNSAFE_PRINTF(
         "decodePrefixed: unimplemented type=%u "

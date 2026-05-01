@@ -1973,6 +1973,14 @@ class Assembler : public AssemblerShared {
                        bool R);
   BufferOffset as_plfs(FloatRegister frt, Register ra, int64_t imm34,
                        bool R);
+  // Prefixed-store counterparts. Same prefix shape; suffix opcodes are
+  // the D-form variants of std/stxv/stfd/stfs (61, 27, 54, 52).
+  BufferOffset as_pstd(Register rs, Register ra, int64_t imm34, bool R);
+  BufferOffset as_pstxv(uint8_t xs, Register ra, int64_t imm34, bool R);
+  BufferOffset as_pstfd(FloatRegister frs, Register ra, int64_t imm34,
+                        bool R);
+  BufferOffset as_pstfs(FloatRegister frs, Register ra, int64_t imm34,
+                        bool R);
 
  private:
   // Emit a nop before a prefixed instruction iff the prefix would otherwise
