@@ -1875,12 +1875,15 @@ DEF_VSX_BIN(xvadddp) DEF_VSX_BIN(xvsubsp) DEF_VSX_BIN(xvsubdp) DEF_VSX_BIN(
 //     [11..15] RA   (LE 20..16)
 //     [16..31] d1   (LE 15..0)
 //
-// 64-byte boundary rule (Power ISA §1.6.4): the prefix and suffix must lie
-// in the same 64-byte aligned block. Buffer offsets are 4-byte aligned, so
-// the only failure mode is offset 60 (mod 64) — emit one nop before the
-// prefix in that case. The enterNoPool guard prevents the constant-pool
-// flusher from inserting bodies between the (optional) nop, prefix, and
-// suffix.
+// The prefix and suffix of a prefixed instruction must lie in the same
+// 64-byte aligned block at **runtime**. The JitCode allocator only
+// guarantees 16-byte alignment, so the buffer-relative offset and the
+// runtime address can differ by 0/16/32/48 mod 64. A buffer-only check
+// `(currentOffset() & 63) == 60` is correct when the allocator base is
+// 64-aligned but misses three of the four 16-aligned base classes — pad
+// whenever `(currentOffset() & 15) == 12`, which catches all four. The
+// enterNoPool guard prevents the constant-pool flusher from inserting
+// bodies between the (optional) nop, prefix, and suffix.
 
 static uint32_t EncodePower10Prefix(uint32_t type, bool R, uint32_t d0) {
   MOZ_ASSERT(type == 0 || type == 2);  // 8LS=0, MLS=2
@@ -1898,7 +1901,7 @@ static void SplitImm34(int64_t imm34, uint32_t* d0, uint32_t* d1) {
 }
 
 void Assembler::ensurePrefixedAlignment() {
-  if ((currentOffset() & 63) == 60) {
+  if ((currentOffset() & 15) == 12) {
     as_nop();
   }
 }
