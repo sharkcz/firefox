@@ -365,7 +365,7 @@ void MacroAssembler::clampDoubleToUint8(FloatRegister input, Register output) {
   ScratchDoubleScope fpscratch(asMasm());
 
   if (HasPOWER9()) {
-    // P9 xsmaxjdp uses Java/JS semantics (ISA v3.0B §7.6.1.7): any NaN
+    // P9 xsmaxjdp uses Java/JS semantics (ISA v3.0B): any NaN
     // is treated as "less than any number that is not a NaN", so
     // xsmaxjdp(input, 0) collapses {NaN, -Inf, ≤ 0} to 0 in one insn —
     // the "≤ 0 or NaN → 0" branch dance disappears.
@@ -2190,7 +2190,7 @@ static void CompareExchange(MacroAssembler& masm,
 
     masm.as_lwarx(output, r0, scratch);
     // ma_cmp(..., is32bit=true) emits cmpw, which compares only bits
-    // 32:63 (low 32) of both operands per ISA v3.0B §3.3.10. The upper
+    // 32:63 (low 32) of both operands per ISA v3.0B. The upper
     // 32 bits of oldval are ignored, so no canonicalising extsw needed.
     masm.ma_cmp(output, oldval, Assembler::NotEqual, /* is32bit */ true);
     masm.ma_b(Assembler::NotEqual, &end);

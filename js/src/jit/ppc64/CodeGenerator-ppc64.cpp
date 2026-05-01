@@ -573,7 +573,7 @@ void CodeGenerator::visitMulI(LMulI* ins) {
     // whether truncating to 32 bits changes the value. Match the
     // visitAddI/visitSubI ordering: branch first, truncate only on the
     // success path (the bailout discards dest anyway). extsw is
-    // non-recording (ISA v3.0B §3.3.13) so it doesn't disturb CR0
+    // non-recording (ISA v3.0B) so it doesn't disturb CR0
     // either way; the choice is for consistency.
     masm.as_mulld(dest, lhs, rhsReg);
     masm.as_extsw(SecondScratchReg, dest);
