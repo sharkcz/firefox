@@ -4673,14 +4673,16 @@ void MacroAssembler::anyTrueSimd128(FloatRegister src, Register dest) {
   //     every doubleword of src equals zero (= src is all-zero).
   //   - CR6.EQ (BE bit 26) = 1 iff no lane was equal (= any nonzero).
   // any-true = !all-zero = !CR6.LT.
-  //
-  // Mirrors the EmitAllTrueInt template (which extracts CR6.EQ via
-  // rlwinm SH=27); here we extract CR6.LT (SH=25) and xori-flip.
-  // No GPR scratch, no FPR↔GPR mfvsrd round-trip.
   ScratchSimd128Scope scratch(*this);
   uint8_t s = scratch.encoding() & 31;
   as_xxlxor(scratch, scratch, scratch);
   as_vcmpequd_rc(s, src.encoding() & 31, s);
+  if (HasPOWER10()) {
+    // setbcr materialises (CR[BI] == 0) ? 1 : 0 directly into dest.
+    // dest = (CR6.LT == 0) = "not all-zero" = any-true.
+    as_setbcr(dest, Assembler::LessThan, cr6);
+    return;
+  }
   as_mfocrf(dest, cr6);
   // CR6.LT is at BE bit 24 of the GPR. rlwinm sh=25 rotates left 25:
   // bit (24 - 25) mod 32 = 31 (LSB). Mask 31..31 keeps just bit 31.
