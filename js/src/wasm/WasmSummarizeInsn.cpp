@@ -1859,6 +1859,38 @@ Maybe<TrapMachineInsn> SummarizeTrapInstruction(const uint8_t* insnAddr) {
     }
   }
 
+  // POWER10 prefixed loads/stores (major opcode 1). The trap-site PC
+  // points at the prefix word; the actual load/store kind is encoded in
+  // the suffix word at insnAddr + 4. The 64-byte-boundary rule
+  // (ensurePrefixedAlignment) guarantees the suffix is in the same block.
+  if (majorOp == 1) {
+    const uint32_t suffix = *(uint32_t*)(insnAddr + 4);
+    const uint32_t suffixOp6 = suffix >> 26;          // 6-bit suffix op
+    const uint32_t suffixOp5 = suffix >> 27;          // 5-bit suffix op (plxv/pstxv)
+    switch (suffixOp6) {
+      case 57:  // pld
+        return Some(TrapMachineInsn::Load64);
+      case 50:  // plfd
+        return Some(TrapMachineInsn::Load64);
+      case 48:  // plfs
+        return Some(TrapMachineInsn::Load32);
+      case 61:  // pstd
+        return Some(TrapMachineInsn::Store64);
+      case 54:  // pstfd
+        return Some(TrapMachineInsn::Store64);
+      case 52:  // pstfs
+        return Some(TrapMachineInsn::Store32);
+      default:
+        break;
+    }
+    if (suffixOp5 == 25) {  // plxv
+      return Some(TrapMachineInsn::Load128);
+    }
+    if (suffixOp5 == 27) {  // pstxv
+      return Some(TrapMachineInsn::Store128);
+    }
+  }
+
   return Nothing();
 }
 
