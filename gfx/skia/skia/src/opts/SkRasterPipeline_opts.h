@@ -88,10 +88,12 @@ using NoCtx = const void*;
     #define SKRP_CPU_SCALAR
 #elif defined(SK_ARM_HAS_NEON)
     #define SKRP_CPU_NEON
-#elif defined(SK_PPC64_HAS_SSE_COMPAT) && defined(__clang__)
-    // The VSX-native fast path uses Clang's __attribute__((ext_vector_type(N)))
-    // which GCC does not support. With GCC, fall through to SKRP_CPU_SSE2 which
-    // uses <immintrin.h> via GCC's PPC ppc_wrappers SSE→VSX shim.
+#elif defined(SK_CPU_PPC64) && defined(__VSX__)
+    // VSX-native fast path. The V<T> alias inside the block points at the
+    // file-scope Vec<N,T> defined above, which is ext_vector_type under Clang
+    // and vector_size (via VecHelper) under GCC — both compilers produce the
+    // same vector-register-passing ABI on PPC64. The vec_* AltiVec/VSX
+    // intrinsics in <altivec.h> accept both forms directly.
     #define SKRP_CPU_VSX
 #elif SK_CPU_SSE_LEVEL >= SK_CPU_SSE_LEVEL_SKX
     #define SKRP_CPU_SKX
@@ -217,8 +219,11 @@ namespace SK_OPTS_NS {
     }
 
 #elif defined(SKRP_CPU_VSX)
-    // Since we know we're using Clang, we can use its vector extensions.
-    template <typename T> using V = T __attribute__((ext_vector_type(4)));
+    // Reuse the file-scope Vec<N,T> defined above. It already handles the
+    // GCC-vs-Clang divergence (ext_vector_type on Clang; vector_size via
+    // VecHelper on GCC) and produces the right vector-register-passing ABI
+    // on PPC64. The vec_* intrinsics in <altivec.h> accept either form.
+    template <typename T> using V = Vec<4, T>;
     using F   = V<float   >;
     using I32 = V< int32_t>;
     using U64 = V<uint64_t>;
@@ -247,7 +252,7 @@ namespace SK_OPTS_NS {
         return vec_or((vector float)vec_and((vector float)c, (vector float)t), (vector float)vec_andc((vector float)e, (vector float)c));
     }
     SI I32 if_then_else(I32 c, I32 t, I32 e) {
-        return vec_or((vector unsigned int)vec_and((vector unsigned int)c, (vector unsigned int)t), (vector unsigned int)vec_andc((vector unsigned int)e, (vector unsigned int)c));
+        return (I32)vec_or((vector unsigned int)vec_and((vector unsigned int)c, (vector unsigned int)t), (vector unsigned int)vec_andc((vector unsigned int)e, (vector unsigned int)c));
     }
 
     // In both AltiVec and SSE there is no horizontal element compare, unlike ARM.  Fall back to scalar operations here...
@@ -273,11 +278,11 @@ namespace SK_OPTS_NS {
     SI F   sqrt_(F v) { return vec_sqrt(v); }
     SI I32 iround(F v) { return vec_cts((vector float)vec_rint(v), 0); }
     SI U32 round(F v)  { return vec_ctu((vector float)vec_rint(v), 0); }
-    SI U32 round(F v, F scale) { return vec_cts((vector float)vec_rint(v*scale), 0); }
+    SI U32 round(F v, F scale) { return (U32)vec_cts((vector float)vec_rint(v*scale), 0); }
 
     template <typename T>
     SI V<T> gather(const T* p, U32 ix) {
-        return {p[ix[0]], p[ix[1]], p[ix[2]], p[ix[3]]};
+        return V<T>{p[ix[0]], p[ix[1]], p[ix[2]], p[ix[3]]};
     }
     template <typename T>
     SI V<T> gather_unaligned(const T* ptr, U32 ix) {
@@ -312,7 +317,7 @@ namespace SK_OPTS_NS {
     }
 
     SI void store2(uint16_t* ptr, U16 r, U16 g) {
-        U32 rg = _mm_unpacklo_epi16(widen_cast<__m128i>(r), widen_cast<__m128i>(g));
+        auto rg = _mm_unpacklo_epi16(widen_cast<__m128i>(r), widen_cast<__m128i>(g));
         _mm_storeu_si128((__m128i*)ptr + 0, rg);
     }
 
@@ -5921,7 +5926,7 @@ SI U16 constrained_add(I16 a, U16 b) {
     // has seen so far...
     // In half precision mode, this function expects both input arguments to have been divided by
     // two prior to being called, and returns the output without being multiplied back up by two
-    return vec_adds(a, (I16)b);
+    return (U16)vec_adds(a, (I16)b);
 #else
     // Hic Sunt Dragones!
     return b + sk_bit_cast<U16>(a);
