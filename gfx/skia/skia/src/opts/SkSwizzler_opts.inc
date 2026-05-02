@@ -1939,6 +1939,39 @@ static void gray_to_RGB1_portable(uint32_t dst[], const uint8_t* src, int count)
         }
         gray_to_RGB1_portable(dst, src, count);
     }
+#elif defined(SK_CPU_PPC64) && defined(__VSX__)
+    void gray_to_RGB1(uint32_t dst[], const uint8_t* src, int count) {
+        const __vector unsigned char alphas = vec_splats((unsigned char)0xFF);
+        while (count >= 16) {
+            __vector unsigned char grays = vec_xl(0, src);
+
+            // Replicate gray byte: gg = unpack(gray, gray) per 8-bit lane.
+            __vector unsigned char gg_lo = vec_mergeh(grays, grays);
+            __vector unsigned char gg_hi = vec_mergel(grays, grays);
+            __vector unsigned char ga_lo = vec_mergeh(grays, alphas);
+            __vector unsigned char ga_hi = vec_mergel(grays, alphas);
+
+            // Interleave g-pairs and ga-pairs at 16-bit granularity.
+            __vector unsigned short ggga0 = vec_mergeh((__vector unsigned short)gg_lo,
+                                                       (__vector unsigned short)ga_lo);
+            __vector unsigned short ggga1 = vec_mergel((__vector unsigned short)gg_lo,
+                                                       (__vector unsigned short)ga_lo);
+            __vector unsigned short ggga2 = vec_mergeh((__vector unsigned short)gg_hi,
+                                                       (__vector unsigned short)ga_hi);
+            __vector unsigned short ggga3 = vec_mergel((__vector unsigned short)gg_hi,
+                                                       (__vector unsigned short)ga_hi);
+
+            vec_xst((__vector unsigned char)ggga0, 0, (unsigned char*)(dst +  0));
+            vec_xst((__vector unsigned char)ggga1, 0, (unsigned char*)(dst +  4));
+            vec_xst((__vector unsigned char)ggga2, 0, (unsigned char*)(dst +  8));
+            vec_xst((__vector unsigned char)ggga3, 0, (unsigned char*)(dst + 12));
+
+            src += 16;
+            dst += 16;
+            count -= 16;
+        }
+        gray_to_RGB1_portable(dst, src, count);
+    }
 #elif SK_CPU_SSE_LEVEL >= SK_CPU_SSE_LEVEL_SSSE3  // TODO: just check >= SSE2?
     void gray_to_RGB1(uint32_t dst[], const uint8_t* src, int count) {
         const __m128i alphas = _mm_set1_epi8((uint8_t) 0xFF);
@@ -2106,6 +2139,37 @@ static void RGB_to_BGR1_portable(uint32_t dst[], const uint8_t* src, int count) 
         }
 
         // Call portable code to finish up the tail of [0,8) pixels.
+        auto proc = kSwapRB ? RGB_to_BGR1_portable : RGB_to_RGB1_portable;
+        proc(dst, src, count);
+    }
+
+    void RGB_to_RGB1(uint32_t dst[], const uint8_t* src, int count) {
+        insert_alpha_should_swaprb(false, dst, src, count);
+    }
+    void RGB_to_BGR1(uint32_t dst[], const uint8_t* src, int count) {
+        insert_alpha_should_swaprb(true, dst, src, count);
+    }
+#elif defined(SK_CPU_PPC64) && defined(__VSX__)
+    static void insert_alpha_should_swaprb(bool kSwapRB,
+                                           uint32_t dst[], const uint8_t* src, int count) {
+        // alphaMask = 0xFF000000 per 32-bit lane → bytes (in LE memory layout) are
+        // {00,00,00,FF, 00,00,00,FF, ...}.
+        const __vector unsigned char alphaMask = (__vector unsigned char){
+            0,0,0,0xFF, 0,0,0,0xFF, 0,0,0,0xFF, 0,0,0,0xFF
+        };
+        // 'X' (= 0) is irrelevant: the alphaMask OR overwrites those lanes with FF.
+        const __vector unsigned char expand = kSwapRB
+            ? (__vector unsigned char){2,1,0,0, 5,4,3,0, 8,7,6,0, 11,10,9,0}
+            : (__vector unsigned char){0,1,2,0, 3,4,5,0, 6,7,8,0,  9,10,11,0};
+
+        while (count >= 6) {
+            __vector unsigned char rgb = vec_xl(0, src);
+            __vector unsigned char rgba = vec_or(vec_perm(rgb, rgb, expand), alphaMask);
+            vec_xst(rgba, 0, (unsigned char*)dst);
+            src += 4*3;
+            dst += 4;
+            count -= 4;
+        }
         auto proc = kSwapRB ? RGB_to_BGR1_portable : RGB_to_RGB1_portable;
         proc(dst, src, count);
     }
