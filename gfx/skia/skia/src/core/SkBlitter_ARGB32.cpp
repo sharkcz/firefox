@@ -389,16 +389,6 @@ static inline SkPMColor blend_lcd16_opaque(int srcR, int srcG, int srcB,
 #elif SK_CPU_SSE_LEVEL >= SK_CPU_SSE_LEVEL_SSE2
     #include <emmintrin.h>
 
-#if defined(SK_CPU_PPC64)
-    /* Load signed 64-bit integer from P into vector element 0.  The address need not be 16-byte aligned.  */
-    extern __inline __m128i
-        __attribute__((__gnu_inline__, __always_inline__, __artificial__))
-        _mm_loadu_si64 (void const *__P)
-    {
-      return _mm_set_epi64((__m64)0LL, *(__m64 *)__P);
-    }
-#endif
-
     // The following (left) shifts cause the top 5 bits of the mask components to
     // line up with the corresponding components in an SkPMColor.
     // Note that the mask's RGB16 order may differ from the SkPMColor order.

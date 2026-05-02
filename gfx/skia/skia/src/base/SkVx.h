@@ -41,12 +41,7 @@
 #endif
 
 #if SKVX_USE_SIMD
-    #if __PPC64__
-        #define NO_WARN_X86_INTRINSICS
-        #include <mmintrin.h>
-        #include <emmintrin.h>
-        #include <tmmintrin.h>
-    #elif SK_CPU_SSE_LEVEL >= SK_CPU_SSE_LEVEL_AVX
+    #if SK_CPU_SSE_LEVEL >= SK_CPU_SSE_LEVEL_AVX
         #include <immintrin.h>
     #elif SK_CPU_SSE_LEVEL >= SK_CPU_SSE_LEVEL_SSE41
         #include <smmintrin.h>
@@ -57,20 +52,14 @@
         #include <arm_neon.h>
     #elif defined(__wasm_simd128__)
         #include <wasm_simd128.h>
+    #elif defined(SK_CPU_PPC64) && defined(__VSX__)
+        #include <altivec.h>
     #elif SK_CPU_LSX_LEVEL >= SK_CPU_LSX_LEVEL_LASX
         #include <lasxintrin.h>
         #include <lsxintrin.h>
     #elif SK_CPU_LSX_LEVEL >= SK_CPU_LSX_LEVEL_LSX
         #include <lsxintrin.h>
     #endif
-#endif
-
-// Native VSX hardware specializations below use AltiVec/VSX intrinsics
-// (vec_sel etc.). Pulled in independently of the wrapper-shim block above
-// so the native path remains valid in upstream Skia where the wrapper-shim
-// is not present.
-#if SKVX_USE_SIMD && defined(SK_CPU_PPC64) && defined(__VSX__)
-    #include <altivec.h>
 #endif
 
 // To avoid ODR violations, all methods must be force-inlined...

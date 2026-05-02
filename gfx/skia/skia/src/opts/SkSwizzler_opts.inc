@@ -14,10 +14,7 @@
 #include <cmath>
 #include <utility>
 
-#if defined(SK_PPC64_HAS_SSE_COMPAT)
-    #include <emmintrin.h>
-    #include <tmmintrin.h>
-#elif SK_CPU_SSE_LEVEL >= SK_CPU_SSE_LEVEL_SSE1
+#if SK_CPU_SSE_LEVEL >= SK_CPU_SSE_LEVEL_SSE1
     #include <immintrin.h>
 #elif defined(SK_ARM_HAS_NEON)
     #include <arm_neon.h>

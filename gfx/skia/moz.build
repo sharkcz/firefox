@@ -615,22 +615,13 @@ if CONFIG['INTEL_ARCHITECTURE']:
     SOURCES['skia/modules/skcms/src/skcms_TransformHsw.cc'].flags += skia_hsw_flags
 
 if CONFIG['TARGET_CPU'] == 'ppc64':
-    # Reuse Skia's existing SSSE3 codegen on POWER8+ via the GCC/Clang
-    # ppc_wrappers headers that translate Intel SSE/SSSE3 intrinsics to
-    # VSX. The patched SkTypes.h auto-detects this (SK_CPU_SSE_LEVEL_SSSE3
-    # gets defined when __POWER8_VECTOR__ is on and tmmintrin.h is
-    # includable). The -mcpu=power9 baseline is set globally via the
-    # mozconfig CFLAGS/CXXFLAGS — no per-file CPU flag needed here.
-    skia_ppc64_flags = ['-Dskvx=skvx_ssse3', '-DNO_WARN_X86_INTRINSICS']
-    SOURCES['skia/src/core/SkBitmapProcState_opts_ssse3.cpp'].flags += skia_ppc64_flags
-    SOURCES['skia/src/core/SkBlitMask_opts_ssse3.cpp'].flags += skia_ppc64_flags
-    SOURCES['skia/src/core/SkSwizzler_opts_ssse3.cpp'].flags += ['-Dskvx=skvx_ssse3']
-
     # Native VSX dispatch tiers. Each tier compiles with its own ISA
     # baseline so the binary remains runnable on the corresponding silicon
     # generation (POWER8 / POWER9 / POWER10) regardless of the global
-    # mozconfig -mcpu= choice. Bodies are stubs today; native kernels
-    # land in later phases.
+    # mozconfig -mcpu= choice. The actual kernel implementations live in
+    # SkSwizzler_opts.inc / SkBitmapProcState_opts.h / SkBlitRow_opts.h /
+    # SkRasterPipeline_opts.h / SkVx.h / SkBlitter_ARGB32.cpp under
+    # SK_CPU_PPC64 + __VSX__ gates.
     SOURCES += [
         'skia/src/opts/SkOpts_vsx.cpp',
         'skia/src/opts/SkOpts_vsx_p10.cpp',

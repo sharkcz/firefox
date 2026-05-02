@@ -118,6 +118,16 @@ using NoCtx = const void*;
 #elif defined(SKRP_CPU_NEON)
     #include <arm_neon.h>
 #elif defined(SKRP_CPU_VSX)
+    // The SKRP_CPU_VSX block below has SSE-style _mm_*-using load2/store2
+    // helpers (lines ~302-403) that reach for emmintrin.h via GCC's PPC
+    // ppc_wrappers headers. Define NO_WARN_X86_INTRINSICS locally so the
+    // include succeeds even after Phase 5 retires the global definition
+    // in SkTypes.h. Replacing those _mm_* helpers with native vec_* is
+    // tracked as a Phase 6 follow-up; until then, this preserves the
+    // wrapper-shim's translation for that one block only.
+    #ifndef NO_WARN_X86_INTRINSICS
+        #define NO_WARN_X86_INTRINSICS
+    #endif
     #include <emmintrin.h>
 #elif defined(SKRP_CPU_LASX)
     #include <lasxintrin.h>
