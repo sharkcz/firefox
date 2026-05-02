@@ -626,6 +626,20 @@ if CONFIG['TARGET_CPU'] == 'ppc64':
     SOURCES['skia/src/core/SkBlitMask_opts_ssse3.cpp'].flags += skia_ppc64_flags
     SOURCES['skia/src/core/SkSwizzler_opts_ssse3.cpp'].flags += ['-Dskvx=skvx_ssse3']
 
+    # Native VSX dispatch tiers. Each tier compiles with its own ISA
+    # baseline so the binary remains runnable on the corresponding silicon
+    # generation (POWER8 / POWER9 / POWER10) regardless of the global
+    # mozconfig -mcpu= choice. Bodies are stubs today; native kernels
+    # land in later phases.
+    SOURCES += [
+        'skia/src/opts/SkOpts_vsx.cpp',
+        'skia/src/opts/SkOpts_vsx_p10.cpp',
+        'skia/src/opts/SkOpts_vsx_p9.cpp',
+    ]
+    SOURCES['skia/src/opts/SkOpts_vsx.cpp'].flags += skia_opt_flags + ['-mcpu=power8']
+    SOURCES['skia/src/opts/SkOpts_vsx_p9.cpp'].flags += skia_opt_flags + ['-mcpu=power9']
+    SOURCES['skia/src/opts/SkOpts_vsx_p10.cpp'].flags += skia_opt_flags + ['-mcpu=power10']
+
 DEFINES['MOZ_SKIA'] = True
 
 DEFINES['SKIA_IMPLEMENTATION'] = 1

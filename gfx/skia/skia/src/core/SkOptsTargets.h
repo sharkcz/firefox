@@ -15,4 +15,8 @@
 
 #define SK_OPTS_TARGET_LASX    0x08
 
+#define SK_OPTS_TARGET_VSX     0x10
+#define SK_OPTS_TARGET_VSX_3_0 0x20
+#define SK_OPTS_TARGET_VSX_3_1 0x40
+
 #endif

@@ -83,6 +83,20 @@
 
         return features;
     }
+#elif defined(SK_CPU_PPC64) && defined(__linux__)
+    #include <sys/auxv.h>
+    #include <asm/cputable.h>  // PPC_FEATURE_HAS_VSX, PPC_FEATURE2_ARCH_3_*
+    // VSX baseline lives in AT_HWCAP (PPC_FEATURE_HAS_VSX, P7+).
+    // ARCH_3_0 (POWER9) and ARCH_3_1 (POWER10) live in AT_HWCAP2.
+    static uint32_t read_cpu_features() {
+        uint32_t features = 0;
+        unsigned long h1 = getauxval(AT_HWCAP);
+        unsigned long h2 = getauxval(AT_HWCAP2);
+        if (h1 & PPC_FEATURE_HAS_VSX)    { features |= SkCpu::VSX; }
+        if (h2 & PPC_FEATURE2_ARCH_3_00) { features |= SkCpu::VSX_3_0; }
+        if (h2 & PPC_FEATURE2_ARCH_3_1)  { features |= SkCpu::VSX_3_1; }
+        return features;
+    }
 #else
     static uint32_t read_cpu_features() {
         return 0;

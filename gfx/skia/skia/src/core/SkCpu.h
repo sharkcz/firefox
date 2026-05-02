@@ -49,6 +49,14 @@ struct SkCpu {
         LOONGARCH_ASX = 1 << 1,
     };
 
+    // PPC64 / Power feature bits. VSX is the POWER7+ baseline; VSX_3_0
+    // gates POWER9 (ISA 3.0) ops; VSX_3_1 gates POWER10 (ISA 3.1) ops.
+    enum {
+        VSX     = 1 << 0,
+        VSX_3_0 = 1 << 1,
+        VSX_3_1 = 1 << 2,
+    };
+
     static void CacheRuntimeFeatures();
     static bool Supports(uint32_t);
 private:
@@ -109,6 +117,21 @@ inline bool SkCpu::Supports(uint32_t mask) {
     features |= LOONGARCH_ASX;
     #endif
 
+#endif
+    // PPC64 native VSX feature short-circuit. Gated on _ARCH_PWR{8,9,10}
+    // (not __POWER{8,9,10}_VECTOR__) because GCC defines _ARCH_PWR10 for
+    // -mcpu=power10 but not __POWER10_VECTOR__; using the latter family
+    // would silently disable the P10 short-circuit on GCC builds.
+#if defined(SK_CPU_PPC64)
+    #if defined(_ARCH_PWR8)
+    features |= VSX;
+    #endif
+    #if defined(_ARCH_PWR9)
+    features |= VSX_3_0;
+    #endif
+    #if defined(_ARCH_PWR10)
+    features |= VSX_3_1;
+    #endif
 #endif
     return (features & mask) == mask;
 }

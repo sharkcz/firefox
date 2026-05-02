@@ -47,6 +47,9 @@ namespace SkOpts {
     void Init_hsw();
     void Init_skx();
     void Init_lasx();
+    void Init_vsx();
+    void Init_vsx_p9();
+    void Init_vsx_p10();
 
     static bool init() {
     #if defined(SK_ENABLE_OPTIMIZE_SIZE)
@@ -63,6 +66,17 @@ namespace SkOpts {
     #elif defined(SK_CPU_LOONGARCH)
         #if SK_CPU_LSX_LEVEL < SK_CPU_LSX_LEVEL_LASX
             if (SkCpu::Supports(SkCpu::LOONGARCH_ASX)) { Init_lasx(); }
+        #endif
+
+    #elif defined(SK_CPU_PPC64)
+        #if !defined(_ARCH_PWR8)
+            if (SkCpu::Supports(SkCpu::VSX))     { Init_vsx();     }
+        #endif
+        #if !defined(_ARCH_PWR9)
+            if (SkCpu::Supports(SkCpu::VSX_3_0)) { Init_vsx_p9();  }
+        #endif
+        #if !defined(_ARCH_PWR10)
+            if (SkCpu::Supports(SkCpu::VSX_3_1)) { Init_vsx_p10(); }
         #endif
     #endif
         return true;
