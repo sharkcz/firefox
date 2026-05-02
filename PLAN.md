@@ -32,7 +32,7 @@
 
 The P10 column matches real-P10 silicon detection (real `hwcap2` sets both ARCH_3_00 and ARCH_3_1). Sim-only known-slow tests (`wasm/atomicity.js`, `wasm/ppc64-compare-select-bench.js`) are now properly skipped — the former joined the existing simulator-skip list (parallel to arm/arm64/mips64/riscv64/loong64); the latter had a malformed `skip:` directive (the runner only recognises `skip-if`) so it was actually being executed and timing out.
 
-**Browser (POWER9):** JetStream 3.0 browser = 37.05 pts. SM-shell JetStream = 36.82 pts (P9) / 35.50 pts (P8 forced). The ~3.6 % gap is the `min/maxDouble` fallback, rem/mod fallback, and a few P8-slower SIMD paths. Speedometer 3.1, Google Maps, Google Earth all run to completion.
+**Browser (POWER9):** Speedometer 4 (4.0.0-alpha, `main`) headless: P9 = 24.9 ± 0.64 pts, P9 with `MOZ_PPC64_FORCE_POWER8=1` = 24.7 ± 0.47 pts (~0.8 % gap, within noise — DOM/layout/GC/paint dominate, so P9-only JIT opcodes have very little surface area on browser workloads), P10 = 26.5 ± 0.66 pts (~6 % faster than P9, mostly because `-mcpu=native` flowed into the C++ side too). Google Maps, Google Earth all run to completion.
 
 All five originally-failing PPC64-P9-dbgopt tests under `--jitflags=all` are fixed (three distinct root causes — pool-flush displacement hazard, OOM-clustered in-place patch overflow, and a wasm-frame-iter pool-flush window). See `feedback_dbgopt_preexisting_flakes.md` for symptom fingerprints + the cross-cutting audit checklist; commits `d6248beadc3a`, `a3ecac304fcb`, `366dffd353ec`, `f46c237eaf60` carry the fixes.
 
@@ -44,7 +44,7 @@ All five originally-failing PPC64-P9-dbgopt tests under `--jitflags=all` are fix
 
 ## Open Opportunities
 
-Correctness items: none outstanding. All five originally-failing PPC64-P9-dbgopt tests are now fixed. Items below are performance, code hygiene, validation infrastructure, or external blockers.
+Correctness items: **one outstanding** (wasm Ion crash on grantkot.com/poly — see Truly open #6). All five originally-failing PPC64-P9-dbgopt tests are still fixed; the new item is a real-world page that exercises a wasm Ion codegen path our test matrix doesn't cover. Other items below are performance, code hygiene, validation infrastructure, or external blockers.
 
 ### Defensive NYI defaults (not real gaps)
 
@@ -66,6 +66,30 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
 3. **Upstream submission** — squash commits into reviewable patch series.
 4. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
 5. **POWER9 vector FP16 paths** — scalar `xscvdphp`/`xscvhpdp` shipped (commit `771f4502ccdd`); vector `xvcvsphp`/`xvcvhpsp` still unused. Wasm SIMD has no FP16 ops today; revisit if/when the spec adds them.
+
+6. **Wasm Ion compile-time assertion on grantkot.com/poly (real-world repro reduced to SM-shell, 2026-05-02).** Loading `https://grantkot.com/poly/` (Emscripten-built ~17 KB wasm physics demo — module exports include `add_blob`, `update_blobs`, `collide_poly_apothem`, `set_room_size`) reliably kills the content process. Diagnosis path: full mirror + bisect → wasm-only repro under SM shell.
+
+   **Reduced to SM-shell on P9** (`/tmp/poly-mirror/` is a self-contained checkout of the page + 17 KB `poly-DWuexndN.wasm`):
+
+   ```sh
+   ~/Work/firefox/obj-sm-dbgopt/dist/bin/js --wasm-compiler=optimizing -e '
+     const buf = os.file.readFile("/tmp/poly-mirror/assets/poly-DWuexndN.wasm", "binary");
+     new WebAssembly.Module(buf);
+   '
+   # → Assertion failure: !isTrivial(), at js/src/jit/LIR.h:1210
+   ```
+
+   Also repros under `--wasm-compiler=optimizing` only; **does not** repro with `--wasm-compiler=baseline`. `MOZ_PPC64_FORCE_POWER8=1` also crashes, so it is not a P9-only-opcode issue — the failing path is P8-compatible Ion-wasm codegen.
+
+   **The bug:** `LBlock::label()` at `js/src/jit/LIR.h:1210` asserts `!isTrivial()` (a "trivial" block is a `Goto`-only block that is not a loop header — these should be collapsed by branch folding before codegen tries to take their label). Something in the wasm Ion lowering pipeline is asking for the label of such a block, meaning either (a) a lowering pass synthesises a trivial block and forgets to fold it, or (b) the ppc64 backend's `LIRGeneratorPPC64` / `MoveEmitter-ppc64` emits a branch to a block that becomes trivial after lowering. The wasm IR layer is shared with all backends, but if the assertion is ppc64-specific it points at (b); if other backends (LA64/ARM64/x86) hit the same assertion it points at (a).
+
+   **Workaround for users:** `javascript.options.wasm_optimizingjit=false` in `about:config` (forces wasm baseline) — confirmed to make grantkot.com/poly load.
+
+   **Cross-arch results** (ARM64 host `tle@192.168.64.3`, 2026-05-02): native ARM64 dbgopt (`obj-sm-dbgopt`, `--enable-debug --enable-optimize`) and ARM64 debug-only (`obj-aarch64-unknown-linux-gnu`, `--enable-debug --disable-optimize`) both compile the same wasm cleanly — `MOZ_ASSERT(!isTrivial())` does NOT fire in either. So the **bug is not in the generic Ion-wasm IR layer** — it's in the **ppc64 backend's Lowering / LIRGenerator path**. The ppc64 simulator on ARM64 (`obj-sim-ppc64`) also compiles OK, but that mozconfig has neither `--enable-debug` nor the assertion machinery, so it's an inconclusive negative — release builds happily emit code for trivial blocks.
+
+   **Next steps:** (a) rebuild `obj-sim-ppc64` with `--enable-debug` to put the assertion in scope and confirm the bug reproduces under sim+ppc64-backend (the LIR layer is upstream of the assembler, so this should mirror real silicon — if it diverges, that is itself a sim-vs-silicon bug worth filing). (b) `wasm-reduce` from binaryen with predicate `--wasm-compiler=baseline succeeds; --wasm-compiler=optimizing asserts at LIR.h:1210` to shrink the 17 KB module — run the predicate on the P9 box with `obj-sm-dbgopt` for the assertion to be live. (c) Once minimal, drop into gdb at LIR.h:1210 on the P9 box to inspect the LBlock's predecessors, the surrounding MIR (`mir()->id()`, `mir()->begin()/end()`), and which LIRGenerator visitor produced this block. Treat the same way as the argon2 postmortem (PLAN.md "Detecting Ion-only miscompiles") — start with the differential predicate, label by evidence, audit the full aliasing matrix once a candidate visitor is found.
+
+   **Local repro mirror** (P9): `/tmp/poly-mirror/` (index.html + assets/ + 17 KB poly-DWuexndN.wasm) — fully self-contained, served via `python3 -m http.server`. The wasm-only SM-shell repro above uses the same 17 KB blob and skips the DOM/JS-shim layer entirely.
 
 6. **POWER10 opcode adoption to shrink hot sequences.** Currently wired: `paddi`, `pld`, `plxv`, `plfd`, `plfs`, `setbc`, `setbcr`, `vextract{b,h,w,d}m`. Identified candidates (each saves ≥ 1 insn per call, gated under `HasPOWER10()`):
 
@@ -159,9 +183,158 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
   proceeds and hits a separate `gmake [package] Error 2` (different
   problem); or (b) `mv ~/.mozbuild/srcdirs/firefox-*/_virtualenvs/mach/lib/python*/site-packages/glean{,.disabled}`
   so `importlib.util.find_spec("glean") is None` and `init_telemetry`
-  falls back to `NoopTelemetry`. Right fix is upstream
-  (`mozilla/glean`) — file with the backtrace + the observation that the
-  String corruption only manifests in mach's full flow.
+  falls back to `NoopTelemetry`. **(b) is the recommended workaround —
+  confirmed on P9 2026-05-02 to run end-to-end in ~26 s and produce a
+  clean `firefox-152.0a1.en-US.linux-powerpc64le.tar.xz` in
+  `obj-ff-ppc64/dist/`. Apply once per host across every Python venv
+  variant the box has bootstrapped under
+  `~/.mozbuild/srcdirs/firefox-*/_virtualenvs/mach/lib/python*/site-packages/`
+  — multiple venvs (one per srcdir hash, one per Python minor) coexist
+  and each needs the rename or telemetry will reactivate.** Right fix
+  is upstream (`mozilla/glean`) — file with the backtrace + the
+  observation that the String corruption only manifests in mach's
+  full flow.
+
+- **Skia ppc64le has no SIMD; Fedora's chromium has a 701-line patch that
+  enables SSE→VSX shim paths.** Firefox's `gfx/skia/skia/` ships with no
+  ppc64 SIMD: the `_ssse3.cpp` opt files all start with `#if defined(SK_CPU_X86)`
+  guards and compile to empty TUs on ppc64. Compare to the LoongArch64
+  block in `gfx/skia/moz.build` which adds `_lasx.cpp` siblings and
+  `-mlasx`. Fedora's `skia-vsx-instructions.patch` (in `src.fedoraproject.org/rpms/chromium`,
+  applied as `Patch396` in `chromium.spec` for ppc64le) takes a different
+  tack: rather than writing native VSX `.cpp` files, it adds
+  `defined(SK_CPU_PPC64)` to the `#if` guards so the existing
+  `_ssse3.cpp` files compile on ppc64, and relies on GCC's and Clang's
+  `<tmmintrin.h>` SSE→VSX wrapper headers to translate the Intel
+  intrinsics to VSX. The patch lands cleanly on Firefox-151's Skia
+  (Chromium-144's Skia and Firefox-151's Skia are close enough that
+  `git apply -p0` succeeded with no conflicts on 15 source files).
+  **Caveats encountered porting this to Firefox** (all gated narrowly
+  to avoid touching x86 builds):
+  - `src/opts/SkOpts_SetTarget.h` has `#pragma GCC target("sse2,ssse3")`
+    which is rejected on ppc64; gated to x86 only via
+    `defined(__i386__) || defined(__x86_64__)`.
+  - The 275-line `SkRasterPipeline_opts.h` VSX-native block uses
+    `__attribute__((ext_vector_type(N)))` (Clang-only). Gated to
+    `__clang__`; GCC builds fall through to the SSSE3-via-wrapper path.
+  - Same Clang-only pattern in `src/opts/SkSwizzler_opts.inc`'s VSX
+    block — `static_cast<float>(vec_int)` broadcast — gated identically.
+  - `gfx/skia/moz.build` got a `if CONFIG['TARGET_CPU'] == 'ppc64':`
+    delta adding `-Dskvx=skvx_ssse3 -DNO_WARN_X86_INTRINSICS` to the
+    three SSSE3 sources. `-mcpu=power9` is set globally via the host
+    mozconfig (defines `__POWER8_VECTOR__`, which the patched `SkTypes.h`
+    uses to enable `SK_CPU_SSE_LEVEL_SSSE3`).
+  **Empirical impact (P9, Speedometer 4 / `main`):** the patch works —
+  `SkARGB32_Opaque_Blitter::blitAntiH2` was the single hottest leaf in
+  the content process at 2.71 % self-time pre-patch; post-patch it is
+  **gone from the top 20** (must be < 0.30 %). However the **Speedometer
+  *score* did not move** (24.9 ± 0.91 vs the pre-patch 24.9 ± 0.64).
+  Reason: Skia rendering wasn't on Speedometer's critical path — DOM
+  / Stylo / GC / allocator-mutex traffic is. The relative percentages
+  of the *remaining* hot leaves (Stylo's `RuleNode::drop_without_free_list`
+  rose from 1.33 % to 2.11 %) went up precisely because Skia time was
+  removed from the denominator. Skia-heavy real-world workloads (canvas
+  demos, rich scrolling, image-heavy pages) should benefit; Speedometer
+  is the wrong probe for this win. **P10 status:** the same patch + the
+  `-mcpu=power10` mozconfig produces a binary that segfaults at startup
+  (`pc=0x7fffffffe080`, top-of-stack indirect branch). P9 works, P10
+  doesn't, so the trigger is some interaction of `-mcpu=power10` with
+  the Skia VSX shim or the Rust-release flip — needs bisection on P10.
+  Defer until P10 segfault is root-caused.
+
+  **Upstream PR plan (Google Skia).** The vendor copy carries this patch
+  until upstream lands an equivalent. Plan for lodging a change with
+  Google:
+
+  - **Repo / review system.** Skia uses Gerrit, not GitHub PRs. Submissions
+    go through `https://skia-review.googlesource.com/` against
+    `https://skia.googlesource.com/skia` (the Mozilla `gfx/skia/skia/`
+    tree is a vendored snapshot of this). The mirror at
+    `https://github.com/google/skia` is read-only.
+  - **Required steps before pushing:**
+    1. Sign the Google CLA (individual or corporate) at
+       `https://cla.developers.google.com/`. Without it Gerrit auto-rejects.
+    2. Install `depot_tools` (`fetch skia` workflow) and configure
+       `git-cl` to talk to skia-review.
+    3. Re-test the patch on a fresh checkout of Skia trunk — the
+       `Patch396` source we backported here is against a Chromium-144-era
+       Skia, and Skia HEAD has moved on (in particular the `SkOpts`
+       framework keeps churning; new `_neon.cpp` siblings have been added
+       on the ARM side that we'd want a `_vsx.cpp` parallel for).
+  - **Patch shape upstream prefers** (based on existing `_lasx`/`_lsx`
+    LoongArch landings that are the closest precedent — Loongson worked
+    with Skia maintainers in 2021-2023):
+    - Native `_vsx.cpp` siblings to each `_ssse3.cpp` / `_neon.cpp`
+      using `<altivec.h>` `vec_*` intrinsics. Upstream prefers explicit
+      VSX over the `<*intrin.h>` SSE→VSX wrapper approach because the
+      wrapper emits suboptimal code in non-trivial cases (the wrapper
+      is a translation layer, not a peephole optimiser).
+    - The `SkRasterPipeline_opts.h` VSX block we have *is* native VSX
+      via clang's `ext_vector_type` — a good starting point.
+    - `SkOpts.cpp` runtime dispatch via `SkCpu::Supports(SkCpu::VSX)`
+      mirroring the SSE3/SSSE3/SSE4.1 dispatch — a compile-time PPC64
+      fallback to scalar is also acceptable.
+  - **Likely bikeshed points** (worth front-loading in the CL description):
+    - Native `_vsx.cpp` vs. wrapper-headers approach (Fedora went wrapper;
+      LoongArch went native; upstream will likely push for native).
+    - `__POWER8_VECTOR__` vs. `__VSX__` vs. `_ARCH_PWR8` as the gate
+      macro (we use `__POWER8_VECTOR__`, which is the most portable
+      across compilers).
+    - The Clang-only `ext_vector_type` block in
+      `SkRasterPipeline_opts.h` — upstream will probably ask for a GCC
+      equivalent using `__attribute__((vector_size))` so the fast path
+      isn't compiler-locked.
+    - `SkBlitter_ARGB32.cpp` PPC64 hook — small enough that upstream
+      may ask why it's needed at all if the SSSE3 tier covers blitAntiH2.
+  - **Effort estimate.** ~1-2 weeks single-engineer to (a) re-port to
+    Skia HEAD with native `_vsx.cpp` files, (b) write the runtime
+    dispatch + tests in Skia's gtest framework (`bench/SkVxBench.cpp`
+    et al.), (c) iterate review feedback. Multiplier of 2-3× if working
+    through Google's CLA process for the first time.
+  - **Reviewer ask.** `mtklein@google.com` is the historical SkOpts
+    reviewer; `jvanverth@google.com` and the `skia-team@` mailing list
+    field PPC64-shaped questions. The LoongArch landing (CL 622197 on
+    skia-review) is the most useful precedent to cite — same tree
+    structure, same dispatch shape, same reviewer set.
+  - **Status.** Not started. **Owner:** TBD. Tracked here so that when
+    bandwidth opens up, the next person picks this up rather than
+    re-discovering the plan. Any volunteer should also coordinate with
+    Raptor Engineering (original patch authors) — they may already have
+    upstream conversations or signed CLAs in place.
+
+- **`-Wl,--undefined-version` is a footgun, not a fix.** Lld 17+ defaults
+  to erroring on undefined symbols in version scripts (was
+  `--no-undefined-version` previously). When LTO is on and library code
+  is dropped that the version script declares (saw this with libgkcodecs
+  / `aom_codec_av1_cx`), the link fails. Adding `-Wl,--undefined-version`
+  to LDFLAGS makes the link succeed — but it ALSO silently drops
+  legitimate symbols that the version script declares but the LTO step
+  removed. We hit this with `nspr_use_zone_allocator` (defined with
+  `NS_VISIBILITY_DEFAULT` in `nsAppRunner.cpp`, but absent from the
+  resulting `libxul.so`). The right response when you see "version
+  script assignment failed: symbol not defined" is to figure out *why*
+  the symbol vanished — usually LTO + `-fvisibility=hidden` is the
+  cause. Drop LTO or fix visibility; do not blanket-allow with
+  `--undefined-version`. The corollary: if a fix mysteriously stops
+  working after enabling LTO, look for `--undefined-version` in
+  LDFLAGS first.
+
+- **Headless Firefox doesn't exit when content `window.close()` closes
+  the last window.** Diagnostic dumps placed around the call confirm:
+  `window.close()` returns normally and the document is unloaded
+  (post-close `setTimeout` callbacks on the same document do not fire),
+  but the Firefox process stays alive for >4 minutes after
+  last-window-close. Reproduces on PPC64 with `dom.allow_scripts_to_close_windows=true`
+  set in the profile's `user.js`. Likely cause is a background service
+  keeping `nsAppStartup` alive past the "exit when last window closes"
+  trigger — `BackupService` is a candidate (its `PathUtils does not
+  support empty paths` error fires every run with a fresh temp profile,
+  suggesting an idle worker that never quiesces). Cross-platform repro
+  is the next step before filing — try the same instrumented hook +
+  `--headless` on a Mac/Linux x86 build and confirm the same
+  `still alive 10s` outcome. Until then, the Speedometer harness
+  uses a host-side watchdog (marker → 3 s grace → SIGTERM) and explicitly
+  does NOT call `window.close()` from the page.
 
 ### Investigated and closed
 
@@ -404,6 +577,10 @@ export CXXFLAGS="${CXXFLAGS} -mcpu=native -mtune=native"
 
 ### Mozconfig (full Firefox)
 
+The full-Firefox mozconfig is split across a common base and per-host deltas. Both boxes pin `-mcpu=$silicon` (not `-mtune=`) so the C++ side actually emits ISA-specific instructions; both enable LTO; both strip debug symbols. The deltas are dictated by the host's RAM/swap profile, not by the silicon ISA — the JIT-side runtime detection via `getauxval(AT_HWCAP2)` handles POWER8/9/10 dispatch independently of these C++ codegen flags.
+
+**Common base** (the lines below are present on both P9 and P10 hosts):
+
 ```
 mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-ff-ppc64
 mk_add_options AUTOCONF=/usr/bin/autoconf
@@ -419,14 +596,54 @@ ac_add_options --with-ccache
 ac_add_options --with-libclang-path=/usr/lib64
 ac_add_options --without-wasm-sandboxed-libraries
 ac_add_options --enable-linker=lld
-# Auto-tune to the build host's silicon. Override with -mcpu=power8
-# -mtune=power9 if you need a binary that runs on older PPC64 silicon
-# (the JIT-side runtime detection via getauxval(AT_HWCAP2) handles the
-# POWER8/9/10 dispatch independently; this flag only affects the C++
-# side's ISA target).
-export CFLAGS="${CFLAGS} -mcpu=native -mtune=native"
-export CXXFLAGS="${CXXFLAGS} -mcpu=native -mtune=native"
+ac_add_options --enable-lto
+ac_add_options --disable-debug-symbols
 ```
+
+Why each non-obvious option:
+- **`-mcpu=$silicon` (not `-mtune=`)** — `-mtune=X` only schedules for X but emits baseline ppc64le code. `-mcpu=X` is what actually emits ISA-specific instructions (`paddi`/`pld`/`vextract*m` on P10; `cnttzd`/`xxbrd`/`xs{min,max}jdp`/`mcrxrx`/`addpcis` on P9). Speedometer 4 is dominated by C++/Rust paths in libxul/Skia/jemalloc/Stylo (top hot leaves at ≥1.3 % self-time include `SkARGB32_Opaque_Blitter`, `pthread_mutex_lock` from `arena_dalloc`, and `RuleNode::drop_without_free_list`); none of these are JIT-emitted, so C++ codegen quality is the lever that moves the needle.
+- **`--enable-lto`** — cross-TU inlining shrinks the call frequency into hot allocator/mutex paths and lets GCC dead-code-eliminate across libxul. ~6 % Speedometer gain on P10 vs the previous `-mtune=` + no-LTO configuration.
+- **`--disable-debug-symbols`** — `--disable-debug` (above) only switches off debug *builds*; release Firefox still compiles with `-g` by default and drags ~5–8 GiB of debug data into the libxul link. Off here to keep the link memory tractable on smaller hosts.
+- **`--enable-linker=lld`** — gold is unsupported on ppc64le (historically buggy); BFD works but is materially slower. lld is the practical default.
+- **`--without-wasm-sandboxed-libraries`** — wasm-sandboxed libraries (`expat` etc.) require RLBox/wasm2c plumbing; not yet wired for ppc64le and unrelated to the JIT.
+
+**Per-host deltas:**
+
+```
+# P9 box (tle@192.168.1.247) — 32 cores, 64 GiB RAM
+export CFLAGS="${CFLAGS} -mcpu=power9"
+export CXXFLAGS="${CXXFLAGS} -mcpu=power9"
+export LDFLAGS="${LDFLAGS} -Wl,--threads=20"
+mk_add_options MOZ_PGO=                    # explicit no-PGO (left over from earlier PGO experiments)
+```
+
+```
+# P10 box (power10 SSH alias, firefoxjit1.novalocal) — ~15 GiB RAM, btrfs root
+export CFLAGS="${CFLAGS} -mcpu=power10"
+export CXXFLAGS="${CXXFLAGS} -mcpu=power10"
+export LDFLAGS="${LDFLAGS} -Wl,--threads=2"
+export NODEJS=$HOME/.local/node/node-v22.13.1-linux-ppc64le/bin/node
+```
+
+Why the deltas differ:
+- **`-mcpu=power9` vs `-mcpu=power10`** — match the silicon. The resulting binary is silicon-specific (P10 binary uses `paddi`/`plxv`/`vextract*m` etc., which trap on P9). That's intentional; this is the per-host build.
+- **`-Wl,--threads=20` (P9) vs `-Wl,--threads=2` (P10)** — lld defaults to one thread per core, and at default parallelism the libxul link saturates the box. P9 (32 cores, 64 GiB) caps at 20 to keep the box SSH-reachable during the link (matches the `-j20` cap on `./mach build` for the same reason). P10 (~15 GiB RAM) needs a much harder cap because the LTO link OOM-kills at default parallelism — the kernel logged `total-vm:24 GiB / file-rss:11 GiB` before each kill, and only `--threads=2` keeps the per-thread working-set explosion within budget.
+- **`NODEJS=…` on P10** — the system node is too old; the build needs a local install. P9's distro node is fine.
+- **`MOZ_PGO=` on P9** — explicit no-PGO; legacy from earlier PGO experiments. Harmless to keep; not required.
+
+**P10-only host setup — disk swap.** zram (the Fedora default) is RAM-backed compressed swap and does not actually relieve memory pressure under an LTO link. Add a real disk-backed swapfile before the first build:
+
+```sh
+# btrfs root needs nocow on the swapfile; the canonical recipe is:
+sudo btrfs filesystem mkswapfile -s 24g /swapfile
+# btrfs's mkswapfile picks 4K page size, but ppc64le is 64K — so reinit:
+sudo mkswap /swapfile         # uses the system's getconf PAGE_SIZE
+sudo swapon /swapfile
+# Demote zram so the kernel prefers disk for the link spike:
+sudo swapoff /dev/zram0 && sudo swapon -p 10 /dev/zram0
+```
+
+The two btrfs/page-size gotchas above ate ~10 minutes the first time — see `feedback_btrfs_swapfile.md`.
 
 ### Building and testing
 
@@ -454,7 +671,7 @@ MOZ_PPC64_FORCE_POWER8=1 python3 js/src/jit-test/jit_test.py $JS --jitflags=none
 
 ### Argon2-wasm smoke test
 
-JetStream 3's argon2-wasm was a pre-existing Ion-only miscompile (fixed, commit `03a42ebec3`). Infrastructure at `/tmp/JetStream_argon2/` and `/tmp/test_argon2_ref.js` on the PPC64 box is still useful as a smoke test whenever SIMD work lands — compares the raw 24-byte hash to the Python `argon2-cffi` reference `60c920340f5dbf67...` and prints `CORRECT` or `MISCOMPILED`. Use the `_ref.js` variant; the original's self-verify hid single-tier miscompiles.
+argon2-wasm was a pre-existing Ion-only miscompile (fixed, commit `03a42ebec3`). Infrastructure at `/tmp/argon2/` and `/tmp/test_argon2_ref.js` on the PPC64 box is still useful as a smoke test whenever SIMD work lands — compares the raw 24-byte hash to the Python `argon2-cffi` reference `60c920340f5dbf67...` and prints `CORRECT` or `MISCOMPILED`. Use the `_ref.js` variant; the original's self-verify hid single-tier miscompiles.
 
 ### Headless Speedometer benchmarking
 
@@ -475,27 +692,39 @@ Speedometer 4 is a browser-only benchmark — it requires DOM, ES modules, fetch
        const conf  = document.getElementById("confidence-number").textContent;
        dump(`\n###SPEEDOMETER_SCORE: ${score} ${conf}###\n`);
        console.log(`###SPEEDOMETER_SCORE: ${score} ${conf}###`);
-       setTimeout(() => window.close(), 500);
    });
    </script>
    ```
 
-   The runner emits `SpeedometerDone` when iteration loop finishes; `dump()` writes to stderr from the page context; `window.close()` makes Firefox exit cleanly so we can collect logs.
+   The runner emits `SpeedometerDone` when iteration loop finishes; `dump()` writes to stderr from the page context. The hook only surfaces the score — process termination is handled host-side by the watchdog below (see "Why the hook doesn't close Firefox").
 
-**Run:**
+**Run:** the watchdog tails the log for the marker, then SIGTERMs Firefox after a short grace.
 
 ```sh
-# 1. Local HTTP server (Speedometer 4 needs http://, not file://)
-cd ~/Work/speedometer && python3 -m http.server 8765 > /tmp/sm-http.log 2>&1 &
-
-# 2. Headless Firefox with auto-run params
+cd ~/Work/speedometer
+nohup python3 -m http.server 8765 > /tmp/sm-http.log 2>&1 &
+HTTP_PID=$!
+sleep 2
 rm -rf /tmp/ff-sm-prof && mkdir /tmp/ff-sm-prof
+START=$(date +%s)
 ~/Work/firefox/obj-ff-ppc64/dist/bin/firefox --headless --no-remote \
     --profile /tmp/ff-sm-prof \
     'http://localhost:8765/?startAutomatically=true&iterationCount=10' \
-    > /tmp/ff-sm-out.log 2> /tmp/ff-sm-err.log
-
-# 3. Collect the score
+    > /tmp/ff-sm-out.log 2> /tmp/ff-sm-err.log &
+FF_PID=$!
+DEADLINE=$((START + 1800))   # 30 min hard cap for a 10-iter run
+while [ $(date +%s) -lt $DEADLINE ]; do
+    kill -0 $FF_PID 2>/dev/null || { echo "firefox exited on its own"; break; }
+    if grep -q SPEEDOMETER_SCORE /tmp/ff-sm-out.log /tmp/ff-sm-err.log 2>/dev/null; then
+        sleep 3
+        kill -TERM $FF_PID 2>/dev/null
+        for j in 1 2 3 4 5; do sleep 1; kill -0 $FF_PID 2>/dev/null || break; done
+        kill -KILL $FF_PID 2>/dev/null
+        break
+    fi
+    sleep 1
+done
+kill $HTTP_PID 2>/dev/null || true
 grep SPEEDOMETER_SCORE /tmp/ff-sm-err.log /tmp/ff-sm-out.log
 ```
 
@@ -510,10 +739,14 @@ URL params worth knowing:
 **Notes:**
 - The graphics-warning lines (`RenderCompositorSWGL failed mapping default framebuffer`) on stderr are harmless under SW compositing in headless mode. The `SearchSERPTelemetry.sys.mjs` `TypeError`s are also unrelated noise from a non-search context.
 - A fresh `--profile /tmp/...` per run avoids profile-corruption surprises if a prior run got OOM'd or killed.
-- `window.close()` does not actually terminate Firefox cleanly under `--headless` (the score is logged but the process keeps a tracker open). Wrap the run in `timeout 600` (1-iter smoke) or `timeout 1800` (10-iter real run) and treat exit code 124 as success once `SPEEDOMETER_SCORE: ...` appears in the captured stderr/stdout.
-- Baseline (P9, `obj-ff-ppc64`, release build, 2026-05-01, 10 iterations via this harness): **Speedometer 4.0.0-alpha = 24.9 ± 0.64 pts**. Single-iteration smoke from the same setup landed at 23.61 pts.
-- Once the P10 box has `obj-ff-ppc64` built, the same recipe applies — only the host alias changes (`ssh power10 ...` instead of `ssh tle@192.168.1.247 ...`).
-- The PR description's existing P9 numbers (Speedometer 3.1 = 5.69 pts) were taken interactively against an older Speedometer release; the 4-alpha number above is from this headless harness and is reproducible. Different Speedometer versions are NOT directly comparable.
+- Baselines (this harness, `obj-ff-ppc64`, release build, Speedometer 4.0.0-alpha, `main` branch):
+  - **P9** (`tle@192.168.1.247`, 10 iter, 2026-05-01): **24.9 ± 0.64 pts** (1-iter smoke: 23.61).
+  - **P9 with `MOZ_PPC64_FORCE_POWER8=1`** (10 iter, 2026-05-01): **24.7 ± 0.47 pts** — ~0.8 % gap to P9-default, within noise. P9-only JIT opcodes barely move Speedometer because DOM/layout/GC/paint dominate.
+  - **P10** (`power10`, 10 iter, 2026-05-01, with the P10 mozconfig deltas): **26.5 ± 0.66 pts** — ~6 % faster than P9, mostly C++-side wins from `-mcpu=native` flowing into libxul (not JIT opcodes). Wall-clock for the full 10-iter run with the watchdog harness was 104 s (1-iter smoke: 24.88; an earlier 10-iter run with the broken-hook harness landed at 27.9 ± 0.97, within run-to-run noise).
+- Same recipe across both boxes — only the SSH alias changes (`ssh power10 ...` vs `ssh tle@192.168.1.247 ...`).
+- Speedometer 4-alpha (`main` branch) is the canonical scoring target going forward. WebKit/Speedometer keeps older releases as long-lived branches (`release/2.1`, `release/3.0`, `release/3.1`); they are NOT score-comparable to v4. If you ever need to reproduce a v3.x number, `git checkout release/3.x` in `~/Work/speedometer` first — but for tracking PPC64 progress, stick to v4.
+
+**Why the hook doesn't close Firefox.** Earlier versions of this harness ended the in-page hook with `setTimeout(() => window.close(), 500)`. That doesn't terminate the process under `--headless` even with `dom.allow_scripts_to_close_windows=true` set in the profile's `user.js`. Diagnostic dumps placed around the call confirm the failure mode: `window.close()` returns normally and the document is unloaded (post-close `setTimeout` callbacks scheduled on the same document never fire), but the Firefox **process** stays alive for >4 minutes after last-window-close — likely a background service (BackupService is a candidate; its `PathUtils does not support empty paths` error fires every run with a fresh temp profile) keeps the parent's nsAppStartup alive past the headless "exit when last window closes" trigger. Reproduces on real PPC64 silicon; needs cross-platform repro before it's worth filing upstream — see "Open Opportunities → External (non-JIT) issues affecting PPC64". Until then, the host-side watchdog above is the workaround: marker → 3 s grace → SIGTERM. Firefox honours SIGTERM cleanly, so the run cost is `marker_time + ~4 s`.
 
 ### Verification matrix for codegen changes
 

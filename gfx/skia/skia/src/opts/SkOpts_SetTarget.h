@@ -76,9 +76,9 @@
         #define SK_CPU_SSE_LEVEL SK_CPU_SSE_LEVEL_SSSE3
         #define SK_OPTS_NS ssse3
 
-        #if defined(__clang__)
+        #if defined(__clang__) && (defined(__i386__) || defined(__x86_64__))
             #pragma clang attribute push(__attribute__((target("sse2,ssse3"))), apply_to=function)
-        #elif defined(__GNUC__)
+        #elif defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))
             #pragma GCC push_options
             #pragma GCC target("sse2,ssse3")
         #endif

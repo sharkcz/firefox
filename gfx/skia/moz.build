@@ -614,6 +614,18 @@ if CONFIG['INTEL_ARCHITECTURE']:
     SOURCES['skia/src/opts/SkOpts_hsw.cpp'].flags += skia_hsw_flags
     SOURCES['skia/modules/skcms/src/skcms_TransformHsw.cc'].flags += skia_hsw_flags
 
+if CONFIG['TARGET_CPU'] == 'ppc64':
+    # Reuse Skia's existing SSSE3 codegen on POWER8+ via the GCC/Clang
+    # ppc_wrappers headers that translate Intel SSE/SSSE3 intrinsics to
+    # VSX. The patched SkTypes.h auto-detects this (SK_CPU_SSE_LEVEL_SSSE3
+    # gets defined when __POWER8_VECTOR__ is on and tmmintrin.h is
+    # includable). The -mcpu=power9 baseline is set globally via the
+    # mozconfig CFLAGS/CXXFLAGS — no per-file CPU flag needed here.
+    skia_ppc64_flags = ['-Dskvx=skvx_ssse3', '-DNO_WARN_X86_INTRINSICS']
+    SOURCES['skia/src/core/SkBitmapProcState_opts_ssse3.cpp'].flags += skia_ppc64_flags
+    SOURCES['skia/src/core/SkBlitMask_opts_ssse3.cpp'].flags += skia_ppc64_flags
+    SOURCES['skia/src/core/SkSwizzler_opts_ssse3.cpp'].flags += ['-Dskvx=skvx_ssse3']
+
 DEFINES['MOZ_SKIA'] = True
 
 DEFINES['SKIA_IMPLEMENTATION'] = 1
