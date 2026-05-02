@@ -65,6 +65,14 @@
     #endif
 #endif
 
+// Native VSX hardware specializations below use AltiVec/VSX intrinsics
+// (vec_sel etc.). Pulled in independently of the wrapper-shim block above
+// so the native path remains valid in upstream Skia where the wrapper-shim
+// is not present.
+#if SKVX_USE_SIMD && defined(SK_CPU_PPC64) && defined(__VSX__)
+    #include <altivec.h>
+#endif
+
 // To avoid ODR violations, all methods must be force-inlined...
 #if defined(_MSC_VER)
     #define SKVX_ALWAYS_INLINE __forceinline
@@ -526,6 +534,14 @@ SINT Vec<N,T> if_then_else(const Vec<N,M<T>>& cond, const Vec<N,T>& t, const Vec
         return sk_bit_cast<Vec<N,T>>(__lsx_vbitsel_v(sk_bit_cast<__m128i>(e),
                                                      sk_bit_cast<__m128i>(t),
                                                      sk_bit_cast<__m128i>(cond)));
+    }
+#endif
+#if SKVX_USE_SIMD && defined(SK_CPU_PPC64) && defined(__VSX__)
+    if constexpr (N*sizeof(T) == 16) {
+        return sk_bit_cast<Vec<N,T>>(
+                vec_sel(sk_bit_cast<__vector unsigned char>(e),
+                        sk_bit_cast<__vector unsigned char>(t),
+                        sk_bit_cast<__vector unsigned char>(cond)));
     }
 #endif
     // Recurse for large vectors to try to hit the specializations above.
