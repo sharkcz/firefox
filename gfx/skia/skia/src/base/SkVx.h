@@ -555,6 +555,16 @@ SINT Vec<N,T> if_then_else(const Vec<N,M<T>>& cond, const Vec<N,T>& t, const Vec
 
 SIT  bool any(const Vec<1,T>& x) { return x.val != 0; }
 SINT bool any(const Vec<N,T>& x) {
+#if SKVX_USE_SIMD && defined(SK_CPU_PPC64) && defined(__VSX__)
+    // PPC64+VSX path takes priority on PPC64. On the wrapper-shim build,
+    // SK_CPU_SSE_LEVEL is defined to SSSE3 and the _mm_movemask_ps SSE branch
+    // below would otherwise preempt this with a slow scalar wrapper-shim
+    // lowering. Native vec_any_ne against a zero splat collapses to a single
+    // vcmpequw./vcmpnew. + CR6-bit extract.
+    if constexpr (N*sizeof(T) == 16) {
+        return vec_any_ne(sk_bit_cast<__vector unsigned int>(x), vec_splats(0u));
+    }
+#endif
     // For any(), the _mm_testz intrinsics are correct and don't require comparing 'x' to 0, so it's
     // lower latency compared to _mm_movemask + _mm_compneq on plain SSE.
 #if SKVX_USE_SIMD && SK_CPU_SSE_LEVEL >= SK_CPU_SSE_LEVEL_AVX2
@@ -607,6 +617,14 @@ SINT bool any(const Vec<N,T>& x) {
 
 SIT  bool all(const Vec<1,T>& x) { return x.val != 0; }
 SINT bool all(const Vec<N,T>& x) {
+#if SKVX_USE_SIMD && defined(SK_CPU_PPC64) && defined(__VSX__)
+    // See any() above for why the PPC64+VSX path is positioned before the SSE
+    // branches: SK_CPU_SSE_LEVEL is defined as SSSE3 on the wrapper-shim build
+    // and the SSE branch would otherwise preempt this with a slow lowering.
+    if constexpr (N*sizeof(T) == 16) {
+        return vec_all_ne(sk_bit_cast<__vector unsigned int>(x), vec_splats(0u));
+    }
+#endif
 // Unlike any(), we have to respect the lane layout, or we'll miss cases where a
 // true lane has a mix of 0 and 1 bits.
 #if SKVX_USE_SIMD && SK_CPU_SSE_LEVEL >= SK_CPU_SSE_LEVEL_SSE1
