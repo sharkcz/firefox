@@ -93,11 +93,29 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
 
 7. **Wasm `RuntimeError: index out of bounds` on grantkot.com/assets/pvfs2d_v2_6.** A second wasm module on the same site faults at runtime (distinct from item #6's compile-time assertion). URL: `https://grantkot.com/assets/pvfs2d_v2_6-CLj2b72K.wasm`, line 26548 — `RuntimeError: index out of bounds`. Different module (PVFS2D positional-Verlet fluid sim, not the `poly` physics demo) and a different failure mode (memory-access trap, not LIR `!isTrivial()`); not yet reduced or root-caused.
 
-   **First-pass investigation (P9, 2026-05-03):** Mirror'd the wasm to `/tmp/pvfs2d-mirror/assets/pvfs2d_v2_6.wasm` (36261 bytes; 4 imports `a.{a,b,c,d}`, 30 exports, all minified). It **compiles cleanly** under both `--wasm-compiler=baseline` and `--wasm-compiler=optimizing` (so this is a pure runtime bug, not a compile-time assertion like #6 was). Instantiated with no-op stub imports + called every export with no args under both compilers — all 30 functions returned without faulting. So the trap is data/state-dependent: it requires the simulation to be running with specific input.
+   **Investigation notes (P9, 2026-05-03):**
 
-   **Blocked on locating the loader page.** The wasm's URL pattern (`/assets/...-<viteHash>.wasm`) and the entirely-minified export names point at a Vite-bundled SPA, but the page that drives this wasm isn't linked from grantkot.com's homepage and isn't at the obvious paths (`/pvfs2d/`, `/pvfs2d_v2_6/`, `/2d/`, `/fluid/` all 404). `grantkot.com/pvfs/` exists but uses pure-JS particle code, not this wasm. No `grantkot` user on github either, so the source isn't readily available. Need either the page URL (probably from the user's original report context) or a manual SM-shell repro that mimics the JS glue's call sequence.
+   *Wasm shape and reachability (cheap probe):* Mirror'd the wasm to `/tmp/pvfs2d-mirror/assets/pvfs2d_v2_6.wasm` (36261 bytes; 4 imports `a.{a,b,c,d}`, 30 exports, all minified). Module compiles cleanly under both `--wasm-compiler=baseline` and `--wasm-compiler=optimizing` (so not a compile-time assertion like #6 was). Instantiated with stub imports + called every export with no args under both compilers — all 30 functions returned without faulting. Trap is data/state-dependent.
 
-   **Next steps when unblocked:** (a) locate the page; mirror it like `/tmp/poly-mirror/`; (b) under gdb at the wasm-trap site, inspect which Ion-emitted bounds-check instruction faulted (memarg + Ion-bounds-check stanza pattern); (c) cross-check on x86 / ARM64 to see if the trap is PPC64-specific (would point to a JIT bug) or universal (would point to a wasm-side bounds error or a JS-side memory.grow / view-detach race).
+   *Page found:* `https://grantkot.com/ll/` ("Liquid Loop" / fluid sim) loads `pvfs2d_v2_7.js` + `pvfs2d_v2_7.wasm` (live; 34284 bytes). User's reported error referenced `/assets/pvfs2d_v2_6-CLj2b72K.wasm` — older Vite-hashed deploy; current site is on v2_7. Mirror at `/tmp/pvfs2d-mirror/` (P9). Trap fires when user drags particles, so the trigger is interactive and probably state-dependent on particle positions near memory-bounds-derived indices.
+
+   *Trapping instruction located:* Byte 26548 (= 0x67B4) of the v2_6 wasm sits inside `func[74] <n>` and is an `i32.load align=4 offset=0`. The address is built via:
+   ```
+     i32x4.extract_lane 0    ; lane 0 of an i32x4 register
+     local.tee 16
+     i32.const 2
+     i32.shl                  ; * 4
+     i32.add                  ; + base pointer (local 19)
+     local.tee 17
+     i32.load 2 0             ; <-- TRAP
+   ```
+   The i32x4 source is the result of an `i32x4.max_s zero / i32x4.min_s upper / i32x4.add` chain following `f32x4.mul` and `f32x4.trunc_sat_f32x4_s`. So a SIMD-derived float→int particle index is being used to index a per-particle-cell array, and one lane's value isn't fully bounded — likely the particle drifted past a grid boundary.
+
+   *v2_7 has the same pattern* at byte 0x6180 (same `i32x4.extract_lane 0 → << 2 → + base → i32.load` shape), so the bug structure is in the source, not specific to v2_6.
+
+   **Most likely diagnosis:** wasm-source-side marginal bounds error in the per-particle grid-cell lookup; the SIMD extract path skips a check that the scalar fast-path would have. Other JS engines (V8, JSC) and other Spider Monkey JIT backends might catch the same trap at the same instruction — needs cross-engine + cross-arch test to confirm.
+
+   **Next steps when re-investigating:** (a) Reproduce on x86/ARM64 Firefox using `https://grantkot.com/ll/` with mouse-drag — if it also faults at the same byte offset, this is a wasm-source bug (file upstream with grantkot). If only PPC64 faults, it's likely a missed bounds-check elision in the PPC64 Ion-wasm lowering. (b) Under gdb on P9, set a watchpoint on the wasm linear-memory base + a known-bad index, drive the simulation, and capture the access pattern at trap time. (c) `wasm-reduce` against the predicate "loading the wasm + a sequence of import-side mouse-event calls eventually traps" — needs a test driver script that mimics the JS glue's mouse-event handlers from `pvfs2d_v2_7.js`.
 
 6. **POWER10 opcode adoption to shrink hot sequences.** Currently wired: `paddi`, `pld`, `plxv`, `plfd`, `plfs`, `setbc`, `setbcr`, `vextract{b,h,w,d}m`. Identified candidates (each saves ≥ 1 insn per call, gated under `HasPOWER10()`):
 
