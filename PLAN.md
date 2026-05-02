@@ -261,12 +261,39 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
   rose from 1.33 % to 2.11 %) went up precisely because Skia time was
   removed from the denominator. Skia-heavy real-world workloads (canvas
   demos, rich scrolling, image-heavy pages) should benefit; Speedometer
-  is the wrong probe for this win. **P10 status:** the same patch + the
-  `-mcpu=power10` mozconfig produces a binary that segfaults at startup
-  (`pc=0x7fffffffe080`, top-of-stack indirect branch). P9 works, P10
-  doesn't, so the trigger is some interaction of `-mcpu=power10` with
-  the Skia VSX shim or the Rust-release flip — needs bisection on P10.
-  Defer until P10 segfault is root-caused.
+  is the wrong probe for this win. **P10 status (root-caused 2026-05-03):**
+  the `-mcpu=power10` libxul.so segfaults at startup with SIGTRAP. The
+  earlier "top-of-stack indirect branch" reading was wrong; backtrace from
+  a fresh coredump shows the crash is `bctr` from
+  `__toc_save_Gecko_StartBulkWriteCString` (libxul+0xbee0fe0) into GCC
+  alignment padding between `nestegg_destroy` and `ne_context_new`
+  (libxul+0x3ccc9a0, all `trap` insns). The stub's `addis r12, r2, -2731 ;
+  addi r12, r12, -10840` computes `0x3ccc9a0` — exactly **`0x10000`
+  (64KB) below** the real `Gecko_StartBulkWriteCString` at `0x3cdc9a0`.
+  Comparing against the adjacent stub `__toc_save_Gecko_SetLengthCString`
+  (which targets correctly) proves the `@ha` of the buggy stub is off
+  by 1: it should be `-2730`, not `-2731`. Sweep of 23 random `__toc_save_*`
+  stubs on the same libxul: **13 of 23 (≈56 %) are off by exactly
+  `-0x10000`**. The pattern that triggers the bug: `(target − r2) &
+  0x8000 ≠ 0` (low halfword's high bit set, i.e. signed `@l` is in the
+  negative half). The textbook PPC64 `R_PPC64_TOC16_HA` formula is
+  `@ha = ((target − r2) + 0x8000) >> 16`; LLD 19.1.7 appears to be
+  computing `@ha = (target − r2) >> 16` for these stubs, producing the
+  off-by-1 whenever the rounding adjustment would carry. Toolchain on
+  the P10 box: GCC 14.3.1, LLD 19.1.7 (`--enable-linker=lld` in mozconfig).
+  Why this looks "P10-only": `-mcpu=power10` produces slightly different
+  code sizes than `-mcpu=power9`, shifting symbols across 64KB boundaries
+  differently — both builds carry the same LLD bug but a different ~half
+  of stubs are wrong; on P9 the wrong stubs happen not to be reached
+  during early startup. The `Gecko_StartBulkWriteCString` path is reached
+  during `nsLocalFile::Append` from `nsProfileLock::Lock`, which is the
+  earliest UTF-16→UTF-8 path during browser init — first wrong stub it
+  hits trips the SIGTRAP. **Workaround test (next):** flip mozconfig to
+  `--enable-linker=bfd` (GNU bfd ld 2.43.1-14 is available on the box) and
+  rebuild. If BFD-linked libxul boots, the bug is in LLD; file upstream
+  against `lld/ELF/Arch/PPC64.cpp`. If BFD-linked libxul still crashes
+  with the same off-by-1 pattern, the bug is in GCC's emitted relocation
+  type/addend and needs a GCC bug instead.
 
   **Upstream PR plan (Google Skia).** The vendor copy carries this patch
   until upstream lands an equivalent. Plan for lodging a change with
