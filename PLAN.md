@@ -91,6 +91,8 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
 
    **Local repro mirror** (P9): `/tmp/poly-mirror/` (index.html + assets/ + 17 KB poly-DWuexndN.wasm) — fully self-contained, served via `python3 -m http.server`. The wasm-only SM-shell repro above uses the same 17 KB blob and skips the DOM/JS-shim layer entirely.
 
+7. **Wasm `RuntimeError: index out of bounds` on grantkot.com/assets/pvfs2d_v2_6.** A second wasm module on the same site faults at runtime (distinct from item #6's compile-time assertion). URL: `https://grantkot.com/assets/pvfs2d_v2_6-CLj2b72K.wasm`, line 26548 — `RuntimeError: index out of bounds`. Different module (PVFS2D positional-Verlet fluid sim, not the `poly` physics demo) and a different failure mode (memory-access trap, not LIR `!isTrivial()`); not yet reduced or root-caused. Worth checking against the same baseline-vs-optimizing differential predicate as #6 once a SM-shell repro is reduced.
+
 6. **POWER10 opcode adoption to shrink hot sequences.** Currently wired: `paddi`, `pld`, `plxv`, `plfd`, `plfs`, `setbc`, `setbcr`, `vextract{b,h,w,d}m`. Identified candidates (each saves ≥ 1 insn per call, gated under `HasPOWER10()`):
 
    | # | Opcode(s) | Replaces | Savings |
