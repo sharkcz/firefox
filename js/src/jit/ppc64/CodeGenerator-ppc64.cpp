@@ -3544,8 +3544,8 @@ void CodeGenerator::visitWasmReduceAndBranchSimd128(
   }
   masm.as_cmpdi(tmp, 0);
   // Branch to ifTrue if nonzero, fall through to ifFalse.
-  Label* ifTrue = ins->ifTrue()->lir()->label();
-  Label* ifFalse = ins->ifFalse()->lir()->label();
+  Label* ifTrue = skipTrivialBlocks(ins->ifTrue())->lir()->label();
+  Label* ifFalse = skipTrivialBlocks(ins->ifFalse())->lir()->label();
   masm.ma_b(Assembler::NotEqual, ifTrue);
   masm.jump(ifFalse);
 }
