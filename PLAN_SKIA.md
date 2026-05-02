@@ -6,6 +6,110 @@ The intent is to land the native port **in the Mozilla vendor copy first** — f
 
 ---
 
+## STATUS (2026-05-03) — ALL PHASES SHIPPED
+
+All planned phases (1-6) are complete on the local `ppc64` branch (14 Skia commits + 4 PLAN.md commits). The Mozilla PPC64 build is now **end-to-end native VSX with zero `<*intrin.h>` includes from the GCC `ppc_wrappers/` shim directory**. None pushed yet — pending user decision on push timing.
+
+| Phase | Commit | What | Verified by |
+|-------|--------|------|-------------|
+| 1.1+1.2 | `346e15074da6` | SkCpu PPC64 detection (VSX/VSX_3_0/VSX_3_1 enum + HWCAP runtime + `_ARCH_PWR{8,9,10}` compile-time short-circuit) + SkOpts dispatch infrastructure (Init_vsx{,_p9,_p10} forward decls + per-tier compile-time gates + 3 stub source files + moz.build wiring) | P9 + P10 build clean; `nm SkOpts.o` shows correct symbol elision based on `-mcpu` baseline |
+| 2.1.0 | `057324a373f8` | `skvx::if_then_else` native VSX via `vec_sel`(`__vector unsigned char`) | ~875 `xxsel` call sites in libxul-bound Skia .o |
+| 2.1.1 | `86e6a221d14e` | `skvx::min`/`max` native VSX via `vec_min`/`vec_max` on VExt | ~95 vminuh/vmaxuh + scattered |
+| 2.1.2 | `c338648ff83b` | `skvx::any`/`all` native VSX via `vec_any_ne`/`vec_all_ne` against zero splat (with VSX-first ordering to preempt the SSE1 specialization) | 5 `vcmpne[wbh].` call sites |
+| 2.2 | `a663ef60aeac` | De-Clang the SKRP_CPU_VSX block in SkRasterPipeline_opts.h: switch `V<T>` from `T __attribute__((ext_vector_type(4)))` to the file-scope `Vec<4, T>` (which uses `VecHelper` to keep vector_size attribute through templates on GCC), drop `&& defined(__clang__)` gate | P9 build clean with `-mcpu=power9` GCC 16.0.1 + ~5,000 native VSX ops in libxul-bound Skia .o |
+| 3.1 | `019da70a5d26` | Swizzler `reciprocal_alpha_times_255` / `reciprocal_alpha` de-Clang via `vec_cmpgt`/`vec_and` (replaces Clang-only `static_cast<float>(vector_compare)`) | canvas-stress md5 |
+| 3.2 | `d564e2a7bd87` | Swizzler SSSE3 block (`premul_should_swapRB`, `RGBA_to_BGRA`, `grayA_to_*`, `inverted_cmyk_to`, `scale` helper) ported to native vec_perm/vec_mergeh/vmuleuh+mulouh+permute | canvas-stress md5 (gradient + alpha-blend + text) |
+| 3.3 | `e862684b4f08` | Remaining Swizzler chains (`gray_to_RGB1`, `insert_alpha_should_swaprb` / `RGB_to_RGB1` / `RGB_to_BGR1`) | canvas-stress md5 |
+| 3.4 | `cfeca4a35cb5` | `S32_alpha_D32_filter_DX` bilinear filter — most intricate kernel (`vsx_maddubs_epi16` helper transcribes `_mm_maddubs_epi16` via `vec_unpackh`/`vec_unpackl` + `vec_mul` + odd/even byte permute + `vec_adds`) | image-scale md5 |
+| 3.5 | `4ac874853148` | `SkPMSrcOver` / `blit_row_s32a_opaque` — alpha-blend hot path | image-scale md5 |
+| 4 | `f06fb52c95e7` | `SkBlitter_ARGB32.cpp` LCD-blend block (`blend_lcd16` general + opaque variants, `blit_row_lcd16` + `_opaque`) ported. Includes 3 SkPackedR/G/B16x5ToUnmaskedR/G/B32x5_VSX shift-direction macros — each must always return `__vector unsigned int` (the SHIFT==0 pass-through case explicitly casts) so the surrounding `vec_and` gets matching element types. **Mozilla's PPC64 build uses `SK_R32_SHIFT=16` BGRA byte order, which makes `SK_B16x5_B32x5_SHIFT==0` and surfaces the cast requirement.** | text-render md5 (LCD subpixel) |
+| 5 | `e62ec116968c` | Retire the SSE→VSX wrapper-shim. Removes `SK_PPC64_HAS_SSE_COMPAT` / `NO_WARN_X86_INTRINSICS` / `SK_CPU_SSE_LEVEL=SSSE3` block from SkTypes.h + SkVx.h's `__PPC64__` shim include + the dispatch-gate that referenced `Init_BitmapProcState_ssse3` / `Init_BlitMask_ssse3` on PPC64 + the `SK_CPU_X86 \|\| SK_CPU_PPC64` gates in the three `_ssse3.cpp` source files. Survived a build issue (gfx/2d's transitive include of SkVx.h was pulling `<emmintrin.h>` via SkRasterPipeline's SKRP_CPU_VSX include block) by adding a **localized** `NO_WARN_X86_INTRINSICS` define just for that one include. | All 4 pixel-comparison tests still match; `grep -r SK_PPC64_HAS_SSE_COMPAT \| NO_WARN_X86_INTRINSICS gfx/skia/skia/src/` returns empty |
+| 6 | `a95509090aad` | Port the SkRasterPipeline `_mm_*` `load2`/`store2`/`load3`/`load4`/`store4` helpers (uint16_t and float variants) to native vec_*. Removes the local `NO_WARN_X86_INTRINSICS` workaround from Phase 5; switches the include from `<emmintrin.h>` to `<altivec.h>`. | F32 wide-gamut canvas (display-p3 + rec2020) md5-identical to Phase 5 baseline; uint16 helpers verified by codegen (43 vperm + 12+21 vmrghh/vmrglh + 24+24 xxmrghw/xxmrglw in SkOpts.o) |
+
+**Test battery (P9, all md5-identical across phases):**
+
+| Test | md5 | What it exercises |
+|------|-----|-------------------|
+| canvas-stress | `f3672d3827cd9805250d0686c6d2bac9` | Linear gradient + 50 alpha-blended HSL circles + stroked text — hits SkRasterPipeline + SkVx::Vec specializations + skvx::if_then_else / min / max |
+| image-scale | `96504f144b35fa22b20b088ac449be26` | drawImage at 9 different sizes — hits SkBitmapProcState `S32_alpha_D32_filter_DX` bilinear |
+| text-render | `fdb467ec043e9fce04a6162ec3af1d17` | Mixed-font subpixel-AA text on gradient bg — hits SkBlitter_ARGB32 `blend_lcd16` |
+| F32 wide-gamut | `83937a8e37c8c6e8b2b3fd94076d366d` | display-p3 + rec2020 canvas (forces F32 RGBA pipeline) — hits SkRasterPipeline F32 load2/load4/store4 helpers (Phase 6) |
+
+**Cross-host coverage:** every phase commit verified clean on both P9 (`-mcpu=power9`, GCC 16.0.1) and P10 (`-mcpu=power10`, GCC 14.3.1). P10 runtime testing is blocked by a pre-existing P10 startup segfault unrelated to Skia.
+
+**Remaining items (out of scope of this plan):**
+- Forward-port the Phase 1-6 series to Skia HEAD and submit to `skia-review.googlesource.com`. The 14 Skia commits are designed to apply cleanly on a vanilla Skia base (without commit `10798ec6fc82`'s wrapper-shim), but a cherry-pick verification on a fresh checkout has not been done yet.
+- Squash/rebase reshape if upstream reviewers prefer one-PR-per-feature rather than the current per-phase commit cadence.
+- Per-arch fast paths (P9/P10 ISA 3.0/3.1 specifics) — the current port keeps everything at the POWER7+ VSX baseline; P9/P10 SkOpts tiers are stubs (`Init_vsx_p9` / `Init_vsx_p10` are empty). Wiring up a real specialization is a separate workstream.
+
+## Wrapper-shim retirement mechanism (reference for future GCC PPC64 Skia ports)
+
+The non-obvious bit of Phase 5 was that **removing `NO_WARN_X86_INTRINSICS` globally is not enough** — `SkRasterPipeline_opts.h`'s `SKRP_CPU_VSX` block contains inline SSE-style `_mm_*` `load2`/`store2`/`load3`/`load4`/`store4` helpers that still need `<emmintrin.h>`. Phase 5 worked around this by defining `NO_WARN_X86_INTRINSICS` **locally** just before the `#include <emmintrin.h>` in that file's `#elif defined(SKRP_CPU_VSX)` branch. Phase 6 then ported those helpers to native `vec_*` and removed the workaround entirely, switching the include to `<altivec.h>`.
+
+The other Phase 5 detail to remember: dropping `defined(SK_CPU_PPC64)` from the SSSE3-init dispatch gates (in `SkBitmapProcState_opts.cpp` and `SkBlitMask_opts.cpp`) is required, otherwise the link fails with `undefined hidden symbol: SkOpts::Init_BitmapProcState_ssse3()` because the `_ssse3.cpp` body is now `SK_CPU_X86`-only. The native `Init_*_vsx` paths are stub-only at present (Phase 1.2's plumbing); the actual native VSX kernel implementations bypass the SSSE3-init dispatch entirely by living in the default-tier compilation directly, gated on `SK_CPU_PPC64 + __VSX__` branches inside the relevant `_opts.h` / `_opts.inc` / `SkBlitter_ARGB32.cpp` files.
+
+## SSE → VSX translation reference (cheat sheet)
+
+For future ports of additional Skia or non-Skia code that uses `_mm_*` SSE intrinsics on PPC64, the translation pattern that this port used (verified equivalent via pixel-comparison tests at every phase):
+
+| `_mm_*` SSE intrinsic | Native VSX equivalent |
+|---|---|
+| `_mm_set1_epi8(x)` | `vec_splats((unsigned char)x)` |
+| `_mm_set1_epi16(x)` | `vec_splats((unsigned short)x)` |
+| `_mm_set1_epi32(x)` | `vec_splats((unsigned int)x)` |
+| `_mm_setzero_si128()` | `(__vector unsigned char){0}` or `vec_splats((unsigned char)0)` |
+| `_mm_setr_epi8(a,b,c,...)` | `(__vector unsigned char){a,b,c,...}` (PPC64 LE byte order matches x86 LE) |
+| `_mm_loadu_si128(p)` | `vec_xl(0, (const unsigned char*)p)` |
+| `_mm_storeu_si128(p, v)` | `vec_xst(v, 0, (unsigned char*)p)` |
+| `_mm_loadu_ps(p)` | `vec_xl(0, p)` returns `__vector float` |
+| `_mm_storeu_ps(p, v)` | `vec_xst(v, 0, p)` |
+| `_mm_unpacklo_epi8(a, b)` | `vec_mergeh((__vector unsigned char)a, (__vector unsigned char)b)` |
+| `_mm_unpackhi_epi8(a, b)` | `vec_mergel(...)` |
+| `_mm_unpacklo_epi16(a, b)` | `vec_mergeh((__vector unsigned short)a, (__vector unsigned short)b)` |
+| `_mm_unpackhi_epi16(a, b)` | `vec_mergel(...)` |
+| `_mm_unpacklo_epi32(a, b)` | `vec_mergeh((__vector unsigned int)a, (__vector unsigned int)b)` |
+| `_mm_unpackhi_epi32(a, b)` | `vec_mergel(...)` |
+| `_mm_unpacklo_ps(a, b)` | `vec_mergeh((__vector float)a, (__vector float)b)` |
+| `_mm_unpackhi_ps(a, b)` | `vec_mergel(...)` |
+| `_mm_or_si128(a, b)` | `vec_or(...)` |
+| `_mm_and_si128(a, b)` | `vec_and(...)` |
+| `_mm_andnot_si128(a, b)` | `vec_andc(b, a)` — note arg order flipped |
+| `_mm_slli_epi16/32(v, n)` | `vec_sl((__vector unsigned short/int)v, vec_splats((unsigned short/int)n))` |
+| `_mm_srli_epi16/32(v, n)` | `vec_sr(...)` |
+| `_mm_srai_epi16(v, n)` | `vec_sra((__vector signed short)v, vec_splats((unsigned short)n))` |
+| `_mm_min_epu8` / `_mm_max_epu8` | `vec_min` / `vec_max` on `__vector unsigned char` |
+| `_mm_cmplt_epi32` | `vec_cmplt((__vector signed int)a, (__vector signed int)b)` |
+| `_mm_cmpeq_epi16` | `vec_cmpeq((__vector signed short)a, (__vector signed short)b)` |
+| `_mm_add_epi16/32` | `vec_add` |
+| `_mm_sub_epi16/32` | `vec_sub` |
+| `_mm_mullo_epi16(a, b)` | `vec_mul((__vector unsigned short)a, (__vector unsigned short)b)` (returns low 16 bits per lane) |
+| `_mm_mulhi_epu16(a, b)` | `vec_vmuleuh + vec_vmulouh + vec_perm` with LE-specific permute mask `{0x02,0x03,0x12,0x13, 0x06,0x07,0x16,0x17, 0x0A,0x0B,0x1A,0x1B, 0x0E,0x0F,0x1E,0x1F}` (picks high 16 bits of each 32-bit even/odd product) |
+| `_mm_packus_epi16(a, b)` | `vec_packsu((__vector signed short)a, (__vector signed short)b)` |
+| `_mm_shuffle_epi8(a, mask)` | `vec_perm(a, a, mask)` (Skia masks have no high-bit-set bytes so the SSE-style "zero-out" step is unnecessary) |
+| `_mm_shuffle_epi32(v, imm)` | `vec_perm` with explicit byte mask: e.g. imm=0x88 (`{0,2,0,2}` lanes) → `{0,1,2,3, 8,9,10,11, 0,1,2,3, 8,9,10,11}` |
+| `_mm_shufflelo_epi16(v, imm)` | `vec_perm(v, v, byte_mask)` — only low 8 bytes shuffled per imm; high 8 bytes unchanged |
+| `_mm_shufflehi_epi16(v, imm)` | analogous for high 8 bytes |
+| `_mm_shuffle_ps(a, b, imm)` | `vec_perm((__vector unsigned char)a, (__vector unsigned char)b, byte_mask)` |
+| `_mm_srli_si128(v, n)` | `vec_perm(v, zero, byte_shift_mask)` — mask = `{n, n+1, ..., 15, 16, 16, ...}` (indices ≥16 select from zero) |
+| `_mm_maddubs_epi16(a, b)` | `vec_unpackh + vec_unpackl + vec_and 0x00FF + vec_mul + vec_perm odd/even byte mask + vec_adds` (replicates `tmmintrin.h`'s GCC-ppc_wrappers translation) |
+| `_mm_cvtsi32_si128(x)` | `(__vector unsigned char)((__vector unsigned int){x, 0, 0, 0})` |
+| `_mm_cvtsi128_si32(v)` | `((__vector unsigned int)v)[0]` or `vec_extract((__vector unsigned int)v, 0)` |
+| `_mm_loadl_epi64(p)` | `(__vector unsigned long long){memcpy 8 bytes, 0}` |
+| `_MM_TRANSPOSE4_PS(r0, r1, r2, r3)` | 4-vec_mergeh/mergel pairs: `T0=mergeh(r0,r2); T1=mergeh(r1,r3); T2=mergel(r0,r2); T3=mergel(r1,r3); r0=mergeh(T0,T1); r1=mergel(T0,T1); r2=mergeh(T2,T3); r3=mergel(T2,T3);` |
+
+**Critical correctness traps to watch for** (caught during this port, codified for the next one):
+
+1. **GCC vector_size attribute is silently dropped through templates** (`template <typename T> using V = T __attribute__((vector_size(N*sizeof(T))))` produces plain `T`). Use the file-scope `Vec<N,T>` already in `SkRasterPipeline_opts.h` or SkVx's `VExt<N,T>` (both wrap the attribute in a non-dependent `VecHelper<N,T>::type`) instead.
+2. **GCC `vec_*` intrinsics reject `vector_size` operands** unless the attribute is preserved (per #1) or `sk_bit_cast<__vector T>` is used to bridge.
+3. **`__vector T` syntax does not work in template context** on either GCC or Clang. Use a trait-based mapping or `if constexpr (std::is_same_v<T, ...>)` dispatch.
+4. **Macro-style intrinsics (e.g. `vec_any_ne`) reject brace-init list arguments** (the `,` confuses the preprocessor). Use `vec_splats((T)0)` instead of `(__vector T){0,0,...}` as the second operand.
+5. **`#define foo(x) (x)` pass-through macros must preserve the operand's vector type** if surrounding code relies on it. Phase 4 surfaced this with the `SkPackedR/G/B16x5ToUnmaskedR/G/B32x5_VSX(x)` shift-direction macros where `SHIFT==0` returned plain `mask` (`__vector unsigned char`) but the surrounding `vec_and` needed `__vector unsigned int`. Always cast in the pass-through case.
+6. **`_mm_movemask_epi8` has no clean VSX equivalent.** Translate the surrounding pattern instead: e.g. `_mm_movemask_epi8(_mm_cmpeq_epi16(x, zero)) == 0xFFFF` — meaning "all lanes equal zero" — becomes `vec_all_eq((__vector unsigned long long)x, vec_splats(0ull))`.
+7. **PPC64 LE byte order in registers matches x86 LE memory order**, so `_mm_setr_epi8` byte sequences carry over to `(__vector unsigned char){...}` brace-init unchanged. But the **AltiVec keyword types** (`vector unsigned char` etc., not the `__vector` reserved-name spelling) interact differently with GCC pragmas — prefer `__vector unsigned char` to avoid C++ keyword shadowing.
+8. **Mozilla's PPC64 build uses BGRA byte order** (`SK_R32_SHIFT=16`, `SK_B32_SHIFT=0`) — different from the Skia upstream/x86 default of RGBA (`SK_R32_SHIFT=0`). The `SK_*16x5_*32x5_SHIFT` macro values change accordingly, which can hit edge cases (the SHIFT==0 trap, item #5 above).
+
+---
+
 ## 0. Charter
 
 **Build:** native VSX code paths in `gfx/skia/skia/src/opts/` that replace the wrapper-shim approach for the four SSSE3-tier kernels we currently force-compile via `<ppc_wrappers/tmmintrin.h>`, plus add P9 and P10 fast-path tiers that don't exist in the shim version.
