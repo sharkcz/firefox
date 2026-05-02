@@ -118,17 +118,9 @@ using NoCtx = const void*;
 #elif defined(SKRP_CPU_NEON)
     #include <arm_neon.h>
 #elif defined(SKRP_CPU_VSX)
-    // The SKRP_CPU_VSX block below has SSE-style _mm_*-using load2/store2
-    // helpers (lines ~302-403) that reach for emmintrin.h via GCC's PPC
-    // ppc_wrappers headers. Define NO_WARN_X86_INTRINSICS locally so the
-    // include succeeds even after Phase 5 retires the global definition
-    // in SkTypes.h. Replacing those _mm_* helpers with native vec_* is
-    // tracked as a Phase 6 follow-up; until then, this preserves the
-    // wrapper-shim's translation for that one block only.
-    #ifndef NO_WARN_X86_INTRINSICS
-        #define NO_WARN_X86_INTRINSICS
-    #endif
-    #include <emmintrin.h>
+    // SKRP_CPU_VSX block uses vec_* intrinsics directly (Phase 6 ported the
+    // last of the SSE-style helpers).
+    #include <altivec.h>
 #elif defined(SKRP_CPU_LASX)
     #include <lasxintrin.h>
     #include <lsxintrin.h>
@@ -312,109 +304,153 @@ namespace SK_OPTS_NS {
         dst[ix[3]] = after[3];
     }
 
-    // TODO
-    // Finish converting these functions from the SSE translation layer to native AltiVec / VSX
-    SI void load2(const uint16_t* ptr, U16* r, U16* g) {
-        __m128i _01;
-        _01 = _mm_loadu_si128(((__m128i*)ptr) + 0);  // r0 g0 r1 g1 r2 g2 r3 g3
-        auto rg01_23 = _mm_shufflelo_epi16(_01, 0xD8);      // r0 r1 g0 g1 r2 g2 r3 g3
-        auto rg      = _mm_shufflehi_epi16(rg01_23, 0xD8);  // r0 r1 g0 g1 r2 r3 g2 g3
+    // Native VSX/AltiVec ports of the load2/store2/load3/load4/store4 helpers.
+    // Each uses vec_xl/vec_xst for unaligned 16-byte loads/stores, vec_mergeh/
+    // vec_mergel for SSE-style epi16/epi32/ps unpack ops, and vec_perm with a
+    // byte-mask for the SSE shufflelo/shufflehi/shuffle/srli_si128 ops. The
+    // PPC64 LE register-to-memory byte order matches x86 LE, so the byte-mask
+    // patterns are identical to the corresponding _mm_setr_epi8 forms.
 
-        auto R = _mm_shuffle_epi32(rg, 0x88);  // r0 r1 r2 r3 r0 r1 r2 r3
-        auto G = _mm_shuffle_epi32(rg, 0xDD);  // g0 g1 g2 g3 g0 g1 g2 g3
-        *r = sk_unaligned_load<U16>(&R);
-        *g = sk_unaligned_load<U16>(&G);
+    SI void load2(const uint16_t* ptr, U16* r, U16* g) {
+        // Load 8 uint16: r0 g0 r1 g1 r2 g2 r3 g3 (in LE memory order).
+        __vector unsigned char v = vec_xl(0, (const unsigned char*)ptr);
+        // Extract every-other 16-bit value via vec_perm (high half of result is unused
+        // but written; sk_unaligned_load below picks up the low 8 bytes).
+        const __vector unsigned char r_mask = (__vector unsigned char){
+            0,1, 4,5, 8,9, 12,13,  0,0,0,0,0,0,0,0
+        };
+        const __vector unsigned char g_mask = (__vector unsigned char){
+            2,3, 6,7, 10,11, 14,15,  0,0,0,0,0,0,0,0
+        };
+        __vector unsigned char R_v = vec_perm(v, v, r_mask);
+        __vector unsigned char G_v = vec_perm(v, v, g_mask);
+        *r = sk_unaligned_load<U16>(&R_v);
+        *g = sk_unaligned_load<U16>(&G_v);
     }
 
     SI void store2(uint16_t* ptr, U16 r, U16 g) {
-        auto rg = _mm_unpacklo_epi16(widen_cast<__m128i>(r), widen_cast<__m128i>(g));
-        _mm_storeu_si128((__m128i*)ptr + 0, rg);
+        // Interleave: rg = r0 g0 r1 g1 r2 g2 r3 g3.
+        // r and g are 8-byte vectors; widen to 16 and vec_mergeh on ushort takes
+        // the low 4 lanes of each.
+        __vector unsigned short rw = widen_cast<__vector unsigned short>(r);
+        __vector unsigned short gw = widen_cast<__vector unsigned short>(g);
+        __vector unsigned short rg = vec_mergeh(rw, gw);
+        vec_xst((__vector unsigned char)rg, 0, (unsigned char*)ptr);
     }
 
     SI void load3(const uint16_t* ptr, U16* r, U16* g, U16* b) {
-        __m128i _0, _1, _2, _3;
-        // Load slightly weirdly to make sure we don't load past the end of 4x48 bits.
-        auto _01 =                _mm_loadu_si128((const __m128i*)(ptr + 0))    ,
-             _23 = _mm_srli_si128(_mm_loadu_si128((const __m128i*)(ptr + 4)), 4);
-
-        // Each _N holds R,G,B for pixel N in its lower 3 lanes (upper 5 are ignored).
-        _0 = _01;
-        _1 = _mm_srli_si128(_01, 6);
-        _2 = _23;
-        _3 = _mm_srli_si128(_23, 6);
-
-        // De-interlace to R,G,B.
-        auto _02 = _mm_unpacklo_epi16(_0, _2),  // r0 r2 g0 g2 b0 b2 xx xx
-             _13 = _mm_unpacklo_epi16(_1, _3);  // r1 r3 g1 g3 b1 b3 xx xx
-
-        auto R = _mm_unpacklo_epi16(_02, _13),  // r0 r1 r2 r3 g0 g1 g2 g3
-             G = _mm_srli_si128(R, 8),
-             B = _mm_unpackhi_epi16(_02, _13);  // b0 b1 b2 b3 xx xx xx xx
-
-        *r = sk_unaligned_load<U16>(&R);
-        *g = sk_unaligned_load<U16>(&G);
-        *b = sk_unaligned_load<U16>(&B);
+        // 4 pixels x 3 channels x 2 bytes = 24 bytes. Two 16-byte loads with overlap
+        // avoid reading past the 24-byte source.
+        __vector unsigned char v01 = vec_xl(0, (const unsigned char*)(ptr + 0));
+        __vector unsigned char v23_raw = vec_xl(0, (const unsigned char*)(ptr + 4));
+        const __vector unsigned char zero = vec_splats((unsigned char)0);
+        // v23 = v23_raw >> 4 bytes (drops the overlapping pixel-1 trailing R).
+        const __vector unsigned char shift4 = (__vector unsigned char){
+            4,5,6,7, 8,9,10,11, 12,13,14,15, 16,16,16,16
+        };
+        __vector unsigned char v23 = vec_perm(v23_raw, zero, shift4);
+        // _N holds R,G,B for pixel N in its lower 3 lanes. shift6 advances to the next pixel.
+        const __vector unsigned char shift6 = (__vector unsigned char){
+            6,7,8,9, 10,11,12,13, 14,15, 16,16, 16,16, 16,16
+        };
+        __vector unsigned char _0 = v01;
+        __vector unsigned char _1 = vec_perm(v01, zero, shift6);
+        __vector unsigned char _2 = v23;
+        __vector unsigned char _3 = vec_perm(v23, zero, shift6);
+        // De-interlace to R,G,B per the SSE flow.
+        __vector unsigned short _02 = vec_mergeh((__vector unsigned short)_0,
+                                                  (__vector unsigned short)_2);
+        __vector unsigned short _13 = vec_mergeh((__vector unsigned short)_1,
+                                                  (__vector unsigned short)_3);
+        __vector unsigned short R_v = vec_mergeh(_02, _13);
+        const __vector unsigned char shift8 = (__vector unsigned char){
+            8,9,10,11, 12,13,14,15, 16,16,16,16, 16,16,16,16
+        };
+        __vector unsigned char G_v = vec_perm((__vector unsigned char)R_v, zero, shift8);
+        __vector unsigned short B_v = vec_mergel(_02, _13);
+        *r = sk_unaligned_load<U16>(&R_v);
+        *g = sk_unaligned_load<U16>(&G_v);
+        *b = sk_unaligned_load<U16>(&B_v);
     }
 
     SI void load4(const uint16_t* ptr, U16* r, U16* g, U16* b, U16* a) {
-        __m128i _01, _23;
-        _01 = _mm_loadu_si128(((__m128i*)ptr) + 0); // r0 g0 b0 a0 r1 g1 b1 a1
-        _23 = _mm_loadu_si128(((__m128i*)ptr) + 1); // r2 g2 b2 a2 r3 g3 b3 a3
-
-        auto _02 = _mm_unpacklo_epi16(_01, _23),  // r0 r2 g0 g2 b0 b2 a0 a2
-             _13 = _mm_unpackhi_epi16(_01, _23);  // r1 r3 g1 g3 b1 b3 a1 a3
-
-        auto rg = _mm_unpacklo_epi16(_02, _13),  // r0 r1 r2 r3 g0 g1 g2 g3
-             ba = _mm_unpackhi_epi16(_02, _13);  // b0 b1 b2 b3 a0 a1 a2 a3
-
-        *r = sk_unaligned_load<U16>((uint16_t*)&rg + 0);
-        *g = sk_unaligned_load<U16>((uint16_t*)&rg + 4);
-        *b = sk_unaligned_load<U16>((uint16_t*)&ba + 0);
-        *a = sk_unaligned_load<U16>((uint16_t*)&ba + 4);
+        __vector unsigned short v01 = (__vector unsigned short)
+            vec_xl(0, (const unsigned char*)ptr);            // r0 g0 b0 a0 r1 g1 b1 a1
+        __vector unsigned short v23 = (__vector unsigned short)
+            vec_xl(0, (const unsigned char*)(ptr + 8));      // r2 g2 b2 a2 r3 g3 b3 a3
+        __vector unsigned short _02 = vec_mergeh(v01, v23);  // r0 r2 g0 g2 b0 b2 a0 a2
+        __vector unsigned short _13 = vec_mergel(v01, v23);  // r1 r3 g1 g3 b1 b3 a1 a3
+        __vector unsigned short rg  = vec_mergeh(_02, _13);  // r0 r1 r2 r3 g0 g1 g2 g3
+        __vector unsigned short ba  = vec_mergel(_02, _13);  // b0 b1 b2 b3 a0 a1 a2 a3
+        *r = sk_unaligned_load<U16>((const uint16_t*)&rg + 0);
+        *g = sk_unaligned_load<U16>((const uint16_t*)&rg + 4);
+        *b = sk_unaligned_load<U16>((const uint16_t*)&ba + 0);
+        *a = sk_unaligned_load<U16>((const uint16_t*)&ba + 4);
     }
 
     SI void store4(uint16_t* ptr, U16 r, U16 g, U16 b, U16 a) {
-        auto rg = _mm_unpacklo_epi16(widen_cast<__m128i>(r), widen_cast<__m128i>(g)),
-             ba = _mm_unpacklo_epi16(widen_cast<__m128i>(b), widen_cast<__m128i>(a));
-
-        _mm_storeu_si128((__m128i*)ptr + 0, _mm_unpacklo_epi32(rg, ba));
-        _mm_storeu_si128((__m128i*)ptr + 1, _mm_unpackhi_epi32(rg, ba));
+        __vector unsigned short rw = widen_cast<__vector unsigned short>(r);
+        __vector unsigned short gw = widen_cast<__vector unsigned short>(g);
+        __vector unsigned short bw = widen_cast<__vector unsigned short>(b);
+        __vector unsigned short aw = widen_cast<__vector unsigned short>(a);
+        __vector unsigned short rg = vec_mergeh(rw, gw);  // r0 g0 r1 g1 r2 g2 r3 g3
+        __vector unsigned short ba = vec_mergeh(bw, aw);  // b0 a0 b1 a1 b2 a2 b3 a3
+        // Now interleave 32-bit lanes (each rg pair = 1 lane, each ba pair = 1 lane).
+        __vector unsigned int rgba_lo = vec_mergeh((__vector unsigned int)rg,
+                                                    (__vector unsigned int)ba);
+        __vector unsigned int rgba_hi = vec_mergel((__vector unsigned int)rg,
+                                                    (__vector unsigned int)ba);
+        vec_xst((__vector unsigned char)rgba_lo, 0, (unsigned char*)ptr);
+        vec_xst((__vector unsigned char)rgba_hi, 0, (unsigned char*)(ptr + 8));
     }
 
     SI void load2(const float* ptr, F* r, F* g) {
-        F _01, _23;
-        _01 = _mm_loadu_ps(ptr + 0);
-        _23 = _mm_loadu_ps(ptr + 4);
-        *r = _mm_shuffle_ps(_01, _23, 0x88);
-        *g = _mm_shuffle_ps(_01, _23, 0xDD);
+        __vector float _01 = vec_xl(0, ptr);          // r0 g0 r1 g1
+        __vector float _23 = vec_xl(0, ptr + 4);      // r2 g2 r3 g3
+        // r = lanes {_01[0], _01[2], _23[0], _23[2]}; g = {_01[1], _01[3], _23[1], _23[3]}.
+        const __vector unsigned char r_mask = (__vector unsigned char){
+            0,1,2,3, 8,9,10,11, 16,17,18,19, 24,25,26,27
+        };
+        const __vector unsigned char g_mask = (__vector unsigned char){
+            4,5,6,7, 12,13,14,15, 20,21,22,23, 28,29,30,31
+        };
+        *r = (F)vec_perm((__vector unsigned char)_01, (__vector unsigned char)_23, r_mask);
+        *g = (F)vec_perm((__vector unsigned char)_01, (__vector unsigned char)_23, g_mask);
     }
 
     SI void store2(float* ptr, F r, F g) {
-        F _01 = _mm_unpacklo_ps(r, g),
-          _23 = _mm_unpackhi_ps(r, g);
-        _mm_storeu_ps(ptr + 0, _01);
-        _mm_storeu_ps(ptr + 4, _23);
+        __vector float _01 = vec_mergeh((__vector float)r, (__vector float)g);   // r0 g0 r1 g1
+        __vector float _23 = vec_mergel((__vector float)r, (__vector float)g);   // r2 g2 r3 g3
+        vec_xst((__vector unsigned char)_01, 0, (unsigned char*)ptr);
+        vec_xst((__vector unsigned char)_23, 0, (unsigned char*)(ptr + 4));
     }
 
     SI void load4(const float* ptr, F* r, F* g, F* b, F* a) {
-        F _0, _1, _2, _3;
-        _0 = _mm_loadu_ps(ptr + 0);
-        _1 = _mm_loadu_ps(ptr + 4);
-        _2 = _mm_loadu_ps(ptr + 8);
-        _3 = _mm_loadu_ps(ptr +12);
-        _MM_TRANSPOSE4_PS(_0,_1,_2,_3);
-        *r = _0;
-        *g = _1;
-        *b = _2;
-        *a = _3;
+        // 4x4 float matrix transpose: rows -> columns.
+        __vector float row0 = vec_xl(0, ptr +  0);
+        __vector float row1 = vec_xl(0, ptr +  4);
+        __vector float row2 = vec_xl(0, ptr +  8);
+        __vector float row3 = vec_xl(0, ptr + 12);
+        __vector float T0 = vec_mergeh(row0, row2);  // {row0[0], row2[0], row0[1], row2[1]}
+        __vector float T1 = vec_mergeh(row1, row3);
+        __vector float T2 = vec_mergel(row0, row2);
+        __vector float T3 = vec_mergel(row1, row3);
+        *r = (F)vec_mergeh(T0, T1);  // {row0[0], row1[0], row2[0], row3[0]}
+        *g = (F)vec_mergel(T0, T1);
+        *b = (F)vec_mergeh(T2, T3);
+        *a = (F)vec_mergel(T2, T3);
     }
 
     SI void store4(float* ptr, F r, F g, F b, F a) {
-        _MM_TRANSPOSE4_PS(r,g,b,a);
-        _mm_storeu_ps(ptr + 0, r);
-        _mm_storeu_ps(ptr + 4, g);
-        _mm_storeu_ps(ptr + 8, b);
-        _mm_storeu_ps(ptr +12, a);
+        // 4x4 float matrix transpose, then store rows.
+        __vector float T0 = vec_mergeh((__vector float)r, (__vector float)b);
+        __vector float T1 = vec_mergeh((__vector float)g, (__vector float)a);
+        __vector float T2 = vec_mergel((__vector float)r, (__vector float)b);
+        __vector float T3 = vec_mergel((__vector float)g, (__vector float)a);
+        vec_xst((__vector unsigned char)vec_mergeh(T0, T1), 0, (unsigned char*)(ptr +  0));
+        vec_xst((__vector unsigned char)vec_mergel(T0, T1), 0, (unsigned char*)(ptr +  4));
+        vec_xst((__vector unsigned char)vec_mergeh(T2, T3), 0, (unsigned char*)(ptr +  8));
+        vec_xst((__vector unsigned char)vec_mergel(T2, T3), 0, (unsigned char*)(ptr + 12));
     }
 
 #elif defined(SKRP_CPU_NEON)
