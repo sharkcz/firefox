@@ -668,8 +668,22 @@ SIT  T max(const Vec<1,T>& x) { return x.val; }
 SINT T min(const Vec<N,T>& x) { return std::min(min(x.lo), min(x.hi)); }
 SINT T max(const Vec<N,T>& x) { return std::max(max(x.lo), max(x.hi)); }
 
-SINT Vec<N,T> min(const Vec<N,T>& x, const Vec<N,T>& y) { return naive_if_then_else(y < x, y, x); }
-SINT Vec<N,T> max(const Vec<N,T>& x, const Vec<N,T>& y) { return naive_if_then_else(x < y, y, x); }
+SINT Vec<N,T> min(const Vec<N,T>& x, const Vec<N,T>& y) {
+#if SKVX_USE_SIMD && defined(SK_CPU_PPC64) && defined(__VSX__)
+    if constexpr (N*sizeof(T) == 16) {
+        return sk_bit_cast<Vec<N,T>>(vec_min(to_vext(x), to_vext(y)));
+    }
+#endif
+    return naive_if_then_else(y < x, y, x);
+}
+SINT Vec<N,T> max(const Vec<N,T>& x, const Vec<N,T>& y) {
+#if SKVX_USE_SIMD && defined(SK_CPU_PPC64) && defined(__VSX__)
+    if constexpr (N*sizeof(T) == 16) {
+        return sk_bit_cast<Vec<N,T>>(vec_max(to_vext(x), to_vext(y)));
+    }
+#endif
+    return naive_if_then_else(x < y, y, x);
+}
 
 SINTU Vec<N,T> min(const Vec<N,T>& x, U y) { return min(x, Vec<N,T>(y)); }
 SINTU Vec<N,T> max(const Vec<N,T>& x, U y) { return max(x, Vec<N,T>(y)); }
