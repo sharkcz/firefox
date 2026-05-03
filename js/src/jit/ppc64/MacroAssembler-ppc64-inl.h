@@ -1476,12 +1476,12 @@ void MacroAssembler::ctz64(Register64 src, Register64 dest) {
   } else {
     UseScratchRegisterScope temps(*this);
     Register tmp = temps.Acquire();
-    // Compare BEFORE clobbering dest (may alias src).
-    as_cmpdi(src.reg, 0);
     as_neg(tmp, src.reg);
-    as_and_(tmp, src.reg, tmp);    // tmp = x & -x (isolate lowest bit)
-    as_cntlzd(tmp, tmp);           // tmp = clz(isolated bit)
-    as_subfic(dest.reg, tmp, 63);  // dest = 63 - clz = ctz (for nonzero)
+    // and. (record form) sets CR0[eq] based on result; result is 0 iff src==0,
+    // so this folds the explicit zero-check that would otherwise need cmpdi.
+    as_and__rc(tmp, src.reg, tmp);  // tmp = x & -x; CR0[eq] = (src == 0)
+    as_cntlzd(tmp, tmp);             // tmp = clz(isolated bit)
+    as_subfic(dest.reg, tmp, 63);    // dest = 63 - clz = ctz (for nonzero)
     xs_li(tmp, 64);
     as_isel(dest.reg, tmp, dest.reg, Equal);  // CR0[eq] → 64 if src==0
   }
@@ -1502,11 +1502,14 @@ void MacroAssembler::ctz32(Register src, Register dest, bool knownNotZero) {
   } else {
     UseScratchRegisterScope temps(*this);
     Register tmp = temps.Acquire();
-    if (!knownNotZero) {
-      as_cmpwi(src, 0);  // compare BEFORE clobbering dest (may alias src)
-    }
     as_neg(tmp, src);
-    as_and_(tmp, src, tmp);
+    // and. record form folds the cmpwi src,0 that would otherwise be needed
+    // to drive the isel below: tmp == 0 iff src == 0.
+    if (knownNotZero) {
+      as_and_(tmp, src, tmp);
+    } else {
+      as_and__rc(tmp, src, tmp);  // CR0[eq] = (src == 0)
+    }
     as_cntlzw(tmp, tmp);
     as_subfic(dest, tmp, 31);
     if (!knownNotZero) {
