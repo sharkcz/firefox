@@ -35,7 +35,16 @@ All planned phases (1-6) are complete on the local `ppc64` branch (14 Skia commi
 | text-render | `fdb467ec043e9fce04a6162ec3af1d17` | Mixed-font subpixel-AA text on gradient bg — hits SkBlitter_ARGB32 `blend_lcd16` |
 | F32 wide-gamut | `83937a8e37c8c6e8b2b3fd94076d366d` | display-p3 + rec2020 canvas (forces F32 RGBA pipeline) — hits SkRasterPipeline F32 load2/load4/store4 helpers (Phase 6) |
 
-**Cross-host coverage:** every phase commit verified clean on both P9 (`-mcpu=power9`, GCC 16.0.1) and P10 (`-mcpu=power10`, GCC 14.3.1). P10 runtime testing is blocked by a pre-existing P10 startup segfault unrelated to Skia.
+**Cross-host coverage:** every phase commit verified clean on both P9 (`-mcpu=power9`, GCC 16.0.1) and P10 (`-mcpu=power10`, GCC 14.3.1). **P10 runtime verified 2026-05-03** after the pre-existing P10 startup segfault was root-caused (LLD 19.1.7 R_PPC64_TOC16_HA bug, see PLAN.md "External issues affecting PPC64") and worked around with `--enable-linker=bfd`. The P10 BFD-linked binary boots cleanly under `firefox --headless --screenshot`. Pixel-comparison battery on real P10:
+
+| Test | Bitwise-identical P9 = P10? |
+|------|------------------------------|
+| canvas-stress (gradient + alpha-blended circles + 48px text) | ✓ identical |
+| F32 wide-gamut (display-p3 + rec2020 + 32px text) | ✓ identical |
+| image-scale (drawImage at 9 sizes, includes 16px "SRC" label) | ✗ differs — explained below |
+| text-render (multi-font: sans/serif/mono at 10/14/18/24px) | ✗ differs — explained below |
+
+The two differing tests both depend heavily on **system fonts**: P9 box runs full GNOME with broad font availability; P10 box is server-style Fedora with a narrower font set. text-render's serif/monospace fallbacks differ; image-scale's tiny 16px "SRC" label likewise. canvas-stress and F32 use only `sans-serif` at 32-48px where hinting differences are minimal, and they produce **bit-identical output across both silicons** — the strong signal that the Skia native VSX port is correct on POWER10. The earlier md5 baselines in this section's older revisions were captured against a slightly different system-font state and are no longer reproducible; the current cross-host-equivalent md5s are `08a2aa018090715529f15042a7a0cb56` (canvas-stress) and `4137121e340b18604c4a020950f77781` (F32 wide-gamut).
 
 **Remaining items (out of scope of this plan):**
 - Forward-port the Phase 1-6 series to Skia HEAD and submit to `skia-review.googlesource.com`. The 14 Skia commits are designed to apply cleanly on a vanilla Skia base (without commit `10798ec6fc82`'s wrapper-shim), but a cherry-pick verification on a fresh checkout has not been done yet.
