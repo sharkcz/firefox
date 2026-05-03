@@ -148,6 +148,13 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
    - For uniform Int32x4 SIMD constants, 2 prefixed `xxsplti32dx` (16 bytes code) replaces 1 `plxv` + 16-byte pool entry (24 bytes). Saves bytes only when the constant isn't shareable across other simd-const sites.
    - Conclusion: not a clear net win in current SpiderMonkey usage. Revisit if a future pattern emerges where `xxsplti32dx` clearly dominates (e.g., compiler emits an Int32x4 splat hot enough to dwarf coalescing).
 
+   **Record-form `cmpdi`-fold sweep (2026-05-03):** systematic grep for `as_<op>(reg, ...) ; ... as_cmp[wd]i(reg, 0)` patterns where the op had an unused record form. Found 11 candidates; 8 confirmed real wins after per-site verification, all committed:
+   - `b715fb873138` — ctz32/ctz64 P8 fallback: replaced cmpdi src,0 + and_ with and__rc (saves 1 insn each)
+   - `b69c9bc8697a` — floor/trunc{Double,Float32}ToInt32: replaced x_srdi + cmpdi with rldicl_rc (saves 1 insn × 4 = 4 insns; not HasPOWER9-gated, applies everywhere)
+   - `f2610be1dcd4` — branchTest32 / branchTestPtr / test32{Load,Move}Ptr / branchAddPtr(Overflow): used and__rc / extsw_rc / or__rc to drop trailing cmpdi (saves 1-2 insns per call across 7 sites; HOT — every JS object property check). Binary shrunk ~7.7 KB cumulative.
+
+   Remaining ~3 candidates (all in `ma_mod_mask`) have mixed 32/64-bit logic that uses cmpwi deliberately; record-form swap would change semantics. Not done. **Trap caught during this work:** `as_and_/or_/xor_` (single trailing underscore) is the C++ keyword-escape, NOT the record form. Record form is `as_and__rc/or__rc/xor__rc` (double underscore + `_rc`). First attempt at the ctz fold removed cmpdi assuming `as_and_` set CR0; wasm spec tests caught the bug. See `feedback_ppc64_assembler_record_form_naming.md`.
+
 7. **VSX/VMX opcode adoption to shrink hot sequences.** ISA opcodes that were either never wired, removed pre-VR-namespace migration, or used in suboptimal sequences. Re-evaluated post-migration (Simd128 in VSR32-63):
 
    | # | Opcode(s) | Replaces | Savings |
