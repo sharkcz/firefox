@@ -2231,6 +2231,14 @@ BufferOffset Assembler::as_vmsumshm(uint8_t vrt, uint8_t vra, uint8_t vrb,
                    vrc << 6);
 }
 
+BufferOffset Assembler::as_vmsumuhm(uint8_t vrt, uint8_t vra, uint8_t vrb,
+                                    uint8_t vrc) {
+  MOZ_ASSERT(vrt < 32 && vra < 32 && vrb < 32 && vrc < 32);
+  spew("vmsumuhm\tvr%d,vr%d,vr%d,vr%d", vrt, vra, vrb, vrc);
+  return writeInst(PPC_vmsumuhm | vrt << 21 | vra << 16 | vrb << 11 |
+                   vrc << 6);
+}
+
 BufferOffset Assembler::as_vspltisb(uint8_t vrt, int8_t simm5) {
   MOZ_ASSERT(vrt < 32);
   MOZ_ASSERT(simm5 >= -16 && simm5 <= 15);

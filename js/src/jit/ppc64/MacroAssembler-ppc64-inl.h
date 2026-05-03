@@ -4939,9 +4939,27 @@ void MacroAssembler::unsignedExtAddPairwiseInt8x16(FloatRegister src,
   as_vadduhm(destEnc, destEnc, s);
 }
 
+// vmsumshm/vmsumuhm collapse the i16x8 → i32x4 pairwise-add into a single
+// multiply-sum: VT.i32[k] = VRA.i16[2k]*VRB.i16[2k] + VRA.i16[2k+1]*VRB.i16[2k+1]
+// + VRC.i32[k]. With VRB = splat(1) and VRC = 0 this is exactly the wasm
+// i32x4.extadd_pairwise_i16x8_{s,u} contract. 3 insns when dest != src;
+// LWasmUnarySimd128 uses useRegisterAtStart so dest may alias src — in that
+// case we put splat(1) into scratch (preserving src in dest) and use a
+// red-zone slot for the zero VRC operand.
 void MacroAssembler::extAddPairwiseInt16x8(FloatRegister src,
                                            FloatRegister dest) {
   ScratchSimd128Scope scratch(*this);
+  if (dest != src) {
+    as_xxlxor(scratch, scratch, scratch);  // scratch = 0 (VRC addend)
+    as_vspltish(dest.encoding() & 31, 1);  // dest = splat(1) (VRB multiplier)
+    as_vmsumshm(dest.encoding() & 31, src.encoding() & 31,
+                dest.encoding() & 31, scratch.encoding() & 31);
+    return;
+  }
+  // dest == src: load splat(1) into scratch instead, stash zero to the red
+  // zone, restore zero into scratch after the splat is consumed... actually
+  // simpler: use vmule/vmulo + vadd trio with red zone. Same shape as the
+  // pre-vmsumshm fallback for i8x16.
   uint8_t s = scratch.encoding() & 31;
   uint8_t srcEnc = src.encoding() & 31;
   uint8_t destEnc = dest.encoding() & 31;
@@ -4959,6 +4977,13 @@ void MacroAssembler::extAddPairwiseInt16x8(FloatRegister src,
 void MacroAssembler::unsignedExtAddPairwiseInt16x8(FloatRegister src,
                                                    FloatRegister dest) {
   ScratchSimd128Scope scratch(*this);
+  if (dest != src) {
+    as_xxlxor(scratch, scratch, scratch);
+    as_vspltish(dest.encoding() & 31, 1);
+    as_vmsumuhm(dest.encoding() & 31, src.encoding() & 31,
+                dest.encoding() & 31, scratch.encoding() & 31);
+    return;
+  }
   uint8_t s = scratch.encoding() & 31;
   uint8_t srcEnc = src.encoding() & 31;
   uint8_t destEnc = dest.encoding() & 31;

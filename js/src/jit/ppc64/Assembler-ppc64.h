@@ -2155,6 +2155,7 @@ class Assembler : public AssemblerShared {
   BufferOffset as_vmhraddshs(uint8_t vrt, uint8_t vra, uint8_t vrb,
                              uint8_t vrc);
   BufferOffset as_vmsumshm(uint8_t vrt, uint8_t vra, uint8_t vrb, uint8_t vrc);
+  BufferOffset as_vmsumuhm(uint8_t vrt, uint8_t vra, uint8_t vrb, uint8_t vrc);
   BufferOffset as_xxpermdi(FloatRegister xt, FloatRegister xa, FloatRegister xb,
                            uint8_t dm);
   BufferOffset as_xxspltw(FloatRegister xt, FloatRegister xb, uint8_t uim);

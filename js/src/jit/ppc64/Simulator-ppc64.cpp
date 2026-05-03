@@ -4683,7 +4683,8 @@ void Simulator::decodeVMX(SimInstruction* instr) {
         // into i32 lanes, modulo i32 wrap.
         //   VT.i32[k] = VC.i32[k] + VA.i16[2k]*VB.i16[2k]
         //                         + VA.i16[2k+1]*VB.i16[2k+1]
-        // Used by wasm i32x4.dot_i16x8_s with VC = 0.
+        // Used by wasm i32x4.dot_i16x8_s with VC = 0, and by
+        // i32x4.extadd_pairwise_i16x8_s with VB = splat(1) and VC = 0.
         for (int k = 0; k < 4; k++) {
           int32_t a0 = (int32_t)LANE_S16(a, 2 * k);
           int32_t a1 = (int32_t)LANE_S16(a, 2 * k + 1);
@@ -4693,6 +4694,21 @@ void Simulator::decodeVMX(SimInstruction* instr) {
           int32_t result = (int32_t)((uint32_t)c + (uint32_t)(a0 * b0) +
                                      (uint32_t)(a1 * b1));
           SET_LANE_U32(r, k, (uint32_t)result);
+        }
+      } else if (va_xo == 38) {
+        // vmsumuhm VT,VA,VB,VC : same as vmsumshm but unsigned halfwords.
+        //   VT.u32[k] = VC.u32[k] + VA.u16[2k]*VB.u16[2k]
+        //                         + VA.u16[2k+1]*VB.u16[2k+1]
+        // Used by wasm i32x4.extadd_pairwise_i16x8_u with VB = splat(1)
+        // and VC = 0.
+        for (int k = 0; k < 4; k++) {
+          uint32_t a0 = (uint32_t)LANE_U16(a, 2 * k);
+          uint32_t a1 = (uint32_t)LANE_U16(a, 2 * k + 1);
+          uint32_t b0 = (uint32_t)LANE_U16(b, 2 * k);
+          uint32_t b1 = (uint32_t)LANE_U16(b, 2 * k + 1);
+          uint32_t c  = LANE_U32(cv, k);
+          uint32_t result = c + a0 * b0 + a1 * b1;
+          SET_LANE_U32(r, k, result);
         }
       } else if (va_xo == 42) {
         // vsel VT,VA,VB,VC : VT[i] = (VC[i] & VB[i]) | (~VC[i] & VA[i])
