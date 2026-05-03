@@ -2091,9 +2091,9 @@ void MacroAssembler::branchAddPtr(Condition cond, T src, Register dest,
       as_subf(scratch, scratch,
               dest);  // scratch = result - old_dest = src_value
       as_xor_(scratch, scratch, dest);  // scratch = src_value ^ result
-      as_and_(scratch, scratch, SecondScratchReg);
-      // (old_dest ^ result) & (src_value ^ result): bit 63 set iff overflow
-      as_cmpdi(scratch, 0);
+      // (old_dest ^ result) & (src_value ^ result): bit 63 set iff overflow.
+      // and. record form sets CR0[lt]=(bit 63 set), folding the cmpdi.
+      as_and__rc(scratch, scratch, SecondScratchReg);
       ma_b(LessThan, label);
       break;
     }
@@ -2193,11 +2193,9 @@ void MacroAssembler::branchTest32(Condition cond, Register lhs, Register rhs,
   Register scratch = temps.Acquire();
   if (lhs != rhs) {
     as_and_(scratch, lhs, rhs);
-    as_extsw(scratch, scratch);
-    as_cmpdi(scratch, 0);
+    as_extsw_rc(scratch, scratch);  // CR0 set on sign-extended i32; folds cmpdi
   } else {
-    as_extsw(scratch, lhs);
-    as_cmpdi(scratch, 0);
+    as_extsw_rc(scratch, lhs);
   }
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   ma_b(base, label);
@@ -2211,12 +2209,15 @@ void MacroAssembler::branchTest32(Condition cond, Register lhs, Imm32 rhs,
   Register scratch = temps.Acquire();
   if (is_uintN(rhs.value, 16)) {
     as_andi_rc(scratch, lhs, rhs.value);
+    // andi_rc sets CR0 on the masked value, but only the low 16 bits matter
+    // since rhs is a 16-bit unsigned mask — sign of the i32 result is always
+    // 0, so CR0[lt] is always 0. For Signed/NotSigned conditions the answer
+    // is fixed; for Zero/NonZero CR0[eq] is correct.
   } else {
     move32(rhs, scratch);
     as_and_(scratch, lhs, scratch);
+    as_extsw_rc(scratch, scratch);  // CR0 set on sign-extended i32; folds cmpdi
   }
-  as_extsw(scratch, scratch);
-  as_cmpdi(scratch, 0);
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   ma_b(base, label);
 }
@@ -2277,9 +2278,8 @@ void MacroAssembler::branchTestPtr(Condition cond, Register lhs, Imm32 rhs,
     as_andi_rc(scratch, lhs, rhs.value);
   } else {
     move32(rhs, scratch);
-    as_and_(scratch, lhs, scratch);
+    as_and__rc(scratch, lhs, scratch);  // record form folds the cmpdi
   }
-  as_cmpdi(scratch, 0);
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   ma_b(base, label);
 }
@@ -2976,9 +2976,8 @@ void MacroAssembler::test32LoadPtr(Condition cond, const Address& addr,
     UseScratchRegisterScope temps2(asMasm());
     Register scratch2 = temps2.Acquire();
     move32(mask, scratch2);
-    as_and_(scratch, scratch, scratch2);
+    as_and__rc(scratch, scratch, scratch2);  // record form folds the cmpdi
   }
-  as_cmpdi(scratch, 0);
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   loadPtr(src, scratch);
   ma_cmp_move(dest, scratch, base);
@@ -2993,9 +2992,8 @@ void MacroAssembler::test32MovePtr(Condition cond, Register operand, Imm32 mask,
     as_andi_rc(scratch, operand, mask.value);
   } else {
     move32(mask, scratch);
-    as_and_(scratch, operand, scratch);
+    as_and__rc(scratch, operand, scratch);  // record form folds the cmpdi
   }
-  as_cmpdi(scratch, 0);
   Condition base = static_cast<Condition>(cond & ~Assembler::ConditionZero);
   ma_cmp_move(dest, src, base);
 }
