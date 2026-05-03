@@ -175,9 +175,12 @@ static inline bool IsContigMask32(uint32_t mask, unsigned& mb, unsigned& me) {
 // rotate-and-mask family (SH=0). On success, sets `lsb` (LSB-numbering
 // of lowest set bit) and `width` (number of contiguous 1-bits).
 // Caller picks the encoding:
-//   - lsb == 0:                low `width` bits set        → rldicl (mb6=64-width)
-//   - lsb + width == 64:       high `width` bits set       → rldicr (me6=width-1)
-//   - lsb + width <= 32:       contig mask within low 32   → rlwinm (zeros high 32)
+//   - lsb == 0:                low `width` bits set        → rldicl
+//   (mb6=64-width)
+//   - lsb + width == 64:       high `width` bits set       → rldicr
+//   (me6=width-1)
+//   - lsb + width <= 32:       contig mask within low 32   → rlwinm (zeros high
+//   32)
 //   - otherwise (mid-run mask straddling bit 32 with lsb>0): no SH=0 single
 //     insn fits, return false to fall back to scratch+and.
 static inline bool IsContigMask64(uint64_t mask, unsigned& lsb,
@@ -1480,8 +1483,8 @@ void MacroAssembler::ctz64(Register64 src, Register64 dest) {
     // and. (record form) sets CR0[eq] based on result; result is 0 iff src==0,
     // so this folds the explicit zero-check that would otherwise need cmpdi.
     as_and__rc(tmp, src.reg, tmp);  // tmp = x & -x; CR0[eq] = (src == 0)
-    as_cntlzd(tmp, tmp);             // tmp = clz(isolated bit)
-    as_subfic(dest.reg, tmp, 63);    // dest = 63 - clz = ctz (for nonzero)
+    as_cntlzd(tmp, tmp);            // tmp = clz(isolated bit)
+    as_subfic(dest.reg, tmp, 63);   // dest = 63 - clz = ctz (for nonzero)
     xs_li(tmp, 64);
     as_isel(dest.reg, tmp, dest.reg, Equal);  // CR0[eq] → 64 if src==0
   }
@@ -3088,7 +3091,8 @@ FaultingCodeOffset MacroAssembler::storeFloat32(FloatRegister src,
   }
   if (HasPOWER10() && is_intN((intptr_t)addr.offset, 34)) {
     return FaultingCodeOffset(
-        as_pstfs(src, addr.base, (int64_t)addr.offset, /*R=*/false).getOffset());
+        as_pstfs(src, addr.base, (int64_t)addr.offset, /*R=*/false)
+            .getOffset());
   }
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
@@ -3112,7 +3116,8 @@ FaultingCodeOffset MacroAssembler::storeDouble(FloatRegister src,
   }
   if (HasPOWER10() && is_intN((intptr_t)addr.offset, 34)) {
     return FaultingCodeOffset(
-        as_pstfd(src, addr.base, (int64_t)addr.offset, /*R=*/false).getOffset());
+        as_pstfd(src, addr.base, (int64_t)addr.offset, /*R=*/false)
+            .getOffset());
   }
   UseScratchRegisterScope temps(asMasm());
   Register scratch = temps.Acquire();
@@ -4394,17 +4399,21 @@ void MacroAssembler::q15MulrSatInt16x8(FloatRegister lhs, FloatRegister rhs,
 // zero source so the register allocator sees no clobbered VRs.
 // 2 insns: xxlxor scratch + vsubuXm dest, scratch, src. vneg{b,h}
 // doesn't exist in any POWER ISA, hence the subtract.
-#define DEF_NEG_INTNxM_VSUB(helper, vmxOp)                                     \
-  void MacroAssembler::helper(FloatRegister src, FloatRegister dest) {         \
-    ScratchSimd128Scope scratch(*this);                                        \
-    ZeroSimd128(*this, scratch);                                               \
-    vmxOp(dest.encoding() & 31, scratch.encoding() & 31, src.encoding() & 31); \
-  }
+void MacroAssembler::negInt8x16(FloatRegister src, FloatRegister dest) {
+  ScratchSimd128Scope scratch(*this);
+  ZeroSimd128(*this, scratch);
+  as_vsububm(dest.encoding() & 31, scratch.encoding() & 31,
+             src.encoding() & 31);
+}
 
-DEF_NEG_INTNxM_VSUB(negInt8x16, as_vsububm)
-    DEF_NEG_INTNxM_VSUB(negInt16x8, as_vsubuhm)
+void MacroAssembler::negInt16x8(FloatRegister src, FloatRegister dest) {
+  ScratchSimd128Scope scratch(*this);
+  ZeroSimd128(*this, scratch);
+  as_vsubuhm(dest.encoding() & 31, scratch.encoding() & 31,
+             src.encoding() & 31);
+}
 
-        void MacroAssembler::negInt32x4(FloatRegister src, FloatRegister dest) {
+void MacroAssembler::negInt32x4(FloatRegister src, FloatRegister dest) {
   if (HasPOWER9()) {
     EmitVmxUnary(
         *this,
@@ -4891,34 +4900,78 @@ void MacroAssembler::absFloat64x2(FloatRegister src, FloatRegister dest) {
 // second vmul. The splat-of-1 is now `vspltis{b,h}` (5-bit signed immediate
 // splat) — 1 insn vs the 3-insn movePtr+mtvsrd+vsplt sequence the previous
 // path used.
-#define DEF_EXT_ADD_PAIRWISE(helper, vsplti, vmulEvenOp, vmulOddOp, vaddOp)  \
-  void MacroAssembler::helper(FloatRegister src, FloatRegister dest) {       \
-    ScratchSimd128Scope scratch(*this);                                      \
-    uint8_t s = scratch.encoding() & 31;                                     \
-    uint8_t srcEnc = src.encoding() & 31;                                    \
-    uint8_t destEnc = dest.encoding() & 31;                                  \
-    /* Slot 0 = src (so dest may freely alias src).                        */\
-    /* Slot 1 = even product (freed into scratch before second vmul).      */\
-    RedZoneStashSimd128(*this, src, 0);                                      \
-    vsplti(s, 1);                   /* scratch = splat(1) */                 \
-    vmulEvenOp(destEnc, srcEnc, s); /* dest = even */                        \
-    RedZoneStashSimd128(*this, dest, 1);                                     \
-    RedZoneRestoreSimd128(*this, 0, scratch); /* scratch = src */            \
-    vsplti(destEnc, 1);             /* dest = splat(1) */                    \
-    vmulOddOp(destEnc, s, destEnc); /* dest = odd */                         \
-    RedZoneRestoreSimd128(*this, 1, scratch);                                \
-    vaddOp(destEnc, destEnc, s); /* dest = odd + even */                     \
-  }
+// Pattern: stash src to red zone slot 0 so dest can be freely overwritten;
+// vmul-even (signed/unsigned) of src with splat(1) produces sign/zero-extended
+// even-lane products into dest; stash that to slot 1 and rebuild scratch=src
+// (slot 0) and dest=splat(1); vmul-odd produces the odd products; restore
+// even from slot 1 and pairwise-add.
+void MacroAssembler::extAddPairwiseInt8x16(FloatRegister src,
+                                           FloatRegister dest) {
+  ScratchSimd128Scope scratch(*this);
+  uint8_t s = scratch.encoding() & 31;
+  uint8_t srcEnc = src.encoding() & 31;
+  uint8_t destEnc = dest.encoding() & 31;
+  RedZoneStashSimd128(*this, src, 0);
+  as_vspltisb(s, 1);
+  as_vmulesb(destEnc, srcEnc, s);
+  RedZoneStashSimd128(*this, dest, 1);
+  RedZoneRestoreSimd128(*this, 0, scratch);
+  as_vspltisb(destEnc, 1);
+  as_vmulosb(destEnc, s, destEnc);
+  RedZoneRestoreSimd128(*this, 1, scratch);
+  as_vadduhm(destEnc, destEnc, s);
+}
 
-DEF_EXT_ADD_PAIRWISE(extAddPairwiseInt8x16, as_vspltisb, as_vmulesb,
-                     as_vmulosb, as_vadduhm)
-DEF_EXT_ADD_PAIRWISE(unsignedExtAddPairwiseInt8x16, as_vspltisb, as_vmuleub,
-                     as_vmuloub, as_vadduhm)
-DEF_EXT_ADD_PAIRWISE(extAddPairwiseInt16x8, as_vspltish, as_vmulesh,
-                     as_vmulosh, as_vadduwm)
-DEF_EXT_ADD_PAIRWISE(unsignedExtAddPairwiseInt16x8, as_vspltish, as_vmuleuh,
-                     as_vmulouh, as_vadduwm)
-#undef DEF_EXT_ADD_PAIRWISE
+void MacroAssembler::unsignedExtAddPairwiseInt8x16(FloatRegister src,
+                                                   FloatRegister dest) {
+  ScratchSimd128Scope scratch(*this);
+  uint8_t s = scratch.encoding() & 31;
+  uint8_t srcEnc = src.encoding() & 31;
+  uint8_t destEnc = dest.encoding() & 31;
+  RedZoneStashSimd128(*this, src, 0);
+  as_vspltisb(s, 1);
+  as_vmuleub(destEnc, srcEnc, s);
+  RedZoneStashSimd128(*this, dest, 1);
+  RedZoneRestoreSimd128(*this, 0, scratch);
+  as_vspltisb(destEnc, 1);
+  as_vmuloub(destEnc, s, destEnc);
+  RedZoneRestoreSimd128(*this, 1, scratch);
+  as_vadduhm(destEnc, destEnc, s);
+}
+
+void MacroAssembler::extAddPairwiseInt16x8(FloatRegister src,
+                                           FloatRegister dest) {
+  ScratchSimd128Scope scratch(*this);
+  uint8_t s = scratch.encoding() & 31;
+  uint8_t srcEnc = src.encoding() & 31;
+  uint8_t destEnc = dest.encoding() & 31;
+  RedZoneStashSimd128(*this, src, 0);
+  as_vspltish(s, 1);
+  as_vmulesh(destEnc, srcEnc, s);
+  RedZoneStashSimd128(*this, dest, 1);
+  RedZoneRestoreSimd128(*this, 0, scratch);
+  as_vspltish(destEnc, 1);
+  as_vmulosh(destEnc, s, destEnc);
+  RedZoneRestoreSimd128(*this, 1, scratch);
+  as_vadduwm(destEnc, destEnc, s);
+}
+
+void MacroAssembler::unsignedExtAddPairwiseInt16x8(FloatRegister src,
+                                                   FloatRegister dest) {
+  ScratchSimd128Scope scratch(*this);
+  uint8_t s = scratch.encoding() & 31;
+  uint8_t srcEnc = src.encoding() & 31;
+  uint8_t destEnc = dest.encoding() & 31;
+  RedZoneStashSimd128(*this, src, 0);
+  as_vspltish(s, 1);
+  as_vmuleuh(destEnc, srcEnc, s);
+  RedZoneStashSimd128(*this, dest, 1);
+  RedZoneRestoreSimd128(*this, 0, scratch);
+  as_vspltish(destEnc, 1);
+  as_vmulouh(destEnc, s, destEnc);
+  RedZoneRestoreSimd128(*this, 1, scratch);
+  as_vadduwm(destEnc, destEnc, s);
+}
 
 void MacroAssembler::sqrtFloat32x4(FloatRegister src, FloatRegister dest) {
   as_xvsqrtsp(dest, src);
@@ -4942,8 +4995,9 @@ void MacroAssembler::unsignedConvertInt32x4ToFloat32x4(FloatRegister src,
 // xvcv{s,u}xwdp converts BE word 0 and BE word 2 of source to doubles in
 // BE dwords 0 and 1. vmrglw places src.word_BE[2,3] at the read positions,
 // matching the f32→f64 promote shape:
-//   vmrglw    scratch, src, src    ; BE words 2,3 of src → BE words 0,2 of scratch
-//   xvcv*xwdp dest, scratch        ; convert both, place in BE dwords 0,1
+//   vmrglw    scratch, src, src    ; BE words 2,3 of src → BE words 0,2 of
+//   scratch xvcv*xwdp dest, scratch        ; convert both, place in BE dwords
+//   0,1
 // Output BE dwords land as [convert(input lane 1), convert(input lane 0)],
 // which on PPC64LE storage IS the wasm output layout.
 //
@@ -4997,12 +5051,15 @@ void MacroAssembler::truncSatFloat64x2ToInt32x4(FloatRegister src,
   // dest is zeroed.
   ScratchSimd128Scope scratch(*this);
   as_xvcvdpsxws(scratch, src);
-  as_xvcmpeqdp(dest, src, src);  // NaN-mask: 0xFF...F per dword for non-NaN, 0 for NaN
+  as_xvcmpeqdp(dest, src,
+               src);  // NaN-mask: 0xFF...F per dword for non-NaN, 0 for NaN
   as_xxland(scratch, scratch, dest);
   as_xxlxor(dest, dest, dest);
-  as_xxinsertw(dest, scratch, 8);     // BE word 2 ← scratch.word_BE[1] = sat(wasm lane 1)
-  as_xxextractuw(scratch, scratch, 8); // scratch.word_BE[1] ← sat(wasm lane 0)
-  as_xxinsertw(dest, scratch, 12);    // BE word 3 ← scratch.word_BE[1] = sat(wasm lane 0)
+  as_xxinsertw(dest, scratch,
+               8);  // BE word 2 ← scratch.word_BE[1] = sat(wasm lane 1)
+  as_xxextractuw(scratch, scratch, 8);  // scratch.word_BE[1] ← sat(wasm lane 0)
+  as_xxinsertw(dest, scratch,
+               12);  // BE word 3 ← scratch.word_BE[1] = sat(wasm lane 0)
 }
 
 void MacroAssembler::unsignedTruncSatFloat64x2ToInt32x4(FloatRegister src,
@@ -5016,9 +5073,11 @@ void MacroAssembler::unsignedTruncSatFloat64x2ToInt32x4(FloatRegister src,
   ScratchSimd128Scope scratch(*this);
   as_xvcvdpuxws(scratch, src);
   as_xxlxor(dest, dest, dest);
-  as_xxinsertw(dest, scratch, 8);     // BE word 2 ← scratch.word_BE[1] = sat(wasm lane 1)
-  as_xxextractuw(scratch, scratch, 8); // scratch.word_BE[1] ← sat(wasm lane 0)
-  as_xxinsertw(dest, scratch, 12);    // BE word 3 ← scratch.word_BE[1] = sat(wasm lane 0)
+  as_xxinsertw(dest, scratch,
+               8);  // BE word 2 ← scratch.word_BE[1] = sat(wasm lane 1)
+  as_xxextractuw(scratch, scratch, 8);  // scratch.word_BE[1] ← sat(wasm lane 0)
+  as_xxinsertw(dest, scratch,
+               12);  // BE word 3 ← scratch.word_BE[1] = sat(wasm lane 0)
 }
 
 void MacroAssembler::truncFloat32x4ToInt32x4Relaxed(FloatRegister src,
@@ -5059,9 +5118,11 @@ void MacroAssembler::convertFloat64x2ToFloat32x4(FloatRegister src,
   ScratchSimd128Scope scratch(*this);
   as_xvcvdpsp(scratch, src);
   ZeroSimd128(*this, dest);
-  as_xxinsertw(dest, scratch, 8);     // dest BE word 2 ← scratch.word[1] = s(lane1)
+  as_xxinsertw(dest, scratch,
+               8);  // dest BE word 2 ← scratch.word[1] = s(lane1)
   as_xxextractuw(scratch, scratch, 8);  // scratch.word[1] ← s(lane0)
-  as_xxinsertw(dest, scratch, 12);    // dest BE word 3 ← scratch.word[1] = s(lane0)
+  as_xxinsertw(dest, scratch,
+               12);  // dest BE word 3 ← scratch.word[1] = s(lane0)
 }
 
 // f32x4 (low 2 lanes) → f64x2. Wasm `f64x2.promote_low_f32x4`. xvcvspdp
@@ -5512,7 +5573,7 @@ void MacroAssembler::bitmaskInt8x16(FloatRegister src, Register dest,
   // POWER8+ vbpermq-based bitmask: ctl[i] = (15-i)*8 produces the wasm-spec
   // bitmap (bit i = MSB of LE lane i) in dw0 low 16 bits.
   int8_t ctl[16] = {120, 112, 104, 96, 88, 80, 72, 64,
-                     56,  48,  40, 32, 24, 16,  8,  0};
+                    56,  48,  40,  32, 24, 16, 8,  0};
   loadConstantSimd128(SimdConstant::CreateX16(ctl), temp);
   as_vbpermq(temp.encoding() & 31, src.encoding() & 31, temp.encoding() & 31);
   as_mfvsrd(dest, temp);
@@ -5526,7 +5587,7 @@ void MacroAssembler::bitmaskInt16x8(FloatRegister src, Register dest,
   }
   // Same recipe as bitmaskInt8x16 but ctl picks halfword MSBs:
   // BE bit (14-2i)*8 for lane i, plus 8 ignore-bytes (high bit set).
-  int8_t ctl[16] = {112, 96, 80, 64, 48, 32, 16,    0,
+  int8_t ctl[16] = {112,  96,   80,   64,   48,   32,   16,   0,
                     -128, -128, -128, -128, -128, -128, -128, -128};
   loadConstantSimd128(SimdConstant::CreateX16(ctl), temp);
   as_vbpermq(temp.encoding() & 31, src.encoding() & 31, temp.encoding() & 31);
@@ -5541,9 +5602,8 @@ void MacroAssembler::bitmaskInt32x4(FloatRegister src, Register dest,
   }
   // Same recipe as bitmaskInt8x16 but ctl picks word MSBs:
   // BE bit (12-4i)*8 for lane i, plus 12 ignore-bytes (high bit set).
-  int8_t ctl[16] = {96,   64,   32,    0,
-                    -128, -128, -128, -128, -128, -128, -128, -128,
-                    -128, -128, -128, -128};
+  int8_t ctl[16] = {96,   64,   32,   0,    -128, -128, -128, -128,
+                    -128, -128, -128, -128, -128, -128, -128, -128};
   loadConstantSimd128(SimdConstant::CreateX16(ctl), temp);
   as_vbpermq(temp.encoding() & 31, src.encoding() & 31, temp.encoding() & 31);
   as_mfvsrd(dest, temp);
@@ -5557,9 +5617,8 @@ void MacroAssembler::bitmaskInt64x2(FloatRegister src, Register dest,
   }
   // Same recipe as the other bitmask variants. ctl picks dword MSBs:
   // BE bit 64 for lane 0, BE bit 0 for lane 1, plus 14 ignore-bytes.
-  int8_t ctl[16] = {64,    0,
-                    -128, -128, -128, -128, -128, -128, -128,
-                    -128, -128, -128, -128, -128, -128, -128};
+  int8_t ctl[16] = {64,   0,    -128, -128, -128, -128, -128, -128,
+                    -128, -128, -128, -128, -128, -128, -128, -128};
   loadConstantSimd128(SimdConstant::CreateX16(ctl), temp);
   as_vbpermq(temp.encoding() & 31, src.encoding() & 31, temp.encoding() & 31);
   as_mfvsrd(dest, temp);
@@ -5840,24 +5899,24 @@ void MacroAssembler::swizzleInt8x16(FloatRegister lhs, FloatRegister rhs,
 
   if (dest != rhs) {
     as_vspltisb(s, 15);
-    as_vsububs(s, s, r);                   // scratch = ctrl
-    as_vperm(d, l, l, s);                  // dest = vperm(lhs, lhs, ctrl)
+    as_vsububs(s, s, r);   // scratch = ctrl
+    as_vperm(d, l, l, s);  // dest = vperm(lhs, lhs, ctrl)
     as_vspltisb(s, 15);
-    as_vcmpgtub(s, r, s);              // scratch = 0xFF where rhs > 15
-    as_xxlandc(dest, dest, scratch);   // dest &= ~scratch (= bytes-to-keep)
+    as_vcmpgtub(s, r, s);             // scratch = 0xFF where rhs > 15
+    as_xxlandc(dest, dest, scratch);  // dest &= ~scratch (= bytes-to-keep)
     return;
   }
 
   // dest == rhs: vperm clobbers rhs, so build the bytes-to-zero mask first
   // and stash it. The xxlandc at the end consumes the un-inverted form.
   as_vspltisb(s, 15);
-  as_vcmpgtub(s, r, s);                // scratch = 0xFF where rhs > 15
+  as_vcmpgtub(s, r, s);  // scratch = 0xFF where rhs > 15
   RedZoneStashSimd128(*this, scratch, 0);
   as_vspltisb(s, 15);
-  as_vsububs(s, s, r);                 // scratch = ctrl
-  as_vperm(d, l, l, s);                // dest = vperm(lhs, lhs, ctrl)
+  as_vsububs(s, s, r);   // scratch = ctrl
+  as_vperm(d, l, l, s);  // dest = vperm(lhs, lhs, ctrl)
   RedZoneRestoreSimd128(*this, 0, scratch);
-  as_xxlandc(dest, dest, scratch);     // dest &= ~scratch (= bytes-to-keep)
+  as_xxlandc(dest, dest, scratch);  // dest &= ~scratch (= bytes-to-keep)
 }
 // SIMD 3-operand arithmetic (continued).
 
@@ -5973,22 +6032,52 @@ void MacroAssembler::widenDotInt16x8(FloatRegister lhs, FloatRegister rhs,
 }
 
 // SIMD variable-shift and FMA helpers.
+// Pattern: splat the GPR shift count across all lanes of a scratch VSR,
+// then issue a vector-shift on lhs and the splat. vsl{b,h} / vsr{b,h} /
+// vsra{b,h} use the low 3-or-4 bits of each lane's shift count, exactly
+// matching wasm modulo-N shift semantics.
 
-#define DEF_VAR_SHIFT_NARROW(helper, splatFn, vmxOp)                     \
-  void MacroAssembler::helper(FloatRegister lhs, Register rhs,           \
-                              FloatRegister dest) {                      \
-    ScratchSimd128Scope scratch(*this);                                  \
-    splatFn(rhs, scratch);                                               \
-    EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vmxOp), lhs, scratch, dest); \
-  }
+void MacroAssembler::leftShiftInt8x16(FloatRegister lhs, Register rhs,
+                                      FloatRegister dest) {
+  ScratchSimd128Scope scratch(*this);
+  splatX16(rhs, scratch);
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vslb), lhs, scratch, dest);
+}
 
-DEF_VAR_SHIFT_NARROW(leftShiftInt8x16, splatX16, vslb)
-DEF_VAR_SHIFT_NARROW(rightShiftInt8x16, splatX16, vsrab)
-DEF_VAR_SHIFT_NARROW(unsignedRightShiftInt8x16, splatX16, vsrb)
-DEF_VAR_SHIFT_NARROW(leftShiftInt16x8, splatX8, vslh)
-DEF_VAR_SHIFT_NARROW(rightShiftInt16x8, splatX8, vsrah)
-DEF_VAR_SHIFT_NARROW(unsignedRightShiftInt16x8, splatX8, vsrh)
-#undef DEF_VAR_SHIFT_NARROW
+void MacroAssembler::rightShiftInt8x16(FloatRegister lhs, Register rhs,
+                                       FloatRegister dest) {
+  ScratchSimd128Scope scratch(*this);
+  splatX16(rhs, scratch);
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsrab), lhs, scratch, dest);
+}
+
+void MacroAssembler::unsignedRightShiftInt8x16(FloatRegister lhs, Register rhs,
+                                               FloatRegister dest) {
+  ScratchSimd128Scope scratch(*this);
+  splatX16(rhs, scratch);
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsrb), lhs, scratch, dest);
+}
+
+void MacroAssembler::leftShiftInt16x8(FloatRegister lhs, Register rhs,
+                                      FloatRegister dest) {
+  ScratchSimd128Scope scratch(*this);
+  splatX8(rhs, scratch);
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vslh), lhs, scratch, dest);
+}
+
+void MacroAssembler::rightShiftInt16x8(FloatRegister lhs, Register rhs,
+                                       FloatRegister dest) {
+  ScratchSimd128Scope scratch(*this);
+  splatX8(rhs, scratch);
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsrah), lhs, scratch, dest);
+}
+
+void MacroAssembler::unsignedRightShiftInt16x8(FloatRegister lhs, Register rhs,
+                                               FloatRegister dest) {
+  ScratchSimd128Scope scratch(*this);
+  splatX8(rhs, scratch);
+  EmitVmxBinary(*this, VMX_BINARY_WRAPPER(vsrh), lhs, scratch, dest);
+}
 
 void MacroAssembler::leftShiftInt32x4(FloatRegister lhs, Register rhs,
                                       FloatRegister dest) {
