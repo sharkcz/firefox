@@ -1312,8 +1312,9 @@ void MacroAssembler::floorDoubleToInt32(FloatRegister src, Register dest,
   {
     // If top 2 bits of src are set, it's negative or NaN.
     as_mfvsrd(dest, src);
-    x_srdi(dest, dest, 62);
-    as_cmpdi(dest, 0);
+    // rldicl. = x_srdi + record form: dest = top 2 bits, CR0[eq]=(dest==0).
+    // Folds the explicit cmpdi src,0 that would otherwise drive the branch.
+    as_rldicl_rc(dest, dest, 2, 62);
     ma_b(NotEqual, fail);
   }
   bind(&notZero);
@@ -1346,8 +1347,9 @@ void MacroAssembler::floorFloat32ToInt32(FloatRegister src, Register dest,
     // applies: bit 63 = sign, bit 62 = exponent MSB. Nonzero means -0,
     // ±Inf, NaN, or a large magnitude — none of which is +0.
     as_mfvsrd(dest, src);
-    x_srdi(dest, dest, 62);
-    as_cmpdi(dest, 0);
+    // rldicl. = x_srdi + record form: dest = top 2 bits, CR0[eq]=(dest==0).
+    // Folds the explicit cmpdi src,0 that would otherwise drive the branch.
+    as_rldicl_rc(dest, dest, 2, 62);
     ma_b(NotEqual, fail);
   }
   bind(&notZero);
@@ -1428,8 +1430,9 @@ void MacroAssembler::truncDoubleToInt32(FloatRegister src, Register dest,
   ma_b(NotEqual, &notZero);
   {
     as_mfvsrd(dest, src);
-    x_srdi(dest, dest, 62);
-    as_cmpdi(dest, 0);
+    // rldicl. = x_srdi + record form: dest = top 2 bits, CR0[eq]=(dest==0).
+    // Folds the explicit cmpdi src,0 that would otherwise drive the branch.
+    as_rldicl_rc(dest, dest, 2, 62);
     ma_b(NotEqual, fail);
   }
   bind(&notZero);
@@ -1455,8 +1458,9 @@ void MacroAssembler::truncFloat32ToInt32(FloatRegister src, Register dest,
   ma_b(NotEqual, &notZero);
   {
     as_mfvsrd(dest, src);
-    x_srdi(dest, dest, 62);
-    as_cmpdi(dest, 0);
+    // rldicl. = x_srdi + record form: dest = top 2 bits, CR0[eq]=(dest==0).
+    // Folds the explicit cmpdi src,0 that would otherwise drive the branch.
+    as_rldicl_rc(dest, dest, 2, 62);
     ma_b(NotEqual, fail);
   }
   bind(&notZero);
