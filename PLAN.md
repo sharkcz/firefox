@@ -295,6 +295,19 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
   with the same off-by-1 pattern, the bug is in GCC's emitted relocation
   type/addend and needs a GCC bug instead.
 
+  **Workaround verified 2026-05-03:** `--enable-linker=bfd` (`mozconfig.bfd`
+  on the P10 box, `obj-ff-ppc64-bfd/`) builds a libxul.so that boots
+  cleanly under `firefox --headless --screenshot` — produces a valid PNG,
+  exit 0, no SIGTRAP, no fresh coredump. So the bug is conclusively in
+  LLD 19.1.7's PPC64 backend, not in GCC's emitted relocations. **Action
+  items:** (a) flip the P10 box's `obj-ff-ppc64/.mozconfig` to
+  `--enable-linker=bfd` as the production setting; (b) file an upstream
+  LLD bug against `lld/ELF/Arch/PPC64.cpp` describing the missing
+  `+0x8000` rounding step in `R_PPC64_TOC16_HA` resolution for
+  `__toc_save_*` PLT-style stubs. Reproducer is "any libxul-sized PPC64
+  link with `-mcpu=power10` and `--enable-linker=lld`" — the bug fires
+  in ~half of stubs purely as a function of `(target − r2) & 0x8000`.
+
   **Upstream PR plan (Google Skia).** The vendor copy carries this patch
   until upstream lands an equivalent. Plan for lodging a change with
   Google:
