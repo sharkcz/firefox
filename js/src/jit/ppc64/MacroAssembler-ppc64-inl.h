@@ -4900,102 +4900,70 @@ void MacroAssembler::absFloat64x2(FloatRegister src, FloatRegister dest) {
 // second vmul. The splat-of-1 is now `vspltis{b,h}` (5-bit signed immediate
 // splat) — 1 insn vs the 3-insn movePtr+mtvsrd+vsplt sequence the previous
 // path used.
-// Pattern: stash src to red zone slot 0 so dest can be freely overwritten;
-// vmul-even (signed/unsigned) of src with splat(1) produces sign/zero-extended
-// even-lane products into dest; stash that to slot 1 and rebuild scratch=src
-// (slot 0) and dest=splat(1); vmul-odd produces the odd products; restore
-// even from slot 1 and pairwise-add.
+// vmule{s,u}b + vmulo{s,u}b + vadduhm collapse the i8x16 → i16x8 pairwise
+// extend-add into 4 instructions. The trick: vmulosb's VRT can alias VRB
+// (per Power ISA — VRA/VRB are read before VRT is written), so the second
+// multiply consumes splat(1) from `scratch` and writes the odd products
+// back into `scratch`, freeing splat(1) without an extra register. This
+// requires dest != src (LIR enforces via useRegister; see Lowering-ppc64.cpp).
 void MacroAssembler::extAddPairwiseInt8x16(FloatRegister src,
                                            FloatRegister dest) {
+  MOZ_ASSERT(dest != src,
+             "extAddPairwiseInt8x16 needs dest != src; LIR enforces this");
   ScratchSimd128Scope scratch(*this);
   uint8_t s = scratch.encoding() & 31;
   uint8_t srcEnc = src.encoding() & 31;
   uint8_t destEnc = dest.encoding() & 31;
-  RedZoneStashSimd128(*this, src, 0);
-  as_vspltisb(s, 1);
-  as_vmulesb(destEnc, srcEnc, s);
-  RedZoneStashSimd128(*this, dest, 1);
-  RedZoneRestoreSimd128(*this, 0, scratch);
-  as_vspltisb(destEnc, 1);
-  as_vmulosb(destEnc, s, destEnc);
-  RedZoneRestoreSimd128(*this, 1, scratch);
+  as_vspltisb(s, 1);              // scratch = splat(1.i8)
+  as_vmulesb(destEnc, srcEnc, s); // dest = sign-extended even products (i16)
+  as_vmulosb(s, srcEnc, s);       // scratch = sext odd products; VRT==VRB ok
   as_vadduhm(destEnc, destEnc, s);
 }
 
 void MacroAssembler::unsignedExtAddPairwiseInt8x16(FloatRegister src,
                                                    FloatRegister dest) {
+  MOZ_ASSERT(dest != src,
+             "unsignedExtAddPairwiseInt8x16 needs dest != src; LIR enforces");
   ScratchSimd128Scope scratch(*this);
   uint8_t s = scratch.encoding() & 31;
   uint8_t srcEnc = src.encoding() & 31;
   uint8_t destEnc = dest.encoding() & 31;
-  RedZoneStashSimd128(*this, src, 0);
   as_vspltisb(s, 1);
   as_vmuleub(destEnc, srcEnc, s);
-  RedZoneStashSimd128(*this, dest, 1);
-  RedZoneRestoreSimd128(*this, 0, scratch);
-  as_vspltisb(destEnc, 1);
-  as_vmuloub(destEnc, s, destEnc);
-  RedZoneRestoreSimd128(*this, 1, scratch);
+  as_vmuloub(s, srcEnc, s);
   as_vadduhm(destEnc, destEnc, s);
 }
 
 // vmsumshm/vmsumuhm collapse the i16x8 → i32x4 pairwise-add into a single
 // multiply-sum: VT.i32[k] = VRA.i16[2k]*VRB.i16[2k] + VRA.i16[2k+1]*VRB.i16[2k+1]
 // + VRC.i32[k]. With VRB = splat(1) and VRC = 0 this is exactly the wasm
-// i32x4.extadd_pairwise_i16x8_{s,u} contract. 3 insns when dest != src;
-// LWasmUnarySimd128 uses useRegisterAtStart so dest may alias src — in that
-// case we put splat(1) into scratch (preserving src in dest) and use a
-// red-zone slot for the zero VRC operand.
+// i32x4.extadd_pairwise_i16x8_{s,u} contract.
+//
+// The PPC64 LIR forces dest != src for these two ops via useRegister (see
+// LIRGenerator::visitWasmUnarySimd128 in Lowering-ppc64.cpp), so we can
+// freely overwrite dest with splat(1) before vmsumshm reads src. 3 insns
+// total. If a future caller bypasses the LIR with dest == src, the assert
+// catches it before we silently corrupt the input.
 void MacroAssembler::extAddPairwiseInt16x8(FloatRegister src,
                                            FloatRegister dest) {
+  MOZ_ASSERT(dest != src,
+             "extAddPairwiseInt16x8 needs dest != src; LIR enforces this");
   ScratchSimd128Scope scratch(*this);
-  if (dest != src) {
-    as_xxlxor(scratch, scratch, scratch);  // scratch = 0 (VRC addend)
-    as_vspltish(dest.encoding() & 31, 1);  // dest = splat(1) (VRB multiplier)
-    as_vmsumshm(dest.encoding() & 31, src.encoding() & 31,
-                dest.encoding() & 31, scratch.encoding() & 31);
-    return;
-  }
-  // dest == src: load splat(1) into scratch instead, stash zero to the red
-  // zone, restore zero into scratch after the splat is consumed... actually
-  // simpler: use vmule/vmulo + vadd trio with red zone. Same shape as the
-  // pre-vmsumshm fallback for i8x16.
-  uint8_t s = scratch.encoding() & 31;
-  uint8_t srcEnc = src.encoding() & 31;
-  uint8_t destEnc = dest.encoding() & 31;
-  RedZoneStashSimd128(*this, src, 0);
-  as_vspltish(s, 1);
-  as_vmulesh(destEnc, srcEnc, s);
-  RedZoneStashSimd128(*this, dest, 1);
-  RedZoneRestoreSimd128(*this, 0, scratch);
-  as_vspltish(destEnc, 1);
-  as_vmulosh(destEnc, s, destEnc);
-  RedZoneRestoreSimd128(*this, 1, scratch);
-  as_vadduwm(destEnc, destEnc, s);
+  as_xxlxor(scratch, scratch, scratch);  // scratch = 0 (VRC addend)
+  as_vspltish(dest.encoding() & 31, 1);  // dest = splat(1) (VRB multiplier)
+  as_vmsumshm(dest.encoding() & 31, src.encoding() & 31,
+              dest.encoding() & 31, scratch.encoding() & 31);
 }
 
 void MacroAssembler::unsignedExtAddPairwiseInt16x8(FloatRegister src,
                                                    FloatRegister dest) {
+  MOZ_ASSERT(dest != src,
+             "unsignedExtAddPairwiseInt16x8 needs dest != src; LIR enforces");
   ScratchSimd128Scope scratch(*this);
-  if (dest != src) {
-    as_xxlxor(scratch, scratch, scratch);
-    as_vspltish(dest.encoding() & 31, 1);
-    as_vmsumuhm(dest.encoding() & 31, src.encoding() & 31,
-                dest.encoding() & 31, scratch.encoding() & 31);
-    return;
-  }
-  uint8_t s = scratch.encoding() & 31;
-  uint8_t srcEnc = src.encoding() & 31;
-  uint8_t destEnc = dest.encoding() & 31;
-  RedZoneStashSimd128(*this, src, 0);
-  as_vspltish(s, 1);
-  as_vmuleuh(destEnc, srcEnc, s);
-  RedZoneStashSimd128(*this, dest, 1);
-  RedZoneRestoreSimd128(*this, 0, scratch);
-  as_vspltish(destEnc, 1);
-  as_vmulouh(destEnc, s, destEnc);
-  RedZoneRestoreSimd128(*this, 1, scratch);
-  as_vadduwm(destEnc, destEnc, s);
+  as_xxlxor(scratch, scratch, scratch);
+  as_vspltish(dest.encoding() & 31, 1);
+  as_vmsumuhm(dest.encoding() & 31, src.encoding() & 31,
+              dest.encoding() & 31, scratch.encoding() & 31);
 }
 
 void MacroAssembler::sqrtFloat32x4(FloatRegister src, FloatRegister dest) {

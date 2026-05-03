@@ -1180,9 +1180,33 @@ void LIRGenerator::visitWasmScalarToSimd128(MWasmScalarToSimd128* ins) {
 void LIRGenerator::visitWasmUnarySimd128(MWasmUnarySimd128* ins) {
 #ifdef ENABLE_WASM_SIMD
   MOZ_ASSERT(ins->type() == MIRType::Simd128);
-  auto* lir = new (alloc())
-      LWasmUnarySimd128(useRegisterAtStart(ins->input()),
-                        LDefinition::BogusTemp());
+  // Most unary SIMD ops tolerate dest aliasing src and use useRegisterAtStart
+  // for tighter register allocation. A few PPC64 helpers have an unconditional
+  // single-instruction or short-sequence fast path that requires dest != src
+  // — list those below to force a distinct register via useRegister.
+  bool needsDistinctDest = false;
+  switch (ins->simdOp()) {
+    case wasm::SimdOp::I32x4ExtaddPairwiseI16x8S:
+    case wasm::SimdOp::I32x4ExtaddPairwiseI16x8U:
+      // vmsumshm/vmsumuhm with VRA=src, VRB=splat(1), VRC=zero: 3 insns vs
+      // the 9-insn red-zone fallback when dest aliases src. See
+      // MacroAssembler::extAddPairwiseInt16x8.
+      needsDistinctDest = true;
+      break;
+    case wasm::SimdOp::I16x8ExtaddPairwiseI8x16S:
+    case wasm::SimdOp::I16x8ExtaddPairwiseI8x16U:
+      // vmulesb/eub + vmulosb/oub + vadduhm: 4 insns vs 9-insn red-zone
+      // fallback. The vmulosb VRT==VRB aliasing keeps splat(1) live across
+      // the second multiply. See MacroAssembler::extAddPairwiseInt8x16.
+      needsDistinctDest = true;
+      break;
+    default:
+      break;
+  }
+  auto* lir = new (alloc()) LWasmUnarySimd128(
+      needsDistinctDest ? useRegister(ins->input())
+                        : useRegisterAtStart(ins->input()),
+      LDefinition::BogusTemp());
   define(lir, ins);
 #else
   MOZ_CRASH("No SIMD");
