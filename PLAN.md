@@ -674,7 +674,26 @@ ac_add_options --disable-debug-symbols
 ```
 
 Why each non-obvious option:
-- **`-mcpu=$silicon` (not `-mtune=`)** — `-mtune=X` only schedules for X but emits baseline ppc64le code. `-mcpu=X` is what actually emits ISA-specific instructions (`paddi`/`pld`/`vextract*m` on P10; `cnttzd`/`xxbrd`/`xs{min,max}jdp`/`mcrxrx`/`addpcis` on P9). Speedometer 4 is dominated by C++/Rust paths in libxul/Skia/jemalloc/Stylo (top hot leaves at ≥1.3 % self-time include `SkARGB32_Opaque_Blitter`, `pthread_mutex_lock` from `arena_dalloc`, and `RuleNode::drop_without_free_list`); none of these are JIT-emitted, so C++ codegen quality is the lever that moves the needle.
+- **`-mcpu=$silicon` (not `-mtune=`)** — `-mtune=X` only schedules for X but emits baseline ppc64le code. `-mcpu=X` is what actually emits ISA-specific instructions (`paddi`/`pld`/`vextract*m` on P10; `cnttzd`/`xxbrd`/`xs{min,max}jdp`/`mcrxrx`/`addpcis` on P9). Speedometer 4 is dominated by C++/Rust paths in libxul/Skia/jemalloc/Stylo; none of these are JIT-emitted, so C++ codegen quality is the lever that moves the needle.
+
+  **Post-Skia fresh perf record (P9, Speedometer 4 5-iter, score 24.8 ± 1.9, `cycles:u`, 2026-05-03):**
+
+  | self-% | symbol | layer |
+  |---|---|---|
+  | **27.89** | `__pthread_mutex_unlock_usercnt` | libc / mozjemalloc lock |
+  | **23.17** | `pthread_mutex_lock@@GLIBC_2.17` | libc / mozjemalloc lock |
+  | 5.19 | `__cvdso_clock_gettime_data` | TimeStamp::Now |
+  | 2.66 | `ArenaCollection::MayPurgeSteps` | mozjemalloc purge |
+  | 0.95 + 0.83 + 0.80 + 0.68 | moz_xmalloc / arena_dalloc / choose_arena / MallocSmall | mozjemalloc |
+  | 0.84 | `RuleNode::drop_without_free_list` | Stylo |
+  | 0.68 / 0.36 | `__memset_power8` / `__memcpy_power7` | libc memset/memcpy (P9 has no `_power9` variants in glibc 2.43; P10 picks `_power10`) |
+  | 0.43 | `StrongRuleNode::ensure_child` | Stylo |
+  | 0.31 | `SelectorMap::get_matching_rules` | Stylo |
+  | 0.53 | `SnowWhiteKiller::Visit` | Cycle Collector |
+
+  **Headline:** ~51 % of all userspace cycles are in `pthread_mutex_lock` + `unlock`. Per-caller attribution: 99 % of those samples come from mozjemalloc — `arena_dalloc` (3412), `arena_t::MallocSmall` (2449), `arena_t::Purge` (1089), `ArenaCollection::MayPurgeSteps` (1073). The remaining 1 % is `mozilla::detail::MutexImpl` + NSPR `PR_*` locks (negligible).
+
+  **Implication for PPC64 perf work:** **mozjemalloc per-arena mutex is the dominant target by ~30× over Stylo.** PPC64's expensive `lwsync` (~10–30 cycles) makes even uncontended mutex ops costly; the lock fast path is heavy on PPC64 in a way that x86's pause-loop spin path isn't. Stylo `RuleNode::drop_without_free_list` self-time is 0.84 % (the historical "1.33–2.11 %" was the with-children inclusive figure) — well-engineered already; not worth chasing micro-optimizations there. **Where to dig if/when the next perf round opens:** (a) inspect mozjemalloc's lock pattern on `arena_dalloc` / `arena_t::MallocSmall` for a fast-path simplification, (b) see if upstream jemalloc's lock-free fast path (`tcache`) can be ported to mozjemalloc's PPC64 build, (c) bump arena count via `MOZ_ARENAS` to fan out the lock (Speedometer is mostly single-threaded so this is small win), (d) reduce `TimeStamp::Now` call frequency in Mozilla scheduler/profiler.
 - **`--enable-lto`** — cross-TU inlining shrinks the call frequency into hot allocator/mutex paths and lets GCC dead-code-eliminate across libxul. ~6 % Speedometer gain on P10 vs the previous `-mtune=` + no-LTO configuration.
 - **`--disable-debug-symbols`** — `--disable-debug` (above) only switches off debug *builds*; release Firefox still compiles with `-g` by default and drags ~5–8 GiB of debug data into the libxul link. Off here to keep the link memory tractable on smaller hosts.
 - **`--enable-linker=lld`** — gold is unsupported on ppc64le (historically buggy); BFD works but is materially slower. lld is the practical default.
