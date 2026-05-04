@@ -526,7 +526,6 @@ enum PPCOpcodes {
   PPC_lhax = 0x7C0002AE,
   PPC_lhz = 0xA0000000,
   PPC_lhzx = 0x7C00022E,
-  PPC_lhbrx = 0x7C00062C,
   PPC_lwa = 0xE8000002,
   PPC_lwarx = 0x7C000028,
   PPC_lwz = 0x80000000,
@@ -534,7 +533,6 @@ enum PPCOpcodes {
   // equivalent of lwzx + extsw.
   PPC_lwax = 0x7C0002AA,
   PPC_lwzx = 0x7C00002E,
-  PPC_lwbrx = 0x7C00042C,
   PPC_mcrxrx = 0x7C000480,
   PPC_mcrf = 0x4C000000,
   PPC_mcrfs = 0xFC000080,
@@ -610,7 +608,6 @@ enum PPCOpcodes {
   PPC_sth = 0xB0000000,
   PPC_sthcx = 0x7C0005AD,
   PPC_sthx = 0x7C00032E,
-  PPC_sthbrx = 0x7C00072C,
   PPC_stop = 0x4C0002E4,
   PPC_stw = 0x90000000,
   PPC_stwu = 0x94000000,
@@ -1698,11 +1695,9 @@ class Assembler : public AssemblerShared {
   BufferOffset as_lbzx(Register rd, Register ra, Register rb);
   BufferOffset as_lhax(Register rd, Register ra, Register rb);
   BufferOffset as_lhzx(Register rd, Register ra, Register rb);
-  BufferOffset as_lhbrx(Register rd, Register ra, Register rb);
   BufferOffset as_lwzx(Register rd, Register ra, Register rb);
   // X-form sign-extending word load. Single-insn equivalent of lwzx + extsw.
   BufferOffset as_lwax(Register rd, Register ra, Register rb);
-  BufferOffset as_lwbrx(Register rd, Register ra, Register rb);
   BufferOffset as_lwarx(Register rd, Register ra, Register rb);
   BufferOffset as_lbarx(Register rd, Register ra, Register rb);
   BufferOffset as_lharx(Register rd, Register ra, Register rb);
@@ -1715,7 +1710,6 @@ class Assembler : public AssemblerShared {
   BufferOffset as_stwbrx(Register rd, Register ra, Register rb);
   BufferOffset as_sthx(Register rd, Register ra, Register rb);
   BufferOffset as_sthcx(Register rd, Register ra, Register rb);
-  BufferOffset as_sthbrx(Register rd, Register ra, Register rb);
   BufferOffset as_stdx(Register rd, Register ra, Register rb);
   BufferOffset as_stdcx(Register rd, Register ra, Register rb);
   BufferOffset as_stdux(Register rd, Register ra, Register rb);

@@ -3095,24 +3095,6 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       break;
     }
 
-    // --- Byte-reversed loads ---
-    case 790: {
-      // lhbrx
-      uint64_t ea = XFormEA(this, instr);
-      uint16_t val = readHU(ea, instr);
-      val = __builtin_bswap16(val);
-      setRegister(rt, U64(val));
-      break;
-    }
-    case 534: {
-      // lwbrx
-      uint64_t ea = XFormEA(this, instr);
-      uint32_t val = readWU(ea, instr);
-      val = __builtin_bswap32(val);
-      setRegister(rt, U64(val));
-      break;
-    }
-
     // --- Indexed stores ---
     case 149: {
       // stdx
@@ -3176,13 +3158,6 @@ void Simulator::decodeXForm(SimInstruction* instr) {
     }
 
     // --- Byte-reversed stores ---
-    case 918: {
-      // sthbrx
-      uint64_t ea = XFormEA(this, instr);
-      uint16_t val = U16(getRegister(rt));
-      writeH(ea, __builtin_bswap16(val), instr);
-      break;
-    }
     case 662: {
       // stwbrx
       uint64_t ea = XFormEA(this, instr);

@@ -1183,11 +1183,11 @@ DEF_DFORM(stdu)
 // --- Integer loads/stores (X-form, indexed) ---
 
 #define DEF_MEMx(op) DEF_XFORM(op)
-DEF_MEMx(lbzx) DEF_MEMx(lhax) DEF_MEMx(lhzx) DEF_MEMx(lhbrx) DEF_MEMx(lwax)
-    DEF_MEMx(lwzx) DEF_MEMx(lwbrx) DEF_MEMx(lwarx) DEF_MEMx(lbarx)
+DEF_MEMx(lbzx) DEF_MEMx(lhax) DEF_MEMx(lhzx) DEF_MEMx(lwax)
+    DEF_MEMx(lwzx) DEF_MEMx(lwarx) DEF_MEMx(lbarx)
         DEF_MEMx(lharx) DEF_MEMx(ldx) DEF_MEMx(ldarx) DEF_MEMx(stbx)
             DEF_MEMx(stbcx) DEF_MEMx(stwx) DEF_MEMx(stwbrx) DEF_MEMx(sthx)
-                DEF_MEMx(sthcx) DEF_MEMx(sthbrx) DEF_MEMx(stdx) DEF_MEMx(stdcx)
+                DEF_MEMx(sthcx) DEF_MEMx(stdx) DEF_MEMx(stdcx)
                     DEF_MEMx(stwcx)
 #undef DEF_MEMx
 
