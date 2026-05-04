@@ -865,16 +865,16 @@ Any non-trivial PPC64 codegen change runs the full 10-sweep matrix below before 
 |---|---|---|
 | 1 | jit-test | default (P9 native via `getauxval(AT_HWCAP2)`) |
 | 2 | jit-test | `MOZ_PPC64_FORCE_POWER8=1` |
-| 3 | jstests | default — invoked as `MACH_MAIN_PID=$$ ./mach jstests --shell <js> -- --no-progress --timeout 300` to bypass the unrelated `libglean_ffi.so` segfault on `./mach jstests` start-up |
-| 4 | jstests | `MOZ_PPC64_FORCE_POWER8=1` (with the same `MACH_MAIN_PID` workaround) |
+| 3 | jstests | default — invoked as `python3 js/src/tests/jstests.py …` to bypass the unrelated `libglean_ffi.so` segfault that fires when `./mach jstests` starts up |
+| 4 | jstests | `MOZ_PPC64_FORCE_POWER8=1` |
 
 **Real PPC64 silicon — POWER10** (`power10` SSH alias, `obj-sm-dbgopt`):
 
 | # | Suite | Env |
 |---|---|---|
-| 5 | jit-test | default (P10 native — exercises paddi/pld/plxv/setbc/vextract{b,h,w,d}m/vmulld/vmsumudm) |
+| 5 | jit-test | default (P10 native — exercises paddi/pld/plxv/setbc/vextract{b,h,w,d}m/vmulld/vmsumudm; needs `--timeout 600` because `wasm/atomicity.js` is genuinely slow on real P10 — the lock-test harness times out at the default 300 s, but the test itself is correct) |
 | 6 | jit-test | `MOZ_PPC64_FORCE_POWER9=1` (P9 path on P10 silicon — second sanity check on the P9 codegen) |
-| 7 | jstests | default (with `MACH_MAIN_PID=$$` workaround as for P9) |
+| 7 | jstests | default (same `python3 js/src/tests/jstests.py …` direct-invocation pattern as P9) |
 
 **ARM64-host simulator** (`tle@192.168.64.3`, `obj-sim-ppc64`) — keep as the third source of truth for cross-checking encoder bytes, especially for SIMD/LE byte-order paths:
 
@@ -887,24 +887,24 @@ Any non-trivial PPC64 codegen change runs the full 10-sweep matrix below before 
 | 12 | jstests | `MOZ_PPC64_FORCE_POWER10=1` |
 | 13 | jstests | `MOZ_PPC64_FORCE_POWER8=1` |
 
-Test commands (all background-able via `Bash run_in_background:true` per `feedback_no_blocking_poll.md`):
+Test commands (all background-able via `Bash run_in_background:true` per `feedback_no_blocking_poll.md`). Note the jstests rows invoke `python3 js/src/tests/jstests.py` directly — running through `./mach jstests` triggers a `libglean_ffi.so` segfault on PPC64 hosts at startup (and on the sim host the `mach` wrapper also makes `shell/os.js` flag the parent process as still-alive when killed, producing a spurious "killed process should not have exitStatus" regression). Direct invocation skips both:
 
 ```sh
 # jit-test (real P9)
 ssh tle@192.168.1.247 'cd /home/tle/Work/firefox && \
   python3 js/src/jit-test/jit_test.py --no-progress -f --timeout 300 obj-sm-dbgopt/dist/bin/js' > log
 
-# jstests (real P9, MACH_MAIN_PID=$$ workaround)
+# jstests (real P9)
 ssh tle@192.168.1.247 'cd /home/tle/Work/firefox && \
-  MACH_MAIN_PID=$$ ./mach jstests --shell obj-sm-dbgopt/dist/bin/js -- --no-progress --timeout 300' > log
+  python3 js/src/tests/jstests.py --no-progress --timeout 300 obj-sm-dbgopt/dist/bin/js' > log
 
-# jit-test (real P10)
+# jit-test (real P10) — atomicity.js needs >300 s on this silicon
 ssh power10 'cd ~/Work/firefox && \
-  python3 js/src/jit-test/jit_test.py --no-progress -f --timeout 300 obj-sm-dbgopt/dist/bin/js' > log
+  python3 js/src/jit-test/jit_test.py --no-progress -f --timeout 600 obj-sm-dbgopt/dist/bin/js' > log
 
-# jstests (real P10, MACH_MAIN_PID=$$ workaround)
+# jstests (real P10)
 ssh power10 'cd ~/Work/firefox && \
-  MACH_MAIN_PID=$$ ./mach jstests --shell obj-sm-dbgopt/dist/bin/js -- --no-progress --timeout 300' > log
+  python3 js/src/tests/jstests.py --no-progress --timeout 300 obj-sm-dbgopt/dist/bin/js' > log
 
 # jit-test (sim, prepend MOZ_PPC64_FORCE_POWER{8,9,10}=1)
 ssh tle@192.168.64.3 'cd /home/tle/Work/firefox && MOZ_PPC64_FORCE_POWER9=1 \
@@ -912,7 +912,7 @@ ssh tle@192.168.64.3 'cd /home/tle/Work/firefox && MOZ_PPC64_FORCE_POWER9=1 \
 
 # jstests (sim)
 ssh tle@192.168.64.3 'cd /home/tle/Work/firefox && MOZ_PPC64_FORCE_POWER9=1 \
-  ./mach jstests --shell obj-sim-ppc64/dist/bin/js -- --no-progress --timeout 240' > log
+  python3 js/src/tests/jstests.py --no-progress --timeout 240 obj-sim-ppc64/dist/bin/js' > log
 ```
 
 ### Pre-commit empirical checks for new opcodes
