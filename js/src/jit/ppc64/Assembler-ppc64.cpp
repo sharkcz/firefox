@@ -519,11 +519,6 @@ BufferOffset Assembler::as_neg(Register rd, Register rs) {
   return writeInst(InstReg(PPC_neg, rd, rs, r0).encode());
 }
 
-BufferOffset Assembler::as_nego(Register rd, Register rs) {
-  spew("nego\t%3s,%3s", rd.name(), rs.name());
-  return writeInst(InstReg(PPC_nego, rd, rs, r0).encode());
-}
-
 // Compare instructions.
 BufferOffset Assembler::as_cmpd(CRegisterID cr, Register ra, Register rb) {
   spew("cmpd\tcr%d,%3s,%3s", cr, ra.name(), rb.name());
@@ -1024,17 +1019,9 @@ BufferOffset Assembler::as_addis(Register rd, Register ra, int16_t im,
   return writeInst(InstImm(PPC_addis, rd, ra, im).encode());
 }
 
-DEF_ALUI(addic)
 DEF_ALUI(mulli)
 DEF_ALUI(subfic)
 #undef DEF_ALUI
-
-// addic. — separate primary opcode (13), unlike addic (12). The CR0
-// update bit is implicit in the opcode itself, not bit 0 of the insn.
-BufferOffset Assembler::as_addic_rc(Register rd, Register ra, int16_t im) {
-  spew("addic.\t%3s,%3s,%d", rd.name(), ra.name(), im);
-  return writeInst(InstImm(PPC_addic_dot, rd, ra, im).encode());
-}
 
 // --- ALU unary/extended ---
 
@@ -1079,19 +1066,9 @@ BufferOffset Assembler::as_or_(Register rd, Register rs, Register rb) {
   return writeInst(InstReg(PPC_or_, rs, rd, rb).encode());
 }
 
-BufferOffset Assembler::as_or__rc(Register rd, Register rs, Register rb) {
-  spew("or.\t%3s,%3s,%3s", rd.name(), rs.name(), rb.name());
-  return writeInst(InstReg(PPC_or_, rs, rd, rb).encode() | 0x1);
-}
-
 BufferOffset Assembler::as_xor_(Register rd, Register rs, Register rb) {
   spew("xor\t%3s,%3s,%3s", rd.name(), rs.name(), rb.name());
   return writeInst(InstReg(PPC_xor_, rs, rd, rb).encode());
-}
-
-BufferOffset Assembler::as_xor__rc(Register rd, Register rs, Register rb) {
-  spew("xor.\t%3s,%3s,%3s", rd.name(), rs.name(), rb.name());
-  return writeInst(InstReg(PPC_xor_, rs, rd, rb).encode() | 0x1);
 }
 
 BufferOffset Assembler::as_and_(Register rd, Register rs, Register rb) {
@@ -1114,11 +1091,6 @@ DEF_DFORMS(xoris)
 BufferOffset Assembler::as_andi_rc(Register rd, Register ra, uint16_t im) {
   spew("andi.\t%3s,%3s,%d", rd.name(), ra.name(), im);
   return writeInst(InstImm(PPC_andi_dot, ra, rd, im).encode());
-}
-
-BufferOffset Assembler::as_andis_rc(Register rd, Register ra, uint16_t im) {
-  spew("andis.\t%3s,%3s,%d", rd.name(), ra.name(), im);
-  return writeInst(InstImm(PPC_andis_dot, ra, rd, im).encode());
 }
 
 // --- Sign extension ---

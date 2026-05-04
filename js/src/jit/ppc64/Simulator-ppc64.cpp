@@ -2377,16 +2377,6 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       if (rc) updateCR0(result);
       break;
     }
-    case 616: {
-      // nego: RT = -RA, set OV
-      int64_t ra_val = getRegister(ra);
-      int64_t result = -ra_val;
-      setRegister(rt, result);
-      bool ov = (ra_val == INT64_MIN);
-      setXEROV(ov);
-      if (rc) updateCR0(result);
-      break;
-    }
 
     // --- Multiply ---
     case 233: {
