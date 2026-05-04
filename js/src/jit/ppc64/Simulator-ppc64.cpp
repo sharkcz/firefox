@@ -2104,11 +2104,6 @@ void Simulator::decodeDFormStore(SimInstruction* instr) {
       // stw
       writeW(ea, I32(getRegister(rs)), instr);
       break;
-    case 37:
-      // stwu
-      writeW(ea, I32(getRegister(rs)), instr);
-      setRegister(instr->raValue(), ea);
-      break;
     case 38:
       // stb
       writeB(ea, (uint8_t)(getRegister(rs) & 0xFF));
@@ -3097,24 +3092,10 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       writeDW(ea, getRegister(rt), instr);
       break;
     }
-    case 181: {
-      // stdux
-      uint64_t ea = XFormEAUpdate(this, instr);
-      writeDW(ea, getRegister(rt), instr);
-      setRegister(ra, ea);
-      break;
-    }
     case 151: {
       // stwx
       uint64_t ea = XFormEA(this, instr);
       writeW(ea, I32(getRegister(rt)), instr);
-      break;
-    }
-    case 183: {
-      // stwux
-      uint64_t ea = XFormEAUpdate(this, instr);
-      writeW(ea, I32(getRegister(rt)), instr);
-      setRegister(ra, ea);
       break;
     }
     case 215: {
@@ -3143,12 +3124,6 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       // stfdx: store float double indexed
       uint64_t ea = XFormEA(this, instr);
       writeD(ea, getFpuRegisterDouble(rt), instr);
-      break;
-    }
-    case 983: {
-      // stfiwx: store FPR low 32 bits as integer
-      uint64_t ea = XFormEA(this, instr);
-      writeW(ea, getFpuRegisterWord(rt), instr);
       break;
     }
 
@@ -7020,7 +6995,6 @@ void Simulator::instructionDecode(SimInstruction* instr) {
 
     // D-form stores
     case 36:  // stw
-    case 37:  // stwu
     case 38:  // stb
     case 39:  // stbu
     case 44:  // sth

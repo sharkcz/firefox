@@ -328,11 +328,6 @@ BufferOffset Assembler::as_nop() {
   return writeInst(PPC_nop);
 }
 
-BufferOffset Assembler::as_eieio() {
-  spew("eieio");
-  return writeInst(PPC_eieio);
-}
-
 BufferOffset Assembler::as_lwsync() {
   spew("lwsync");
   return writeInst(PPC_lwsync);
@@ -1161,7 +1156,6 @@ BufferOffset Assembler::as_ld(Register rd, Register rb, int16_t off) {
 DEF_DFORM(stb)
 DEF_DFORM(sth)
 DEF_DFORM(stw)
-DEF_DFORM(stwu)
 
 BufferOffset Assembler::as_std(Register rd, Register rb, int16_t off) {
   spew("std\t%3s,%d(%3s)", rd.name(), off, rb.name());
@@ -1185,23 +1179,6 @@ DEF_MEMx(lbzx) DEF_MEMx(lhax) DEF_MEMx(lhzx) DEF_MEMx(lwax)
                 DEF_MEMx(sthcx) DEF_MEMx(stdx) DEF_MEMx(stdcx)
                     DEF_MEMx(stwcx)
 #undef DEF_MEMx
-
-    // X-form "with update" indexed stores. Per ISA v3.0B "Store Word with
-    // Update Indexed": RA = 0 makes the instruction form invalid (the
-    // instruction writes EA back to RA after the store, and RA = 0 would
-    // mean writing to literal-zero, which has no register backing).
-    // Rather than emit an invalid encoding silently, assert.
-    BufferOffset Assembler::as_stwux(Register rd, Register ra, Register rb) {
-  spew("stwux\t%3s,%3s,%3s", rd.name(), ra.name(), rb.name());
-  MOZ_ASSERT(ra != r0);
-  return writeInst(InstReg(PPC_stwux, rd, ra, rb).encode());
-}
-
-BufferOffset Assembler::as_stdux(Register rd, Register ra, Register rb) {
-  spew("stdux\t%3s,%3s,%3s", rd.name(), ra.name(), rb.name());
-  MOZ_ASSERT(ra != r0);
-  return writeInst(InstReg(PPC_stdux, rd, ra, rb).encode());
-}
 
 // --- Integer select ---
 
@@ -1324,7 +1301,7 @@ DEF_DFORM_F(stfsu)
 
 // --- FP loads/stores (X-form, indexed) ---
 
-DEF_FMEMx(lfdx) DEF_FMEMx(lfsx) DEF_FMEMx(lfiwax) DEF_FMEMx(stfiwx)
+DEF_FMEMx(lfdx) DEF_FMEMx(lfsx) DEF_FMEMx(lfiwax)
     DEF_FMEMx(stfdx) DEF_FMEMx(stfsx)
 // Clean up macros.
 #undef DEF_XFORM
@@ -2234,25 +2211,6 @@ BufferOffset Assembler::as_vspltisw(uint8_t vrt, int8_t simm5) {
   spew("vspltisw\tvr%d,%d", vrt, simm5);
   return writeInst(PPC_vspltisw | uint32_t(vrt) << 21 |
                    (uint32_t(simm5) & 0x1F) << 16);
-}
-
-// --- Traps ---
-
-BufferOffset Assembler::as_tw(uint8_t to, Register ra, Register rb) {
-  spew("tw\t%d,%3s,%3s", to, ra.name(), rb.name());
-  return writeInst(PPC_tw | (uint32_t)to << 21 | ra.code() << 16 |
-                   rb.code() << 11);
-}
-
-BufferOffset Assembler::as_twi(uint8_t to, Register ra, int16_t si) {
-  spew("twi\t%d,%3s,%d", to, ra.name(), si);
-  return writeInst(PPC_twi | (uint32_t)to << 21 | ra.code() << 16 |
-                   ((uint16_t)si & 0xFFFF));
-}
-
-BufferOffset Assembler::as_stop() {
-  spew("stop");
-  return writeInst(PPC_stop);
 }
 
 // --- Convenience pseudo-instructions ---

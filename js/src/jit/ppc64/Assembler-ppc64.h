@@ -461,7 +461,6 @@ enum PPCOpcodes {
   PPC_modsw = 0x7C000616,
   PPC_modud = 0x7C000212,
   PPC_moduw = 0x7C000216,
-  PPC_eieio = 0x7C0006AC,
   PPC_eqv = 0x7C000238,
   PPC_extsb = 0x7C000774,
   PPC_extsh = 0x7C000734,
@@ -592,22 +591,17 @@ enum PPCOpcodes {
   PPC_std = 0xF8000000,
   PPC_stdcx = 0x7C0001AD,
   PPC_stdu = 0xF8000001,
-  PPC_stdux = 0x7C00016A,
   PPC_stdx = 0x7C00012A,
   PPC_stfd = 0xD8000000,
   PPC_stfdu = 0xDC000000,
   PPC_stfdx = 0x7C0005AE,
-  PPC_stfiwx = 0x7C0007AE,
   PPC_stfs = 0xD0000000,
   PPC_stfsu = 0xD4000000,
   PPC_stfsx = 0x7C00052E,
   PPC_sth = 0xB0000000,
   PPC_sthcx = 0x7C0005AD,
   PPC_sthx = 0x7C00032E,
-  PPC_stop = 0x4C0002E4,
   PPC_stw = 0x90000000,
-  PPC_stwu = 0x94000000,
-  PPC_stwux = 0x7C00016E,
   PPC_stwx = 0x7C00012E,
   PPC_stwbrx = 0x7C00052C,
   PPC_stwcx = 0x7C00012D,
@@ -625,7 +619,6 @@ enum PPCOpcodes {
   PPC_isync = 0x4C00012C,
   PPC_trap = 0x7FE00008,
   PPC_tw = 0x7C000008,
-  PPC_twi = 0x0C000000,
   PPC_xor_ = 0x7C000278,
   PPC_xori = 0x68000000,
   PPC_xoris = 0x6C000000,
@@ -1682,7 +1675,6 @@ class Assembler : public AssemblerShared {
   BufferOffset as_stb(Register rd, Register rb, int16_t off);
   BufferOffset as_sth(Register rd, Register rb, int16_t off);
   BufferOffset as_stw(Register rd, Register rb, int16_t off);
-  BufferOffset as_stwu(Register rd, Register rb, int16_t off);
   BufferOffset as_std(Register rd, Register rb, int16_t off);
   BufferOffset as_stdu(Register rd, Register rb, int16_t off);
 
@@ -1701,13 +1693,11 @@ class Assembler : public AssemblerShared {
   BufferOffset as_stbx(Register rd, Register ra, Register rb);
   BufferOffset as_stbcx(Register rd, Register ra, Register rb);
   BufferOffset as_stwx(Register rd, Register ra, Register rb);
-  BufferOffset as_stwux(Register rd, Register ra, Register rb);
   BufferOffset as_stwbrx(Register rd, Register ra, Register rb);
   BufferOffset as_sthx(Register rd, Register ra, Register rb);
   BufferOffset as_sthcx(Register rd, Register ra, Register rb);
   BufferOffset as_stdx(Register rd, Register ra, Register rb);
   BufferOffset as_stdcx(Register rd, Register ra, Register rb);
-  BufferOffset as_stdux(Register rd, Register ra, Register rb);
   BufferOffset as_stwcx(Register rd, Register ra, Register rb);
 
   // Integer select.
@@ -1833,7 +1823,6 @@ class Assembler : public AssemblerShared {
   BufferOffset as_lfdx(FloatRegister rd, Register ra, Register rb);
   BufferOffset as_lfsx(FloatRegister rd, Register ra, Register rb);
   BufferOffset as_lfiwax(FloatRegister rd, Register ra, Register rb);
-  BufferOffset as_stfiwx(FloatRegister rd, Register ra, Register rb);
   BufferOffset as_stfdx(FloatRegister rd, Register ra, Register rb);
   BufferOffset as_stfsx(FloatRegister rd, Register ra, Register rb);
 
@@ -2144,15 +2133,9 @@ class Assembler : public AssemblerShared {
                          FloatRegister vrb, uint8_t shb);
 
   // Barrier and sync instructions.
-  BufferOffset as_eieio();
   BufferOffset as_lwsync();
   BufferOffset as_sync();
   BufferOffset as_isync();
-
-  // Traps.
-  BufferOffset as_tw(uint8_t to, Register ra, Register rb);
-  BufferOffset as_twi(uint8_t to, Register ra, int16_t si);
-  BufferOffset as_stop();
 
   // Convenience pseudo-instructions.
   BufferOffset xs_trap();
