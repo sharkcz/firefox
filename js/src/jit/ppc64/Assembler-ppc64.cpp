@@ -2055,22 +2055,6 @@ DEF_VEXTRACT_M(vextractwm)
 DEF_VEXTRACT_M(vextractdm)
 #undef DEF_VEXTRACT_M
 
-// POWER10 (ISA 3.1) Move To Vector Special Register Byte Mask Immediate.
-// VRT[byte i] = 0xFF iff IMM bit i is set, for i in 0..15 (LE byte order).
-// VX-form, primary opcode 4. The 16-bit immediate is split across the
-// instruction word:
-//   IMM[0]    -> instr bit 0 (LSB)
-//   IMM[5:1]  -> instr bits 16-20 (shifted by 15)
-//   IMM[15:6] -> instr bits 6-15 (no shift)
-// XO bits at 26-30 = 01010 (= 0x14 base).
-BufferOffset Assembler::as_mtvsrbmi(FloatRegister vrt, uint16_t imm) {
-  spew("mtvsrbmi\tvr%u,%u", uint32_t(vrt.encoding() & 31), uint32_t(imm));
-  uint32_t enc = 0x10000014u | ((uint32_t(vrt.encoding()) & 31) << 21) |
-                 (uint32_t(imm) & 0x1) | ((uint32_t(imm) & 0x3E) << 15) |
-                 (uint32_t(imm) & 0xFFC0);
-  return writeInst(enc);
-}
-
 // POWER10 (ISA 3.1) Vector Insert Word/Doubleword from GPR. VX-form:
 // VRT at bits 21..25, UIM at bits 16..20, RB at bits 11..15.
 #define DEF_VINS(op, max_uim)                                              \

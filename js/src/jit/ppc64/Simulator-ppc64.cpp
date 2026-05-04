@@ -4530,27 +4530,6 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       (buf)[(i) * 8 + 7] = (uint8_t)(((uint64_t)(v) >> 56) & 0xFF);         \
     } while (0)
 
-  // --- mtvsrbmi (POWER10) pre-dispatch ---
-  //
-  // mtvsrbmi has a 16-bit immediate scattered across the suffix word with
-  // IMM[0] landing on bit 31 (the LSB). The standard 11-bit XO at bits
-  // 21-31 therefore varies with IMM and won't match a fixed value in the
-  // main switch. Detect it via the fixed signature: primary opcode 4 (the
-  // outer dispatch already filtered) plus XO bits 01010 at bits 26-30
-  // (LSB pos 1-5). Mask 0x3E captures those XO bits without the IMM[0] LSB.
-  if ((instr->instructionBits() & 0x3Eu) == 0x14u) {
-    uint32_t inst = instr->instructionBits();
-    uint16_t imm = (uint16_t)((inst & 0x1u)
-                              | ((inst >> 15) & 0x3Eu)
-                              | (inst & 0xFFC0u));
-    uint8_t out[16];
-    for (int i = 0; i < 16; i++) {
-      out[i] = (imm >> i) & 1 ? 0xFF : 0x00;
-    }
-    setVRBytes(vrt, out);
-    return;
-  }
-
   // --- VA-form pre-dispatch ---
   //
   // VA-form has a 6-bit XO at bits 26-31 and a 5-bit VRC at bits 21-25.

@@ -2495,14 +2495,14 @@ class MacroAssembler : public MacroAssemblerSpecific {
   // The behavior is undefined for lane values that are neither 0 nor FF.
   inline void blendInt8x16(const uint8_t lanes[16], FloatRegister lhs,
                            FloatRegister rhs, FloatRegister dest)
-      DEFINED_ON(arm64, ppc64);
+      DEFINED_ON(arm64);
 
   // Lane values must be 0 (select from lhs) or FFFF (select from rhs).
   // The behavior is undefined for lane values that are neither 0 nor FFFF.
   // on x86_shared: it is required that lhs == dest.
   inline void blendInt16x8(const uint16_t lanes[8], FloatRegister lhs,
                            FloatRegister rhs, FloatRegister dest)
-      DEFINED_ON(x86_shared, arm64, ppc64);
+      DEFINED_ON(x86_shared, arm64);
 
   // Mask lane values must be ~0 or 0. The former selects from lhs and the
   // latter from rhs.
