@@ -2953,6 +2953,15 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       }
       break;
     }
+    case 19: {
+      // mfocrf: read one CR field selected by the FXM bitmask into RT.
+      // (Plain mfcr shares this XO with FXM=0; we model both by reading
+      // the full CR — the JIT only emits mfocrf and the bits outside the
+      // selected field are spec'd "undefined", so reading the full CR is
+      // a valid implementation.)
+      setRegister(rt, (int64_t)getCR());
+      break;
+    }
     case 144: {
       // mtcrf: move to CR fields
       // FXM field is in bits 12..19.
