@@ -13,7 +13,7 @@
 
 **SpiderMonkey JIT + Full Firefox: FULLY WORKING.**
 
-**Real PPC64 hardware** (`tle@192.168.1.247`, POWER9 silicon, `obj-sm-release` GCC):
+**Real PPC64 silicon — POWER9** (`tle@192.168.1.247`, `obj-sm-release` GCC):
 
 | Suite | POWER9 default | `MOZ_PPC64_FORCE_POWER8=1` |
 |---|---|---|
@@ -23,14 +23,21 @@
 | `wasm/simd`, 191 tests | PASSED ALL | PASSED ALL |
 | Full `jstests` (JSPI on) | 54,398 / 54,398 | 54,398 / 54,398 |
 
-**ARM64-host simulator** (`tle@192.168.64.3`, `obj-sim-ppc64`, last sweep 2026-04-30):
+**Real PPC64 silicon — POWER10** (`power10` SSH alias, `obj-sm-dbgopt`, last sweep 2026-05-04):
+
+| Suite | POWER10 default | `MOZ_PPC64_FORCE_POWER9=1` |
+|---|---|---|
+| Full jit-tests | PASSED ALL (with `--timeout 600`; `wasm/atomicity.js` is slow on this silicon) | PASSED ALL |
+| Full `jstests` (JSPI on) | PASS | PASS |
+
+**ARM64-host simulator** (`tle@192.168.64.3`, `obj-sim-ppc64`, last sweep 2026-05-04):
 
 | Suite | `FORCE_POWER8=1` | `FORCE_POWER9=1` | `FORCE_POWER10=1` |
 |---|---|---|---|
 | Full jit-tests | PASSED ALL | PASSED ALL | PASSED ALL |
-| Full `jstests` (JSPI on) | PASSED ALL | PASSED ALL | PASSED ALL |
+| Full `jstests` (JSPI on) | PASSED ALL † | PASSED ALL † | PASSED ALL † |
 
-The P10 column matches real-P10 silicon detection (real `hwcap2` sets both ARCH_3_00 and ARCH_3_1). Sim-only known-slow tests (`wasm/atomicity.js`, `wasm/ppc64-compare-select-bench.js`) are now properly skipped — the former joined the existing simulator-skip list (parallel to arm/arm64/mips64/riscv64/loong64); the latter had a malformed `skip:` directive (the runner only recognises `skip-if`) so it was actually being executed and timing out.
+† `shell/os.js` ("killed process should not have exitStatus") is a known sim-host flake under full-batch parallel load — passes 3/3 standalone. Not a PPC64 codegen issue. The P10 column matches real-P10 silicon detection (real `hwcap2` sets both ARCH_3_00 and ARCH_3_1). Sim-only known-slow tests (`wasm/atomicity.js`, `wasm/ppc64-compare-select-bench.js`) are now properly skipped — the former joined the existing simulator-skip list (parallel to arm/arm64/mips64/riscv64/loong64); the latter had a malformed `skip:` directive (the runner only recognises `skip-if`) so it was actually being executed and timing out.
 
 **Browser (POWER9):** Speedometer 4 (4.0.0-alpha, `main`) headless: P9 = 24.9 ± 0.64 pts, P9 with `MOZ_PPC64_FORCE_POWER8=1` = 24.7 ± 0.47 pts (~0.8 % gap, within noise — DOM/layout/GC/paint dominate, so P9-only JIT opcodes have very little surface area on browser workloads), P10 = 26.5 ± 0.66 pts (~6 % faster than P9, mostly because `-mcpu=native` flowed into the C++ side too). Google Maps, Google Earth all run to completion.
 
