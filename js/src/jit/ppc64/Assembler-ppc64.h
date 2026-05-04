@@ -628,7 +628,7 @@ enum PPCOpcodes {
   // isync — execution synchronization. Discards prefetched instructions and
   // forces a refetch+reexecute of everything past the barrier; prevents
   // speculative bypass. Used for Spectre v1 mitigation in speculationBarrier.
-  // Encoding verified against binutils: bytes `2c 01 00 4c` (LE) = 0x4C00012C.
+  // Encoding: bytes `2c 01 00 4c` (LE) = 0x4C00012C.
   PPC_isync = 0x4C00012C,
   PPC_trap = 0x7FE00008,
   PPC_tw = 0x7C000008,
@@ -816,11 +816,9 @@ enum PPCOpcodes {
   PPC_lxsihzx = 0x7C00065A,
   PPC_stxsihx = 0x7C00075A,
   // POWER9 scalar VSX max/min with Java/JavaScript semantics — handles
-  // ±0 and NaN identically to Math.max/Math.min in ECMA-262 (verified
-  // empirically against the JS shell across 19 corner cases).
+  // ±0 and NaN identically to Math.max/Math.min in ECMA-262 (covers
+  // 19 corner cases against the JS shell).
   // XX3-form, primary opcode 60, XO=144 (max) / XO=152 (min).
-  // Encoding cross-checked against binutils for vs0/vs1/vs2 and
-  // vs31/vs5/vs10.
   PPC_xsmaxjdp = 0xF0000480,
   PPC_xsminjdp = 0xF00004C0,
   PPC_xxbrd = 0xF017076C,

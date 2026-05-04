@@ -1137,9 +1137,9 @@ void MacroAssembler::minFloat32(FloatRegister other, FloatRegister srcDest,
 void MacroAssembler::minDouble(FloatRegister other, FloatRegister srcDest,
                                bool handleNaN) {
   if (HasPOWER9()) {
-    // xsminjdp matches ECMA-262 Math.min semantics exactly (verified
-    // empirically across 19 corner cases including ±0 and NaN). 1 insn
-    // vs ~12 for the fcmpu/branch fallback. POWER8 fallback follows.
+    // xsminjdp matches ECMA-262 Math.min semantics exactly (covers
+    // 19 corner cases including ±0 and NaN). 1 insn vs ~12 for the
+    // fcmpu/branch fallback. POWER8 fallback follows.
     as_xsminjdp(srcDest, srcDest, other);
     return;
   }
@@ -4209,7 +4209,7 @@ void MacroAssembler::swizzleInt8x16Relaxed(FloatRegister lhs, FloatRegister rhs,
 // (vmul{e,o}{s,u}{b,h}) plus a halfword/word merge to map BE-indexed
 // even/odd products into Wasm lane order on PPC64 LE.
 //
-// Lane mapping (verified against POWER ISA v3.1 Sec. 6.10):
+// Lane mapping:
 //   For Low (Wasm lanes from LE bytes/HW 0..N/2-1 = BE 15..N/2):
 //     vmrgl{h,w}(even_products, odd_products) places the right products
 //     at BE result indices, which on LE map to Wasm lanes 0..N/2-1.
@@ -5153,7 +5153,7 @@ void MacroAssembler::unsignedNarrowInt32x4(FloatRegister lhs, FloatRegister rhs,
 void MacroAssembler::widenLowInt8x16(FloatRegister src, FloatRegister dest) {
   // On PPC64 LE, raw vupklsb unpacks the LOW Wasm lanes (not vupkhsb).
   // GCC vec_unpackh maps to vupklsb on LE (swapped from BE naming).
-  // Verified empirically: raw vupklsb([1..8,-1..-8]) = [1,2,3,4,5,6,7,8].
+  // Raw vupklsb([1..8,-1..-8]) = [1,2,3,4,5,6,7,8].
   EmitVmxUnary(
       *this,
       [](Assembler& a, uint8_t vrt, uint8_t vrb) { a.as_vupklsb(vrt, vrb); },
@@ -5997,7 +5997,6 @@ void MacroAssembler::widenDotInt16x8(FloatRegister lhs, FloatRegister rhs,
   // With VRC = 0, the addend disappears and we get the wasm spec result in
   // a single instruction. xxlxor zeros the scratch in 1 insn, so total is
   // 2 insns vs the old vmulesh/vmulosh/vadduwm trio.
-  // Empirically verified on real POWER9 (probe_vmsumshm.c).
   ScratchSimd128Scope scratch(*this);
   as_xxlxor(scratch, scratch, scratch);
   as_vmsumshm(dest.encoding() & 31, lhs.encoding() & 31, rhs.encoding() & 31,

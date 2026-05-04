@@ -645,8 +645,8 @@ static uint32_t DForm(uint32_t op, FloatRegister frt, Register ra,
           ((uint16_t)imm & 0xffff));
 }
 
-// XX-form encoders. Each form has its own X-bit positions (per ISA v3.0B
-// section 1.6.1). All take uint32_t encodings (0-63) so they correctly
+// XX-form encoders. Each form has its own X-bit positions.
+// All take uint32_t encodings (0-63) so they correctly
 // emit the high bit for VSR32-63. FloatRegister.encoding() returns 0-31
 // for Single/Double (= VSR0-31 = FPR namespace) and 32-63 for Simd128
 // (= VSR32-63 = VR namespace) — so a single XX-form encoder addresses
@@ -1516,8 +1516,7 @@ BufferOffset Assembler::as_stxvd2x(FloatRegister xs, Register ra, Register rb) {
 }
 
 // VMX register load/store. See PPC_lvx/PPC_stvx in Assembler-ppc64.h for
-// the encoding rationale. Verified against binutils for several
-// (vr, ra, rb) combinations.
+// the encoding rationale.
 BufferOffset Assembler::as_lvx(uint8_t vrt, Register ra, Register rb) {
   MOZ_ASSERT(vrt < 32);
   spew("lvx\tvr%d,%3s,%3s", vrt, ra.name(), rb.name());
@@ -1852,7 +1851,7 @@ DEF_VSX_BIN(xvadddp) DEF_VSX_BIN(xvsubsp) DEF_VSX_BIN(xvsubdp) DEF_VSX_BIN(
 // -----------------------------------------------------------------------------
 // Power ISA v3.1 (POWER10) prefixed instructions.
 //
-// Layout (verified against `as -mpower10` + objdump on Fedora binutils 2.46):
+// Layout:
 //
 //   Prefix word (BE bit numbering from the manual; LE bits in parentheses):
 //     [0..5]   primary opcode = 1   (LE 31..26)
@@ -2107,8 +2106,7 @@ DEF_VEXTRACT_M(vextractdm)
 // POWER10 (ISA 3.1) Move To Vector Special Register Byte Mask Immediate.
 // VRT[byte i] = 0xFF iff IMM bit i is set, for i in 0..15 (LE byte order).
 // VX-form, primary opcode 4. The 16-bit immediate is split across the
-// instruction word: empirically derived against `gcc -mcpu=power10 -c` +
-// objdump on real P10 silicon —
+// instruction word:
 //   IMM[0]    -> instr bit 0 (LSB)
 //   IMM[5:1]  -> instr bits 16-20 (shifted by 15)
 //   IMM[15:6] -> instr bits 6-15 (no shift)

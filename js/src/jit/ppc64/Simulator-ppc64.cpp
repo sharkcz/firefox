@@ -1207,10 +1207,9 @@ void Simulator::getVRBytes(int vreg, uint8_t bytes[16]) const {
 void Simulator::getVSR128(int vsr, uint8_t bytes[16]) const {
   MOZ_ASSERT((vsr >= 0) && (vsr < kNumFPURegisters + kNumVRRegisters));
   if (vsr < kNumFPURegisters) {
-    // VSR 0-31: FPR view. Per Power ISA §7.6 the FPR scalar lives in
-    // BE DW0 of the VSR, which on PPC64LE register storage maps to LE
-    // bytes 8-15. DW1 is undefined per ISA; we model it as zero.
-    // Empirically verified with inline-asm on real PPC64LE:
+    // VSR 0-31: FPR view. The FPR scalar lives in BE DW0 of the VSR,
+    // which on PPC64LE register storage maps to LE bytes 8-15.
+    // DW1 is undefined per ISA; we model it as zero.
     // `lfd f0,(mem); xxlor <vr>,f0,f0; stxvx <vr>,...` writes the
     // double's 8 bytes to the HIGH half of the 16-byte store (LE
     // bytes 8-15).
@@ -1413,8 +1412,8 @@ void Simulator::writeD(uint64_t addr, double value, SimInstruction* instr) {
   *ptr = value;
 }
 
-// Byte-wide load-reserve / store-conditional. Power ISA v3.0B §4.6.2.1-2
-// (lbarx / stbcx.). Byte accesses have no alignment requirement.
+// Byte-wide load-reserve / store-conditional (lbarx / stbcx.).
+// Byte accesses have no alignment requirement.
 uint8_t Simulator::loadLinkedB(uint64_t addr, SimInstruction* instr) {
   if (handleWasmSegFault(addr, 1)) {
     return 0;
@@ -1448,8 +1447,8 @@ int Simulator::storeConditionalB(uint64_t addr, uint8_t value,
   return (old == expected) ? 1 : 0;
 }
 
-// Halfword-wide load-reserve / store-conditional. Power ISA v3.0B
-// §4.6.2.1-2 (lharx / sthcx.). 2-byte aligned per ISA.
+// Halfword-wide load-reserve / store-conditional (lharx / sthcx.).
+// 2-byte aligned per ISA.
 uint16_t Simulator::loadLinkedH(uint64_t addr, SimInstruction* instr) {
   if ((addr & 1) == 0) {
     if (handleWasmSegFault(addr, 2)) {
@@ -2776,8 +2775,8 @@ void Simulator::decodeXForm(SimInstruction* instr) {
     case 826:
     case 827: {
       // sradi RA, RS, SH: RA = EXTS(RS) >> sh arithmetic (64-bit), set CA.
-      // Power ISA v3.0B §3.3.14 XS-form, XO=413 (9-bit, bits 21-29), sh[5]
-      // at bit 30, Rc at bit 31. Our xoValue() extracts bits 10:1 (10 bits)
+      // XS-form, XO=413 (9-bit, bits 21-29), sh[5] at bit 30, Rc at bit 31.
+      // Our xoValue() extracts bits 10:1 (10 bits)
       // which yields 413*2 + sh[5] = 826 (sh[5]=0) or 827 (sh[5]=1).
       // sh[0:4] at instruction bits 15:11 (= raValue field position, but
       // for this XS-form they're the SH[0:4] subfield).
@@ -3194,10 +3193,10 @@ void Simulator::decodeXForm(SimInstruction* instr) {
 
     // --- Atomic load/store ---
     //
-    // Power ISA v3.0B §4.6.2.1 (load-reserve) and §4.6.2.2 (store-
-    // conditional). Sub-word variants (lbarx/lharx/stbcx./sthcx.) were
-    // added in ISA v2.06 (POWER7+). Word/doubleword variants (lwarx/
-    // stwcx./ldarx/stdcx.) go back to the base ISA.
+    // Load-reserve and store-conditional. Sub-word variants
+    // (lbarx/lharx/stbcx./sthcx.) were added in ISA v2.06 (POWER7+).
+    // Word/doubleword variants (lwarx/stwcx./ldarx/stdcx.) go back
+    // to the base ISA.
     case 52: {
       // lbarx RT, RA, RB, EH
       uint64_t ea = XFormEA(this, instr);
@@ -3286,7 +3285,7 @@ void Simulator::decodeXForm(SimInstruction* instr) {
 
     // --- GPR <-> VSR move (major opcode 31, XX1-form) ---
     //
-    // Power ISA v3.0B §7.6.3. Two sub-encodings:
+    // Two sub-encodings:
     //   mtvsr* XT,RA{,RB}: XX1Form — XT at bits 25:21 (5) + TX at bit 0 (1);
     //                      RA at bits 20:16; RB (if any) at bits 15:11.
     //   mfvsr* RA,XS:      XX1FormMfvsr — XS at bits 25:21 (5) + SX at bit 0 (1);
@@ -3296,13 +3295,11 @@ void Simulator::decodeXForm(SimInstruction* instr) {
     // GPR index — doubly wrong: the GPR side lives at bits 20:16 (= raValue())
     // and the VSR side is 6 bits (5-bit field + extension bit at bit 0). Fixed
     // here and extended for the full VSR namespace (0-63).
-    // Power ISA §7.6.3 names each field in BE. "XT.DW0" is the BE
-    // doubleword which on PPC64LE register storage lives at LE bytes
-    // 8-15 (our bytes[] is LE-natural: bytes[0] = lowest address).
-    // Empirically verified with inline-asm `mtvsrd / mfvsrd /
-    // mtvsrdd / mfvsrld / stxvx` on real PPC64LE: mtvsrd of
-    // 0x1122334455667788 produces `00 00 00 00 00 00 00 00 88 77 66
-    // 55 44 33 22 11` in memory (LE bytes 8-15 hold the GPR bits with
+    // The ISA names each field in BE. "XT.DW0" is the BE doubleword which on
+    // PPC64LE register storage lives at LE bytes 8-15 (our bytes[] is LE-natural:
+    // bytes[0] = lowest address). With `mtvsrd / mfvsrd / mtvsrdd / mfvsrld
+    // / stxvx`: mtvsrd of 0x1122334455667788 produces `00 00 00 00 00 00 00 00
+    // 88 77 66 55 44 33 22 11` in memory (LE bytes 8-15 hold the GPR bits with
     // LSB at byte 8). Matching semantics here means the sim respects
     // the full Power ISA, not a self-consistent LE-reversed
     // convention.
@@ -3357,7 +3354,7 @@ void Simulator::decodeXForm(SimInstruction* instr) {
     }
     case 307: {
       // mfvsrld RA, XS: GPR[RA] = XS.DW1 = LE bytes 0..7.
-      // POWER9 §7.6.3.3.
+      // POWER9.
       int xs = int(instr->rtValue() | (instr->bit(0) << 5));
       uint8_t bytes[16];
       getVSR128(xs, bytes);
@@ -3368,9 +3365,9 @@ void Simulator::decodeXForm(SimInstruction* instr) {
     }
     case 403: {
       // mtvsrws XT, RA (POWER9): splat low 32 bits of RA into all four
-      // word elements of XT. ISA 3.0B §7.6.3.6. The same 32-bit value
-      // appears in lanes 0..3, so the byte layout is identical in LE
-      // and BE — bytes 0..15 = lo | lo | lo | lo.
+      // word elements of XT. The same 32-bit value appears in lanes 0..3,
+      // so the byte layout is identical in LE and BE —
+      // bytes 0..15 = lo | lo | lo | lo.
       int xt = int(instr->rtValue() | (instr->bit(0) << 5));
       uint8_t bytes[16];
       uint32_t lo = U32(getRegister(instr->raValue()));
@@ -3381,9 +3378,8 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       break;
     }
     case 435: {
-      // mtvsrdd XT, RA, RB: XT.DW0 = RA; XT.DW1 = RB. POWER9
-      // §7.6.3.5. LE: bytes 8-15 ← RA, bytes 0-7 ← RB. Verified
-      // empirically with inline-asm.
+      // mtvsrdd XT, RA, RB: XT.DW0 = RA; XT.DW1 = RB. POWER9.
+      // LE: bytes 8-15 ← RA, bytes 0-7 ← RB.
       int xt = int(instr->rtValue() | (instr->bit(0) << 5));
       uint8_t bytes[16];
       int64_t dw0 = getRegister(instr->raValue());
@@ -3396,7 +3392,7 @@ void Simulator::decodeXForm(SimInstruction* instr) {
 
     // --- VMX vector memory (major opcode 31) ---
     //
-    // Power ISA v3.0B §6.9: lvx / stvx / lvxl / stvxl.
+    // lvx / stvx / lvxl / stvxl.
     //   EA = (RA|0) + RB; EA = EA & ~0xF (alignment)
     //   lvx:  VRT[0:127] <- MEM(EA, 16)       bytes[0] = *(EA+0)
     //   stvx: MEM(EA, 16) <- VRS[0:127]       *(EA+0) = bytes[0]
@@ -3433,7 +3429,7 @@ void Simulator::decodeXForm(SimInstruction* instr) {
 
     // --- VSX vector memory indexed (major opcode 31) ---
     //
-    // Power ISA v3.0B §7.6.2. These ops take a 6-bit VSR register,
+    // These ops take a 6-bit VSR register,
     // encoded as 5-bit T/S + 1-bit TX/SX extension at instruction LSB
     // bit 0 (= our instr->bit(0)). EA = (RA|0) + RB. 16-byte access,
     // not forced-aligned (hardware may handle misaligned via sub-access
@@ -4154,8 +4150,8 @@ void Simulator::decodeFP(SimInstruction* instr) {
       }
       case 942: {
         // fctidu: convert double to uint64 (current rounding).
-        // Per Power ISA v3.0B §4.6.7.4: VXCVI is signaled when source is
-        // NaN, ±Inf, or the rounded value is outside [0, 2^64-1]. Notably,
+        // VXCVI is signaled when source is NaN, ±Inf, or the rounded value
+        // is outside [0, 2^64-1]. Notably,
         // a negative source whose rounded value is 0 (e.g. -0.4 in RN, or
         // any value in (-1, 0) in RZ) is NOT invalid.
         double frb = getFpuRegisterDouble(rb);
@@ -4347,8 +4343,8 @@ void Simulator::decodeFP(SimInstruction* instr) {
       }
       case 12: {
         // frsp: round double to single precision (then re-extend in FPR).
-        // Per Power ISA v3.0B §4.6.5: sNaN inputs are quieted (the result
-        // payload MSB is set). wasm f32.demote_f64 lowers to this op when
+        // sNaN inputs are quieted (the result payload MSB is set).
+        // wasm f32.demote_f64 lowers to this op when
         // not using xscvdpsp directly.
         double frb = getFpuRegisterDouble(rb);
         float result = demoteDoublePreservingNaN(frb);
@@ -4375,15 +4371,13 @@ void Simulator::decodeFP(SimInstruction* instr) {
         break;
       }
       case 456: {
-        // frip: round toward +infinity (ceil).
-        // Power ISA v3.0B §4.6.7: Floating Round to Integer, XO=456.
+        // frip: round toward +infinity (ceil). XO=456.
         double frb = getFpuRegisterDouble(rb);
         setFpuRegisterDouble(rt, ceil(frb));
         break;
       }
       case 488: {
-        // frim: round toward -infinity (floor).
-        // Power ISA v3.0B §4.6.7: Floating Round to Integer, XO=488.
+        // frim: round toward -infinity (floor). XO=488.
         double frb = getFpuRegisterDouble(rb);
         setFpuRegisterDouble(rt, floor(frb));
         break;
@@ -4404,13 +4398,13 @@ void Simulator::decodeFP(SimInstruction* instr) {
       // the wasm trap sequence `mtfsb0 23; fctidz; mcrfs cr0,5; bt SO,oolEntry`
       // could not detect VXCVI.
       case 38: {
-        // mtfsb1: set FPSCR bit. Power ISA v3.0B §4.6.10.1: XO=38.
+        // mtfsb1: set FPSCR bit. XO=38.
         uint32_t bt = instr->rtValue();
         FPSCR_ |= (1ULL << (31 - bt));
         break;
       }
       case 70: {
-        // mtfsb0: clear FPSCR bit. Power ISA v3.0B §4.6.10.1: XO=70.
+        // mtfsb0: clear FPSCR bit. XO=70.
         // (Cases 38 and 70 had the labels swapped, so wasm's
         // `mtfsb0 23; fctidz; mcrfs cr0,5; bt SO,trap` sequence accidentally
         // SET VXCVI before the convert ran, causing every fctid* to trap.)
@@ -4566,8 +4560,8 @@ void Simulator::decodeVMX(SimInstruction* instr) {
   // Helpers for treating the byte storage as typed lane arrays.
   // The PPC64LE wasm SIMD lowering stores each lane's bytes in
   // little-endian order, so lane i of an N-byte element occupies bytes
-  // (i*N) .. (i*N + N - 1) with the LSB at byte (i*N). Verified
-  // empirically: a v128.const i32x4 0x12345678 has bytes [78 56 34 12 …].
+  // (i*N) .. (i*N + N - 1) with the LSB at byte (i*N). For example,
+  // a v128.const i32x4 0x12345678 has bytes [78 56 34 12 …].
   #define LANE_U8(buf, i)  ((uint8_t)(buf)[(i)])
   #define LANE_S8(buf, i)  ((int8_t)(buf)[(i)])
   #define LANE_U16(buf, i)                                     \
@@ -4635,8 +4629,8 @@ void Simulator::decodeVMX(SimInstruction* instr) {
 
   // --- VA-form pre-dispatch ---
   //
-  // Power ISA v3.0B VA-form has a 6-bit XO at bits 26-31 and a 5-bit
-  // VRC at bits 21-25. decodeVMX's 11-bit XO mask conflates VRC with
+  // VA-form has a 6-bit XO at bits 26-31 and a 5-bit VRC at bits 21-25.
+  // decodeVMX's 11-bit XO mask conflates VRC with
   // XO, so a plain `switch (xo)` over 11-bit values only matches when
   // VRC == 0. Peel off the three VA-form ops actually used by the JIT
   // (vmladduhm, vsel, vperm) before the main switch so any VRC value
@@ -4716,7 +4710,7 @@ void Simulator::decodeVMX(SimInstruction* instr) {
           r[i] = (uint8_t)((cv[i] & b[i]) | (~cv[i] & a[i]));
         }
       } else {
-        // vperm VT,VA,VB,VC per Power ISA v3.0B §6.8.2; empirical LE:
+        // vperm VT,VA,VB,VC; empirical LE:
         //   r[LE_i] = (VC[LE_i] < 16) ? VA[LE_(15-VC[i])]
         //                             : VB[LE_(31-VC[i])]
         for (int i = 0; i < 16; i++) {
@@ -5139,7 +5133,7 @@ void Simulator::decodeVMX(SimInstruction* instr) {
     //
     // All vcmp* ops set per-lane all-1s on true, all-0s on false. The
     // record form (Rc=1, XO MSB bit set; XO_rec = XO_base + 1024) must
-    // additionally write CR6 per Power ISA v3.0B §6.9.3.1:
+    // additionally write CR6:
     //   CR6.LT = 1 iff ALL lanes are true;
     //   CR6.GT = 0 (always);
     //   CR6.EQ = 1 iff NO lane is true;
@@ -5303,9 +5297,8 @@ void Simulator::decodeVMX(SimInstruction* instr) {
 
     // === Merge (interleave) ===
     //
-    // Power ISA §6.9.3 defines vmrgh* / vmrgl* in BE numbering; the
-    // empirical LE storage behaviour (verified with inline asm on
-    // real PPC64LE hardware) is:
+    // The ISA defines vmrgh* / vmrgl* in BE numbering; the
+    // empirical LE storage behaviour is:
     //   vmrgh* VT,VA,VB: for i in 0..N/2-1,
     //     VT.lane_LE[2i]   = VB.lane_LE[(N/2) + i]
     //     VT.lane_LE[2i+1] = VA.lane_LE[(N/2) + i]
@@ -5487,8 +5480,7 @@ void Simulator::decodeVMX(SimInstruction* instr) {
     //   vinserth: VRT.byte[UIM]   (BE) ← VRB.byte[6] (BE)
     //             VRT.byte[UIM+1] (BE) ← VRB.byte[7] (BE)
     // BE byte i ↔ LE byte (15-i). So VRB.byte[6] (BE) = LE byte 9 of
-    // VRB, VRB.byte[7] (BE) = LE byte 8. (Byte-pair order matters —
-    // got this wrong on first try; verified against real-P9 silicon.)
+    // VRB, VRB.byte[7] (BE) = LE byte 8. (Byte-pair order matters.)
     case 781:    // vinsertb
     case 845: {  // vinserth
       getVRBytes(vrt, r);  // start from current VRT
@@ -5641,8 +5633,7 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       setVRBytes(vrt, r); break;
 
     // === Pack unsigned modulo: vpkuhum (halfword→byte), vpkuwum (word→halfword) ===
-    // Same B-first-then-A LE layout as the saturating variants;
-    // empirically verified via `vpkuhum` on real PPC64LE.
+    // Same B-first-then-A LE layout as the saturating variants.
     case 14: {  // vpkuhum: VRT = low-byte of each halfword from VRA||VRB
       for (int i = 0; i < 8; i++) {
         SET_LANE_U8(r, i, LANE_U8(b, i * 2));
@@ -5664,15 +5655,12 @@ void Simulator::decodeVMX(SimInstruction* instr) {
 
     // === Pack (saturate or modulo) ===
     //
-    // Per Power ISA v3.0B §6.9 vpk* definitions are BE-specified:
+    // vpk* definitions are BE-specified:
     // VT.byte[0..7] = saturate(VA.halfword[0..7]), VT.byte[8..15] =
     // saturate(VB.halfword[0..7]) (BE-numbered throughout). On
     // PPC64LE register storage that inverts to: LE bytes 0-7 = VB's
     // saturated halfwords, LE bytes 8-15 = VA's.
     //
-    // Encodings verified against the Assembler-ppc64.h PPC_vpk*
-    // constants via `as -mppc64 -mlittle` + objdump, and semantics
-    // (B-first LE layout) verified empirically on real PPC64LE:
     //   vpkshus = XO 270   (s16 → u8 sat)
     //   vpkshss = XO 398   (s16 → s8 sat)
     //   vpkswus = XO 334   (s32 → u16 sat)
@@ -5820,10 +5808,8 @@ void Simulator::decodeVSX(SimInstruction* instr) {
   // (xxsel) first because its XO is only 2 bits (at ISA 26-27 = sim
   // bits 5-4), and the XC register field at ISA 21-25 would otherwise
   // produce 32 different 9-bit XO values to enumerate in the switch.
-  // Peel off any instruction with XX4 XO=3 (xxsel) per Power ISA v3.0B
-  // §7.6.1. No XX2/XX3 op currently emitted by the JIT has sim bits
-  // (5,4) == 3 — verified against every PPC_xv*/xs*/xx* assembler
-  // constant.
+  // Peel off any instruction with XX4 XO=3 (xxsel). No XX2/XX3 op currently
+  // emitted by the JIT has sim bits (5,4) == 3.
   if (instr->bits(5, 4) == 3) {
     // xxsel XT,XA,XB,XC  (VA-like XX4-form).
     //   XT[i] = (XA[i] & ~XC[i]) | (XB[i] & XC[i])
@@ -5861,15 +5847,15 @@ void Simulator::decodeVSX(SimInstruction* instr) {
     // FPR 0..31 and the post-splat fbits in splatX4 never reached the
     // vector lanes.
     case 265: {
-      // xscvdpsp: double→single with sNaN quieting. Power ISA says
+      // xscvdpsp: double→single with sNaN quieting. The ISA says
       // result lands at XT[0:31] (BE word 0 = LE bytes 12..15) and
-      // XT[32:127] is "undefined". Real POWER9 silicon (verified with
-      // inline-asm probe on 192.168.1.247) actually duplicates the
-      // result into BE word 1 as well, so the bytes at LE 8..11 hold
-      // the same single. The JIT's replaceLaneFloat32x4 lowering
-      // depends on this: it follows xscvdpspn with `xxinsertw …, 12`,
-      // which reads XB.word[1] (LE bytes 8..11). Zeroing those bytes
-      // here would silently lose the single under sim. Mirror HW.
+      // XT[32:127] is "undefined". Real POWER9 silicon actually
+      // duplicates the result into BE word 1 as well, so the bytes
+      // at LE 8..11 hold the same single. The JIT's
+      // replaceLaneFloat32x4 lowering depends on this: it follows
+      // xscvdpspn with `xxinsertw …, 12`, which reads XB.word[1]
+      // (LE bytes 8..11). Zeroing those bytes here would silently
+      // lose the single under sim. Mirror HW.
       int xt = int(rt | (instr->bit(0) << 5));
       int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
       uint8_t bb[16];
@@ -5927,7 +5913,6 @@ void Simulator::decodeVSX(SimInstruction* instr) {
       // result across its dword. BE words = [s(BE_dw0), s(BE_dw0),
       // s(BE_dw1), s(BE_dw1)]. SIGNALING form per ISA: sNaN inputs are
       // quieted (high-order fraction bit set in result).
-      // Verified empirically on real P9 silicon (probe_xvcvdpsp_full.c).
       int xt = int(rt | (instr->bit(0) << 5));
       int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
       uint8_t bb[16], out[16];
@@ -5963,7 +5948,6 @@ void Simulator::decodeVSX(SimInstruction* instr) {
     }
     case 216:    // xvcvdpsxws: double → signed word, saturating, RTZ (vector)
     case 200: {  // xvcvdpuxws: double → unsigned word, saturating, RTZ (vector)
-      // Per ISA v3.0B §7.6.1.16/17:
       //   src1 := XB.dword_BE[0]; src2 := XB.dword_BE[1]
       //   r1 := ConvertDPtoSat(src1); r2 := ConvertDPtoSat(src2)
       //   XT.word_BE[0] := r1; XT.word_BE[1] := r1 (replicated)
@@ -6019,7 +6003,6 @@ void Simulator::decodeVSX(SimInstruction* instr) {
     }
     case 248:    // xvcvsxwdp: signed word → double (vector)
     case 232: {  // xvcvuxwdp: unsigned word → double (vector)
-      // Per ISA v3.0B §7.6.1.16/17:
       //   src1 := XB.word_BE[0]; src2 := XB.word_BE[2]
       //   XT.dword_BE[0] := Convert(src1); XT.dword_BE[1] := Convert(src2)
       // BE word 0 = LE bytes 12..15; BE word 2 = LE bytes 4..7.
@@ -6086,9 +6069,8 @@ void Simulator::decodeVSX(SimInstruction* instr) {
     }
     case 329: {
       // xscvspdp: single→double from BE word 0 of XB. SIGNALING form;
-      // per Power ISA v3.0B §7.6.1.10 an sNaN input yields a qNaN
-      // result with the high-order fraction bit (quiet bit) set.
-      // Verified empirically with sNaN 0x7FA00000 → 0x7FFC000000000000.
+      // an sNaN input yields a qNaN result with the high-order
+      // fraction bit (quiet bit) set.
       int xt = int(rt | (instr->bit(0) << 5));
       int xb = int(rb | ((instr->instructionBits() >> 1) & 1) << 5);
       uint8_t bb[16];
@@ -6141,8 +6123,8 @@ void Simulator::decodeVSX(SimInstruction* instr) {
       //   A=0  -> xsxexpdp  (extract biased exponent into 11 LSBs of XT.dw0)
       //   A=16 -> xscvhpdp  (FP16 -> FP64)
       //   A=17 -> xscvdphp  (FP64 -> FP16)
-      // Half placement (verified empirically on real POWER9): the FP16
-      // value lives at LE bytes 8..9 of the VSR (= BE bits 48..63 of
+      // Half placement: the FP16 value lives at LE bytes 8..9 of
+      // the VSR (= BE bits 48..63 of
       // dword[0]), with the rest of dword[0] zeroed. This matches the
       // lxsihzx layout already used by the JIT.
       uint32_t aImm = (instr->instructionBits() >> 16) & 0x1F;
@@ -6195,12 +6177,11 @@ void Simulator::decodeVSX(SimInstruction* instr) {
 
     // === XX3-form scalar: xsmaxjdp / xsminjdp (POWER9) ===
     //
-    // Power ISA v3.0B §7.6.1 xs{max,min}jdp XT, XA, XB. Scalar inputs at
-    // BE bits 0..63 of XA / XB (= LE bytes 8..15); result lands at BE
-    // 0..63 of XT (upper bits "undefined" per ISA).
+    // xs{max,min}jdp XT, XA, XB. Scalar inputs at BE bits 0..63 of
+    // XA / XB (= LE bytes 8..15); result lands at BE 0..63 of XT
+    // (upper bits "undefined" per ISA).
     //
-    // Empirically verified on real POWER9 with both lxsdx- and lfd-path
-    // probes; semantics match ECMA-262 Math.{max,min} / wasm f64.{max,min}:
+    // Semantics match ECMA-262 Math.{max,min} / wasm f64.{max,min}:
     //   - NaN: if A is NaN return A; else if B is NaN return B. sNaN
     //     payload preserved bit-for-bit (NOT quieted).
     //   - ±0 tie: signed-zero ordering. xsmaxjdp returns +0 for any
@@ -6241,16 +6222,15 @@ void Simulator::decodeVSX(SimInstruction* instr) {
 
     // --- VSX XX3-form: xxpermdi ---
     //
-    // Power ISA v3.0B §7.6.1 xxpermdi XT, XA, XB, DM:
+    // xxpermdi XT, XA, XB, DM:
     //   XT.DW0 = XA.DW(DM[0])
     //   XT.DW1 = XB.DW(DM[1])
     // In BE, DW0 is MSB-side, DW1 is LSB-side. On PPC64LE register
-    // storage, DW0 = LE bytes 8-15 and DW1 = LE bytes 0-7. Verified
-    // empirically with a 4-case inline-asm probe on real PPC64LE (DM=0
-    // through 3); the sim's previous implementation used the reversed
-    // "DW0 = LE 0-7" convention which cancelled for self-swap
-    // round-trips but produced wrong halves when chained with
-    // ISA-correct ops (mtvsrd, xxspltw, mfvsrd).
+    // storage, DW0 = LE bytes 8-15 and DW1 = LE bytes 0-7. The sim's
+    // previous implementation used the reversed "DW0 = LE 0-7"
+    // convention which cancelled for self-swap round-trips but
+    // produced wrong halves when chained with ISA-correct ops
+    // (mtvsrd, xxspltw, mfvsrd).
     case 20: case 21:       // xxpermdi DM=0
     case 84: case 85:       // xxpermdi DM=1
     case 148: case 149:     // xxpermdi DM=2 (= xxswapd when XA==XB)
@@ -6275,8 +6255,8 @@ void Simulator::decodeVSX(SimInstruction* instr) {
 
     // --- VSX logical (XX3-form, primary opcode 60) ---
     //
-    // Power ISA v3.0B §7.6.1. Each takes two 6-bit VSR sources XA/XB and
-    // writes 6-bit VSR destination XT. 8-bit ISA XO at bits 21-28; our
+    // Each takes two 6-bit VSR sources XA/XB and writes 6-bit VSR
+    // destination XT. 8-bit ISA XO at bits 21-28; our
     // 9-bit XO extraction (bits 10:2) includes the AX bit at position 0,
     // so each op appears as two consecutive values (AX=0 and AX=1).
     //
@@ -6328,11 +6308,10 @@ void Simulator::decodeVSX(SimInstruction* instr) {
 
     // === XX2-form: xxspltw (splat word from VRB[UIM] to all 4 lanes) ===
     //
-    // Per Power ISA v3.0B §7.6.1 xxspltw: UIM selects one of four
-    // words in BE numbering. UIM=0 → BE word 0 (MSB side of the 128
-    // bits). On PPC64LE register storage that maps to LE word
-    // (3 - UIM). Verified empirically with inline-asm on real PPC64LE
-    // using {0x11111111, 0x22222222, 0x33333333, 0x44444444}: UIM=0
+    // xxspltw: UIM selects one of four words in BE numbering. UIM=0
+    // → BE word 0 (MSB side of the 128 bits). On PPC64LE register
+    // storage that maps to LE word (3 - UIM). With the input
+    // {0x11111111, 0x22222222, 0x33333333, 0x44444444}: UIM=0
     // splats 0x44444444 (= LE word 3), UIM=3 splats 0x11111111
     // (= LE word 0). The JIT emits xxspltw UIM=1 after mtvsrd on the
     // POWER8 splatX4 path — mtvsrd puts the GPR's low 32 bits in BE
@@ -6361,9 +6340,9 @@ void Simulator::decodeVSX(SimInstruction* instr) {
 
     // === XX2-form: xxextractuw (extract word at BE byte UIM, place at BE word 1) ===
     //
-    // Per Power ISA v3.0 §7.6.1 xxextractuw XT, XB, UIM:
-    //   "Bytes [4:7] of XT receive bytes [UIM:UIM+3] of XB. Bytes [0:3]
-    //    and [8:15] of XT are set to zero."
+    // xxextractuw XT, XB, UIM:
+    //   Bytes [4:7] of XT receive bytes [UIM:UIM+3] of XB. Bytes [0:3]
+    //   and [8:15] of XT are set to zero.
     // UIM ∈ {0, 4, 8, 12} (caller responsible for alignment).
     // BE byte i ↔ LE byte (15-i), so the word at XB BE bytes UIM..UIM+3
     // sits at XB LE bytes (12-UIM)..(15-UIM), and lands at XT LE bytes
@@ -6449,9 +6428,7 @@ void Simulator::decodeVSX(SimInstruction* instr) {
     //
     // Encoding: opcode 60, bits 6-10=XT, 11-15 reserved, 16-20=XB,
     // 21-29 = 9-bit XO (full field), 30=BX, 31=TX. Extraction gives us
-    // xo = XO9 directly (no AX bit). Every op below has a unique XO9
-    // verified against the Assembler-ppc64.h PPC_xv* constant AND
-    // empirically via `as -mppc64 -mlittle` + `objdump -Mpower9`.
+    // xo = XO9 directly (no AX bit). Every op below has a unique XO9.
     //
     //   xvsqrtsp  XO9=139  PPC_xvsqrtsp=0xF000022C
     //   xvsqrtdp  XO9=203  PPC_xvsqrtdp=0xF000032C
@@ -6584,7 +6561,7 @@ void Simulator::decodeVSX(SimInstruction* instr) {
     // Per Power ISA: result is all-1s for true lanes, all-0s for false
     // (for the non-recording form; bit 0 of XO selects record form which
     // we don't model — wasm doesn't read CR6 here).
-    // Encodings verified on real PPC64 via as -mppc64 -mlittle + objdump:
+    // Encodings:
     //   0xF0000218 xvcmpeqsp (XO8=67) → XO9 = 134/135 (+AX).
     //   0xF0000258 xvcmpgtsp (XO8=75) → XO9 = 150/151.
     //   0xF0000298 xvcmpgesp (XO8=83) → XO9 = 166/167.
@@ -6732,12 +6709,11 @@ void Simulator::decodeVSX(SimInstruction* instr) {
         case 112: for (int i = 0; i < 2; i++) setF64(rb_bytes, i, getF64(ab, i) * getF64(bb, i)); break;  // xvmuldp
         case 88:  for (int i = 0; i < 4; i++) setF32(rb_bytes, i, getF32(ab, i) / getF32(bb, i)); break;  // xvdivsp
         case 120: for (int i = 0; i < 2; i++) setF64(rb_bytes, i, getF64(ab, i) / getF64(bb, i)); break;  // xvdivdp
-        // Per Power ISA v3.0B §7.6.1 xvmin{sp,dp} / xvmax{sp,dp}:
+        // xvmin{sp,dp} / xvmax{sp,dp}:
         //   If both operands are NaN, result is the NaN from XA.
         //   If exactly one operand is NaN, result is the NON-NaN operand.
-        //   For 0 / -0, treat -0 < +0 (signed-zero ordering). Verified
-        //   empirically with inline-asm: xvminsp(+0,-0) = -0,
-        //   xvmaxsp(+0,-0) = +0, in either operand order.
+        //   For 0 / -0, treat -0 < +0 (signed-zero ordering): xvminsp(+0,-0)
+        //   = -0, xvmaxsp(+0,-0) = +0, in either operand order.
         //   Otherwise, result is IEEE min/max(a, b).
         // This differs from IEEE 754 (which propagates NaN) and is
         // relied upon by wasm relaxed_min/max (bug1946618.js) and by
@@ -6793,7 +6769,6 @@ void Simulator::decodeVSX(SimInstruction* instr) {
 
     // === XX3-form fused multiply-add (3-source: XT is also input) ===
     //
-    // Per Power ISA v3.0B §7.6.1:
     //   xvmaddasp XT,XA,XB:  XT = (XA * XB) + XT       (fused madd)
     //   xvmaddadp XT,XA,XB:  same for f64
     //   xvnmsubasp XT,XA,XB: XT = -((XA * XB) - XT) = XT - (XA * XB)
@@ -6878,9 +6853,7 @@ void Simulator::decodeVSX(SimInstruction* instr) {
 // 64-byte aligned block — the JIT must guarantee this when emitting; the sim
 // asserts.
 //
-// Prefix word layout (BE bit numbering from the Power ISA v3.1B manual,
-// §1.6 "Prefixed Instructions" — verified against `as -mpower10` +
-// objdump on Fedora binutils 2.46, see artifacts/probe_p10.s):
+// Prefix word layout (BE bit numbering):
 //   [0..5]   primary opcode = 1
 //   [6..7]   Type (00 = 8LS, 10 = MLS — only forms we implement)
 //   [8..10]  reserved (must be 0)
@@ -6908,8 +6881,7 @@ void Simulator::decodeVSX(SimInstruction* instr) {
 // EA when R=1: address-of-prefix + SI. (RA must be 0.)
 // EA when R=0: (RA == 0 ? 0 : GPR[RA]) + SI.
 //
-// Suffix opcodes implemented here (per Power ISA v3.1B §3.3.x, verified
-// against objdump):
+// Suffix opcodes implemented here:
 //   MLS (Type 2) / suffix=14  paddi
 //   MLS (Type 2) / suffix=48  plfs   (load FP single, widens to double)
 //   MLS (Type 2) / suffix=50  plfd   (load FP double)
