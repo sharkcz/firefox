@@ -5632,27 +5632,6 @@ void Simulator::decodeVMX(SimInstruction* instr) {
       }
       setVRBytes(vrt, r); break;
 
-    // === Pack unsigned modulo: vpkuhum (halfword→byte), vpkuwum (word→halfword) ===
-    // Same B-first-then-A LE layout as the saturating variants.
-    case 14: {  // vpkuhum: VRT = low-byte of each halfword from VRA||VRB
-      for (int i = 0; i < 8; i++) {
-        SET_LANE_U8(r, i, LANE_U8(b, i * 2));
-      }
-      for (int i = 0; i < 8; i++) {
-        SET_LANE_U8(r, 8 + i, LANE_U8(a, i * 2));
-      }
-      setVRBytes(vrt, r); break;
-    }
-    case 78: {  // vpkuwum
-      for (int i = 0; i < 4; i++) {
-        SET_LANE_U16(r, i, (uint16_t)LANE_U32(b, i));
-      }
-      for (int i = 0; i < 4; i++) {
-        SET_LANE_U16(r, 4 + i, (uint16_t)LANE_U32(a, i));
-      }
-      setVRBytes(vrt, r); break;
-    }
-
     // === Pack (saturate or modulo) ===
     //
     // vpk* definitions are BE-specified:

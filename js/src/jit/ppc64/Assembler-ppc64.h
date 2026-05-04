@@ -680,7 +680,6 @@ enum PPCOpcodes {
   PPC_vmaxub = 0x10000002,
   PPC_vmaxuh = 0x10000042,
   PPC_vmaxuw = 0x10000082,
-  PPC_vmaxud = 0x100000C2,
   PPC_vmhraddshs = 0x10000021,
   PPC_vmrghb = 0x1000000C,
   PPC_vmrghh = 0x1000004C,
@@ -691,11 +690,9 @@ enum PPCOpcodes {
   PPC_vminsb = 0x10000302,
   PPC_vminsh = 0x10000342,
   PPC_vminsw = 0x10000382,
-  PPC_vminsd = 0x100003C2,
   PPC_vminub = 0x10000202,
   PPC_vminuh = 0x10000242,
   PPC_vminuw = 0x10000282,
-  PPC_vminud = 0x100002C2,
   // POWER9 (ISA 3.0) per-lane integer negate. VRA field carries the subop
   // code: 6 for vnegw, 7 for vnegd. Base XO is 0x602.
   PPC_vnegw = 0x10060602,
@@ -757,7 +754,6 @@ enum PPCOpcodes {
   PPC_vspltish = 0x1000034C,    // POWER7+ (XO=844, splat 5-bit SIMM to all 8 i16 lanes)
   PPC_vspltisw = 0x1000038C,    // POWER7+ (XO=908, splat 5-bit SIMM to all 4 i32 lanes)
   PPC_vpopcntb = 0x10000703,
-  PPC_vsl = 0x100001C4,
   PPC_vslb = 0x10000104,
   PPC_vsld = 0x100005C4,
   PPC_vsldoi = 0x1000002C,
@@ -766,7 +762,6 @@ enum PPCOpcodes {
   PPC_vslw = 0x10000184,
   PPC_vspltb = 0x1000020C,
   PPC_vsplth = 0x1000024C,
-  PPC_vsr = 0x100002C4,
   PPC_vsrab = 0x10000304,
   PPC_vsrad = 0x100003C4,
   PPC_vsrah = 0x10000344,
@@ -780,8 +775,6 @@ enum PPCOpcodes {
   PPC_vpkshus = 0x1000010E,
   PPC_vpkswss = 0x100001CE,
   PPC_vpkswus = 0x1000014E,
-  PPC_vpkuhum = 0x1000000E,
-  PPC_vpkuwum = 0x1000004E,
   PPC_vupkhsb = 0x1000020E,
   PPC_vupkhsh = 0x1000024E,
   PPC_vupkhsw = 0x1000064E,
@@ -1936,7 +1929,6 @@ class Assembler : public AssemblerShared {
   BufferOffset as_vminsb(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vminsh(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vminsw(uint8_t vrt, uint8_t vra, uint8_t vrb);
-  BufferOffset as_vminsd(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmaxsb(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmaxsh(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmaxsw(uint8_t vrt, uint8_t vra, uint8_t vrb);
@@ -1944,11 +1936,9 @@ class Assembler : public AssemblerShared {
   BufferOffset as_vminub(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vminuh(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vminuw(uint8_t vrt, uint8_t vra, uint8_t vrb);
-  BufferOffset as_vminud(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmaxub(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmaxuh(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmaxuw(uint8_t vrt, uint8_t vra, uint8_t vrb);
-  BufferOffset as_vmaxud(uint8_t vrt, uint8_t vra, uint8_t vrb);
   // POWER9 (ISA 3.0): per-lane integer negate.
   BufferOffset as_vnegw(uint8_t vrt, uint8_t vrb);
   BufferOffset as_vnegd(uint8_t vrt, uint8_t vrb);
@@ -2003,9 +1993,7 @@ class Assembler : public AssemblerShared {
   BufferOffset as_vsrah(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vsraw(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vsrad(uint8_t vrt, uint8_t vra, uint8_t vrb);
-  BufferOffset as_vsl(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vslo(uint8_t vrt, uint8_t vra, uint8_t vrb);
-  BufferOffset as_vsr(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vsro(uint8_t vrt, uint8_t vra, uint8_t vrb);
 
   // VMX integer compare (VR0-31 only).
@@ -2084,8 +2072,6 @@ class Assembler : public AssemblerShared {
   BufferOffset as_vpkswss(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vpkshus(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vpkswus(uint8_t vrt, uint8_t vra, uint8_t vrb);
-  BufferOffset as_vpkuhum(uint8_t vrt, uint8_t vra, uint8_t vrb);
-  BufferOffset as_vpkuwum(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmrghb(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmrghh(uint8_t vrt, uint8_t vra, uint8_t vrb);
   BufferOffset as_vmrghw(uint8_t vrt, uint8_t vra, uint8_t vrb);
