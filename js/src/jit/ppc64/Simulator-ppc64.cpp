@@ -4644,8 +4644,8 @@ void Simulator::decodeVMX(SimInstruction* instr) {
   // handled in the switch below.
   {
     uint32_t va_xo = xo & 0x3Fu;
-    if (va_xo == 32 || va_xo == 33 || va_xo == 34 || va_xo == 40 ||
-        va_xo == 42 || va_xo == 43) {
+    if (va_xo == 32 || va_xo == 33 || va_xo == 34 || va_xo == 38 ||
+        va_xo == 40 || va_xo == 42 || va_xo == 43) {
       uint32_t vrc = (instr->instructionBits() >> 6) & 0x1F;
       uint8_t cv[16];
       getVRBytes(vrc, cv);
