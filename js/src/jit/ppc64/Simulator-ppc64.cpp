@@ -2968,11 +2968,6 @@ void Simulator::decodeXForm(SimInstruction* instr) {
       }
       break;
     }
-    case 19: {
-      // mfcr: RT = CR
-      setRegister(rt, (int64_t)getCR());
-      break;
-    }
     case 144: {
       // mtcrf: move to CR fields
       // FXM field is in bits 12..19.
@@ -3866,13 +3861,6 @@ void Simulator::decodeBranch(SimInstruction* instr) {
         SetCRBit(*this, bt, !(GetCRBit(*this, ba) ^ GetCRBit(*this, bb)));
         break;
       }
-      case 0: {
-        // mcrf: CR[BF] = CR[BFA]
-        uint32_t bf = instr->bfValue();
-        uint32_t bfa = instr->bits(20, 18);
-        setCRField(bf, getCRField(bfa));
-        break;
-      }
       case 150: {
         // isync: no-op in simulator
         break;
@@ -4372,12 +4360,6 @@ void Simulator::decodeFP(SimInstruction* instr) {
       // the high half of FPSCR_ where mcrfs etc. would never see them — so
       // the wasm trap sequence `mtfsb0 23; fctidz; mcrfs cr0,5; bt SO,oolEntry`
       // could not detect VXCVI.
-      case 38: {
-        // mtfsb1: set FPSCR bit. XO=38.
-        uint32_t bt = instr->rtValue();
-        FPSCR_ |= (1ULL << (31 - bt));
-        break;
-      }
       case 70: {
         // mtfsb0: clear FPSCR bit. XO=70.
         // (Cases 38 and 70 had the labels swapped, so wasm's
@@ -4385,14 +4367,6 @@ void Simulator::decodeFP(SimInstruction* instr) {
         // SET VXCVI before the convert ran, causing every fctid* to trap.)
         uint32_t bt = instr->rtValue();
         FPSCR_ &= ~(1ULL << (31 - bt));
-        break;
-      }
-      case 134: {
-        // mtfsfi: set FPSCR field
-        uint32_t bf = instr->bfValue();
-        uint32_t imm = instr->bits(15, 12);
-        uint32_t shift = 4 * (7 - bf);
-        FPSCR_ = (FPSCR_ & ~(0xFULL << shift)) | ((uint64_t)(imm & 0xF) << shift);
         break;
       }
       case 64: {

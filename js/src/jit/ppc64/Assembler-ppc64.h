@@ -534,17 +534,13 @@ enum PPCOpcodes {
   PPC_lwax = 0x7C0002AA,
   PPC_lwzx = 0x7C00002E,
   PPC_mcrxrx = 0x7C000480,
-  PPC_mcrf = 0x4C000000,
   PPC_mcrfs = 0xFC000080,
-  PPC_mfcr = 0x7C000026,
   PPC_mfocrf = 0x7C100026,
   PPC_mffs = 0xFC00048E,
   PPC_mfspr = 0x7C0002A6,
   PPC_mfvsrd = 0x7C000066,
   PPC_mtcrf = 0x7C000120,
   PPC_mtfsb0 = 0xFC00008C,
-  PPC_mtfsb1 = 0xFC00004C,
-  PPC_mtfsfi = 0xFC00010C,
   PPC_mtvsrd = 0x7C000166,
   // POWER8+ (ISA 2.07). VSR[XT].dw[0] = sign_ext_64(RA[32:63]).
   // XO=211 at bits 21-30. Combines extsw + mtvsrd into one insn.
@@ -1492,7 +1488,6 @@ class Assembler : public AssemblerShared {
   BufferOffset as_crorc(uint8_t t, uint8_t a, uint8_t b);
   BufferOffset as_crxor(uint8_t t, uint8_t a, uint8_t b);
   BufferOffset as_mtcrf(uint32_t mask, Register rs);
-  BufferOffset as_mfcr(Register rd);
   BufferOffset as_mfocrf(Register rd, CRegisterID crfs);
   BufferOffset as_mcrxrx(CRegisterID crt);
 
@@ -1844,9 +1839,6 @@ class Assembler : public AssemblerShared {
 
   // FPSCR operations.
   BufferOffset as_mtfsb0(uint8_t bt);
-  BufferOffset as_mtfsb1(uint8_t bt);
-  BufferOffset as_mtfsfi(uint8_t fi, uint8_t imm);
-  BufferOffset as_mcrf(CRegisterID bt, CRegisterID bs);
   BufferOffset as_mcrfs(CRegisterID bf, uint8_t bfa);
 
   // VSX (FPR-only subset).

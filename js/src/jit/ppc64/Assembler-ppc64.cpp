@@ -507,11 +507,6 @@ BufferOffset Assembler::as_mtcrf(uint32_t mask, Register rs) {
   return writeInst(PPC_mtcrf | rs.code() << 21 | mask << 12);
 }
 
-BufferOffset Assembler::as_mfcr(Register rd) {
-  spew("mfcr\t%3s", rd.name());
-  return writeInst(PPC_mfcr | rd.code() << 21);
-}
-
 BufferOffset Assembler::as_mfocrf(Register rd, CRegisterID crfs) {
   spew("mfocrf\t%3s,cr%d", rd.name(), crfs);
   // FXM is a one-hot 8-bit mask at bits 12-19. Bit (7-crfs) selects the CR.
@@ -1364,21 +1359,6 @@ DEF_FMEMx(lfdx) DEF_FMEMx(lfsx) DEF_FMEMx(lfiwax) DEF_FMEMx(stfiwx)
     BufferOffset Assembler::as_mtfsb0(uint8_t bt) {
   spew("mtfsb0\t%d", bt);
   return writeInst(PPC_mtfsb0 | (uint32_t)bt << 21);
-}
-
-BufferOffset Assembler::as_mtfsb1(uint8_t bt) {
-  spew("mtfsb1\t%d", bt);
-  return writeInst(PPC_mtfsb1 | (uint32_t)bt << 21);
-}
-
-BufferOffset Assembler::as_mtfsfi(uint8_t fi, uint8_t imm) {
-  spew("mtfsfi\t%d,%d", fi, imm);
-  return writeInst(PPC_mtfsfi | fi << 23 | imm << 12);
-}
-
-BufferOffset Assembler::as_mcrf(CRegisterID bt, CRegisterID bs) {
-  spew("mcrf\tcr%d,cr%d", bt, bs);
-  return writeInst(PPC_mcrf | (uint32_t)bt << 23 | (uint32_t)bs << 18);
 }
 
 BufferOffset Assembler::as_mcrfs(CRegisterID bf, uint8_t bfa) {
