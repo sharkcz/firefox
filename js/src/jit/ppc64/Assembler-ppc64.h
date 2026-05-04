@@ -406,10 +406,7 @@ enum PPCOpcodes {
   PPC_adde = 0x7C000114,
   PPC_addi = 0x38000000,
   PPC_addis = 0x3C000000,
-  PPC_addme = 0x7C0001D4,
-  PPC_addze = 0x7C000194,
   PPC_and_ = 0x7C000038,
-  PPC_andc = 0x7C000078,
   // andi. is always record form (no non-record andi exists).
   PPC_andi_dot = 0x70000000,
   PPC_b = 0x48000000,
@@ -438,11 +435,9 @@ enum PPCOpcodes {
   PPC_cntlzw = 0x7C000034,
   PPC_cnttzd = 0x7C000474,
   PPC_cnttzw = 0x7C000434,
-  PPC_crand = 0x4C000202,
   PPC_crandc = 0x4C000102,
   PPC_cror = 0x4C000382,
   PPC_crorc = 0x4C000342,
-  PPC_crxor = 0x4C000182,
   PPC_divd = 0x7C0003D2,
   PPC_divdu = 0x7C000392,
   PPC_divw = 0x7C0003D6,
@@ -452,7 +447,6 @@ enum PPCOpcodes {
   PPC_modsw = 0x7C000616,
   PPC_modud = 0x7C000212,
   PPC_moduw = 0x7C000216,
-  PPC_eqv = 0x7C000238,
   PPC_extsb = 0x7C000774,
   PPC_extsh = 0x7C000734,
   PPC_extsw = 0x7C0007B4,
@@ -529,13 +523,11 @@ enum PPCOpcodes {
   PPC_mtspr = 0x7C0003A6,
   PPC_mulhd = 0x7C000092,
   PPC_mulhdu = 0x7C000012,
-  PPC_mulhw = 0x7C000096,
   PPC_mulhwu = 0x7C000016,
   PPC_mulli = 0x1C000000,
   PPC_mulld = 0x7C0001D2,
   PPC_mulldo = 0x7C0005D2,
   PPC_mullw = 0x7C0001D6,
-  PPC_nand = 0x7C0003B8,
   PPC_neg = 0x7C0000D0,
   PPC_nor = 0x7C0000F8,
   PPC_or_ = 0x7C000378,
@@ -587,7 +579,6 @@ enum PPCOpcodes {
   PPC_subfc = 0x7C000010,
   PPC_subfe = 0x7C000110,
   PPC_subfic = 0x20000000,
-  PPC_subfze = 0x7C000190,
   PPC_sync = 0x7C0004AC,
   // isync — execution synchronization. Discards prefetched instructions and
   // forces a refetch+reexecute of everything past the barrier; prevents
@@ -1479,50 +1470,29 @@ class Assembler : public AssemblerShared {
 
   // ALU (three-register).
   BufferOffset as_add(Register rd, Register ra, Register rb);
-  BufferOffset as_add_rc(Register rd, Register ra, Register rb);
   BufferOffset as_addc(Register rd, Register ra, Register rb);
-  BufferOffset as_addc_rc(Register rd, Register ra, Register rb);
   BufferOffset as_adde(Register rd, Register ra, Register rb);
-  BufferOffset as_adde_rc(Register rd, Register ra, Register rb);
   BufferOffset as_subf(Register rd, Register ra, Register rb);
-  BufferOffset as_subf_rc(Register rd, Register ra, Register rb);
   BufferOffset as_subfc(Register rd, Register ra, Register rb);
-  BufferOffset as_subfc_rc(Register rd, Register ra, Register rb);
   BufferOffset as_subfe(Register rd, Register ra, Register rb);
-  BufferOffset as_subfe_rc(Register rd, Register ra, Register rb);
   BufferOffset as_neg(Register rd, Register rs);
 
   BufferOffset as_mulld(Register rd, Register ra, Register rb);
-  BufferOffset as_mulld_rc(Register rd, Register ra, Register rb);
   BufferOffset as_mulhd(Register rd, Register ra, Register rb);
-  BufferOffset as_mulhd_rc(Register rd, Register ra, Register rb);
   BufferOffset as_mulhdu(Register rd, Register ra, Register rb);
-  BufferOffset as_mulhdu_rc(Register rd, Register ra, Register rb);
   BufferOffset as_mulldo(Register rd, Register ra, Register rb);
-  BufferOffset as_mulldo_rc(Register rd, Register ra, Register rb);
   BufferOffset as_mullw(Register rd, Register ra, Register rb);
-  BufferOffset as_mullw_rc(Register rd, Register ra, Register rb);
-  BufferOffset as_mulhw(Register rd, Register ra, Register rb);
-  BufferOffset as_mulhw_rc(Register rd, Register ra, Register rb);
   BufferOffset as_mulhwu(Register rd, Register ra, Register rb);
-  BufferOffset as_mulhwu_rc(Register rd, Register ra, Register rb);
 
   BufferOffset as_divd(Register rd, Register ra, Register rb);
-  BufferOffset as_divd_rc(Register rd, Register ra, Register rb);
   BufferOffset as_divdu(Register rd, Register ra, Register rb);
-  BufferOffset as_divdu_rc(Register rd, Register ra, Register rb);
   BufferOffset as_divw(Register rd, Register ra, Register rb);
-  BufferOffset as_divw_rc(Register rd, Register ra, Register rb);
   BufferOffset as_divwu(Register rd, Register ra, Register rb);
-  BufferOffset as_divwu_rc(Register rd, Register ra, Register rb);
   // POWER9 modulo.
   BufferOffset as_modsd(Register rd, Register ra, Register rb);
   BufferOffset as_modsw(Register rd, Register ra, Register rb);
   BufferOffset as_modud(Register rd, Register ra, Register rb);
   BufferOffset as_moduw(Register rd, Register ra, Register rb);
-
-  BufferOffset as_eqv(Register rd, Register ra, Register rb);
-  BufferOffset as_eqv_rc(Register rd, Register ra, Register rb);
 
   // ALU immediate.
   BufferOffset as_addi(Register rd, Register ra, int16_t im,
@@ -1533,20 +1503,10 @@ class Assembler : public AssemblerShared {
   BufferOffset as_subfic(Register rd, Register ra, int16_t im);
 
   // ALU unary/extended.
-  BufferOffset as_addme(Register rd, Register ra);
-  BufferOffset as_addme_rc(Register rd, Register ra);
-  BufferOffset as_addze(Register rd, Register ra);
-  BufferOffset as_addze_rc(Register rd, Register ra);
-  BufferOffset as_subfze(Register rd, Register ra);
-  BufferOffset as_subfze_rc(Register rd, Register ra);
   BufferOffset as_cntlzw(Register rd, Register ra);
-  BufferOffset as_cntlzw_rc(Register rd, Register ra);
   BufferOffset as_cntlzd(Register rd, Register ra);
-  BufferOffset as_cntlzd_rc(Register rd, Register ra);
   BufferOffset as_cnttzd(Register rd, Register ra);
-  BufferOffset as_cnttzd_rc(Register rd, Register ra);
   BufferOffset as_cnttzw(Register rd, Register ra);
-  BufferOffset as_cnttzw_rc(Register rd, Register ra);
   BufferOffset as_popcntd(Register ra, Register rs);
   BufferOffset as_popcntw(Register ra, Register rs);
   // POWER10 byte-reverse doubleword: ra = bswap64(rs). 1 insn replacing the
@@ -1561,26 +1521,15 @@ class Assembler : public AssemblerShared {
   // Bit operations (logical, three-register).
   BufferOffset as_and_(Register rd, Register rs, Register rb);
   BufferOffset as_and__rc(Register rd, Register rs, Register rb);
-  BufferOffset as_andc(Register rd, Register rs, Register rb);
-  BufferOffset as_andc_rc(Register rd, Register rs, Register rb);
-  BufferOffset as_nand(Register rd, Register rs, Register rb);
-  BufferOffset as_nand_rc(Register rd, Register rs, Register rb);
   BufferOffset as_nor(Register rd, Register rs, Register rb);
-  BufferOffset as_nor_rc(Register rd, Register rs, Register rb);
   BufferOffset as_or_(Register rd, Register rs, Register rb);
   BufferOffset as_xor_(Register rd, Register rs, Register rb);
   BufferOffset as_slw(Register rd, Register rs, Register rb);
-  BufferOffset as_slw_rc(Register rd, Register rs, Register rb);
   BufferOffset as_srw(Register rd, Register rs, Register rb);
-  BufferOffset as_srw_rc(Register rd, Register rs, Register rb);
   BufferOffset as_sraw(Register rd, Register rs, Register rb);
-  BufferOffset as_sraw_rc(Register rd, Register rs, Register rb);
   BufferOffset as_sld(Register rd, Register rs, Register rb);
-  BufferOffset as_sld_rc(Register rd, Register rs, Register rb);
   BufferOffset as_srd(Register rd, Register rs, Register rb);
-  BufferOffset as_srd_rc(Register rd, Register rs, Register rb);
   BufferOffset as_srad(Register rd, Register rs, Register rb);
-  BufferOffset as_srad_rc(Register rd, Register rs, Register rb);
 
   // Bit operations (logical, immediate).
   BufferOffset as_ori(Register rd, Register ra, uint16_t im);
@@ -1591,9 +1540,7 @@ class Assembler : public AssemblerShared {
 
   // Sign extension.
   BufferOffset as_extsb(Register rd, Register rs);
-  BufferOffset as_extsb_rc(Register rd, Register rs);
   BufferOffset as_extsh(Register rd, Register rs);
-  BufferOffset as_extsh_rc(Register rd, Register rs);
   BufferOffset as_extsw(Register rd, Register rs);
   BufferOffset as_extsw_rc(Register rd, Register rs);
 
@@ -1601,7 +1548,6 @@ class Assembler : public AssemblerShared {
   BufferOffset as_srawi(Register id, Register rs, uint8_t n);
   BufferOffset as_sradi(Register rd, Register rs, int n);
   BufferOffset as_rldcl(Register ra, Register rs, Register rb, uint8_t mb);
-  BufferOffset as_rldcl_rc(Register ra, Register rs, Register rb, uint8_t mb);
   BufferOffset as_rldicl(Register ra, Register rs, uint8_t sh, uint8_t mb);
   BufferOffset as_rldicl_rc(Register ra, Register rs, uint8_t sh, uint8_t mb);
   BufferOffset as_rldicr(Register ra, Register rs, uint8_t sh, uint8_t mb);
@@ -1668,67 +1614,36 @@ class Assembler : public AssemblerShared {
 
   // FP arithmetic (two-source).
   BufferOffset as_fadd(FloatRegister rd, FloatRegister ra, FloatRegister rc);
-  BufferOffset as_fadd_rc(FloatRegister rd, FloatRegister ra, FloatRegister rc);
   BufferOffset as_fadds(FloatRegister rd, FloatRegister ra, FloatRegister rc);
-  BufferOffset as_fadds_rc(FloatRegister rd, FloatRegister ra,
-                           FloatRegister rc);
   BufferOffset as_fsub(FloatRegister rd, FloatRegister ra, FloatRegister rc);
-  BufferOffset as_fsub_rc(FloatRegister rd, FloatRegister ra, FloatRegister rc);
   BufferOffset as_fsubs(FloatRegister rd, FloatRegister ra, FloatRegister rc);
-  BufferOffset as_fsubs_rc(FloatRegister rd, FloatRegister ra,
-                           FloatRegister rc);
   BufferOffset as_fdiv(FloatRegister rd, FloatRegister ra, FloatRegister rc);
-  BufferOffset as_fdiv_rc(FloatRegister rd, FloatRegister ra, FloatRegister rc);
   BufferOffset as_fdivs(FloatRegister rd, FloatRegister ra, FloatRegister rc);
-  BufferOffset as_fdivs_rc(FloatRegister rd, FloatRegister ra,
-                           FloatRegister rc);
   BufferOffset as_fmul(FloatRegister rd, FloatRegister ra, FloatRegister rc);
-  BufferOffset as_fmul_rc(FloatRegister rd, FloatRegister ra, FloatRegister rc);
   BufferOffset as_fmuls(FloatRegister rd, FloatRegister ra, FloatRegister rc);
-  BufferOffset as_fmuls_rc(FloatRegister rd, FloatRegister ra,
-                           FloatRegister rc);
   BufferOffset as_fcpsgn(FloatRegister rd, FloatRegister ra, FloatRegister rc);
-  BufferOffset as_fcpsgn_rc(FloatRegister rd, FloatRegister ra,
-                            FloatRegister rc);
   // FP unary.
   BufferOffset as_fabs(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_fabs_rc(FloatRegister rd, FloatRegister rs);
   BufferOffset as_fneg(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_fneg_rc(FloatRegister rd, FloatRegister rs);
   BufferOffset as_fmr(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_fmr_rc(FloatRegister rd, FloatRegister rs);
   BufferOffset as_fsqrt(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_fsqrt_rc(FloatRegister rd, FloatRegister rs);
   BufferOffset as_fsqrts(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_fsqrts_rc(FloatRegister rd, FloatRegister rs);
   BufferOffset as_frsp(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_frsp_rc(FloatRegister rd, FloatRegister rs);
 
   // FP conversions.
   BufferOffset as_fcfid(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_fcfid_rc(FloatRegister rd, FloatRegister rs);
   BufferOffset as_fcfids(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_fcfids_rc(FloatRegister rd, FloatRegister rs);
   BufferOffset as_fcfidu(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_fcfidu_rc(FloatRegister rd, FloatRegister rs);
   BufferOffset as_fcfidus(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_fcfidus_rc(FloatRegister rd, FloatRegister rs);
   BufferOffset as_fctid(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_fctid_rc(FloatRegister rd, FloatRegister rs);
   BufferOffset as_fctidz(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_fctidz_rc(FloatRegister rd, FloatRegister rs);
   BufferOffset as_fctiduz(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_fctiduz_rc(FloatRegister rd, FloatRegister rs);
   BufferOffset as_fctiwz(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_fctiwz_rc(FloatRegister rd, FloatRegister rs);
 
   // FP rounding.
   BufferOffset as_frim(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_frim_rc(FloatRegister rd, FloatRegister rs);
   BufferOffset as_frip(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_frip_rc(FloatRegister rd, FloatRegister rs);
   BufferOffset as_friz(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_friz_rc(FloatRegister rd, FloatRegister rs);
 
   // FP loads (D-form).
   BufferOffset as_lfd(FloatRegister rd, Register rb, int16_t off);

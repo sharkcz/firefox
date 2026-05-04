@@ -490,11 +490,9 @@ BufferOffset Assembler::as_mfspr(Register rd, SPRegisterID spr) {
     spew(#op "\t%d,%d,%d", t, a, b);                                 \
     return writeInst(PPC_##op | t << 21 | a << 16 | b << 11);        \
   }
-DEF_CRCR(crand)
 DEF_CRCR(crandc)
 DEF_CRCR(cror)
 DEF_CRCR(crorc)
-DEF_CRCR(crxor)
 #undef DEF_CRCR
 
 BufferOffset Assembler::as_mtcrf(uint32_t mask, Register rs) {
@@ -931,7 +929,6 @@ DEF_MFORM_I(rlwimi)
 DEF_XFORMS_I(srawi)
 
 DEF_MDSFORM(rldcl)
-DEF_MDSFORM_RC(rldcl)
 DEF_MDFORM(rldicl)
 DEF_MDFORM_RC(rldicl)
 DEF_MDFORM(rldicr)
@@ -947,7 +944,7 @@ BufferOffset Assembler::as_sradi(Register rd, Register rs, int sh) {
 
 // --- ALU three-register ---
 
-#define DEF_ALU2(op) DEF_XFORM(op) DEF_XFORM_RC(op)
+#define DEF_ALU2(op) DEF_XFORM(op)
 
 DEF_ALU2(add)
 DEF_ALU2(addc)
@@ -969,9 +966,7 @@ DEF_ALU2(mulhd)
 DEF_ALU2(mulhdu)
 DEF_ALU2(mulldo)
 DEF_ALU2(mullw)
-DEF_ALU2(mulhw)
 DEF_ALU2(mulhwu)
-DEF_ALU2(eqv)
 #undef DEF_ALU2
 
 // --- ALU immediate ---
@@ -1018,13 +1013,8 @@ DEF_ALUI(subfic)
 
 // --- ALU unary/extended ---
 
-#define DEF_ALUE(op) DEF_XFORM2(op) DEF_XFORM2_RC(op)
-DEF_ALUE(addme)
-DEF_ALUE(addze)
-DEF_ALUE(subfze)
-#undef DEF_ALUE
 
-#define DEF_ALUE_S(op) DEF_XFORM2S(op) DEF_XFORM2S_RC(op)
+#define DEF_ALUE_S(op) DEF_XFORM2S(op)
 DEF_ALUE_S(cntlzw)
 DEF_ALUE_S(cntlzd)
 DEF_ALUE_S(cnttzd)
@@ -1039,9 +1029,7 @@ DEF_XFORM2S(brw)  // POWER10
 
 // --- Bitwise logical (three-register) ---
 
-#define DEF_BITALU2(op) DEF_XFORMS(op) DEF_XFORMS_RC(op)
-DEF_BITALU2(andc)
-DEF_BITALU2(nand)
+#define DEF_BITALU2(op) DEF_XFORMS(op)
 DEF_BITALU2(nor)
 DEF_BITALU2(slw)
 DEF_BITALU2(srw)
@@ -1089,8 +1077,8 @@ BufferOffset Assembler::as_andi_rc(Register rd, Register ra, uint16_t im) {
 // --- Sign extension ---
 
 #define DEF_ALUEXT(op) DEF_XFORM2S(op) DEF_XFORM2S_RC(op)
-DEF_ALUEXT(extsb)
-DEF_ALUEXT(extsh)
+DEF_XFORM2S(extsb)
+DEF_XFORM2S(extsh)
 DEF_ALUEXT(extsw)
 #undef DEF_ALUEXT
 
@@ -1192,12 +1180,12 @@ BufferOffset Assembler::as_fcmpu(FloatRegister ra, FloatRegister rb) {
 
 // --- FP arithmetic ---
 
-#define DEF_FPUAC(op) DEF_AFORM_C(op) DEF_AFORM_C_RC(op)
+#define DEF_FPUAC(op) DEF_AFORM_C(op)
 DEF_FPUAC(fmul)
 DEF_FPUAC(fmuls)
 #undef DEF_FPUAC
 
-#define DEF_FPUAB(op) DEF_AFORM_B(op) DEF_AFORM_B_RC(op)
+#define DEF_FPUAB(op) DEF_AFORM_B(op)
 DEF_FPUAB(fadd)
 DEF_FPUAB(fdiv)
 DEF_FPUAB(fsub)
@@ -1209,7 +1197,7 @@ DEF_FPUAB(fcpsgn)
 
 // --- FP unary/conversion/rounding ---
 
-#define DEF_FPUDS(op) DEF_XFORM2_F(op) DEF_XFORM2_F_RC(op)
+#define DEF_FPUDS(op) DEF_XFORM2_F(op)
 DEF_FPUDS(fabs)
 DEF_FPUDS(fneg)
 DEF_FPUDS(fmr)
