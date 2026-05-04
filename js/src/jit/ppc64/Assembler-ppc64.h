@@ -469,36 +469,25 @@ enum PPCOpcodes {
   PPC_fcfids = 0xEC00069C,
   PPC_fcfidu = 0xFC00079C,
   PPC_fcfidus = 0xEC00079C,
-  PPC_fcmpo = 0xFC000040,
   PPC_fcmpu = 0xFC000000,
   PPC_fctid = 0xFC00065C,
-  PPC_fctidu = 0xFC00075C,
   PPC_fctidz = 0xFC00065E,
   PPC_fctiduz = 0xFC00075E,
-  PPC_fctiw = 0xFC00001C,
-  PPC_fctiwu = 0xFC00011C,
-  PPC_fctiwuz = 0xFC00011E,
   PPC_fctiwz = 0xFC00001E,
   PPC_fdiv = 0xFC000024,
   PPC_fdivs = 0xEC000024,
   PPC_fmr = 0xFC000090,
-  PPC_fmrgew = 0xFC00078C,
   PPC_fmul = 0xFC000032,
   PPC_fmuls = 0xEC000032,
   PPC_fneg = 0xFC000050,
   PPC_frim = 0xFC0003D0,
-  PPC_frin = 0xFC000310,
   PPC_frip = 0xFC000390,
   PPC_friz = 0xFC000350,
   PPC_frsp = 0xFC000018,
-  PPC_fsel = 0xFC00002E,
   PPC_fsub = 0xFC000028,
   PPC_fsubs = 0xEC000028,
   PPC_fsqrt = 0xFC00002C,
   PPC_fsqrts = 0xEC00002C,
-  PPC_frsqrte = 0xFC000034,
-  PPC_fnmsub = 0xFC00003C,
-  PPC_fmadd = 0xFC00003A,
   PPC_isel = 0x7C00001E,
   // POWER10 (ISA 3.1). RT = (CR[BI]==1) ? 1 : 0. XO=384 at bits 21-30.
   PPC_setbc = 0x7C000300,
@@ -770,9 +759,7 @@ enum PPCOpcodes {
   PPC_vsubuhs = 0x10000640,
   PPC_vsubsbs = 0x10000700,
   PPC_vsubshs = 0x10000740,
-  PPC_xscvdpsp = 0xF0000424,
   PPC_xscvdpspn = 0xF000042C,
-  PPC_xscvspdp = 0xF0000524,
   PPC_xscvspdpn = 0xF000052C,
   // POWER9 (ISA 3.0) scalar FP16 conversions, XX2-form. The UIM
   // disambiguator is baked into the constant (xscvdphp=17, xscvhpdp=16).
@@ -1697,8 +1684,6 @@ class Assembler : public AssemblerShared {
                         CRegisterID cr = cr0);
 
   // FP compare.
-  BufferOffset as_fcmpo(CRegisterID cr, FloatRegister ra, FloatRegister rb);
-  BufferOffset as_fcmpo(FloatRegister ra, FloatRegister rb);
   BufferOffset as_fcmpu(CRegisterID cr, FloatRegister ra, FloatRegister rb);
   BufferOffset as_fcmpu(FloatRegister ra, FloatRegister rb);
 
@@ -1726,10 +1711,6 @@ class Assembler : public AssemblerShared {
   BufferOffset as_fcpsgn(FloatRegister rd, FloatRegister ra, FloatRegister rc);
   BufferOffset as_fcpsgn_rc(FloatRegister rd, FloatRegister ra,
                             FloatRegister rc);
-  BufferOffset as_fmrgew(FloatRegister rd, FloatRegister ra, FloatRegister rc);
-  BufferOffset as_fmrgew_rc(FloatRegister rd, FloatRegister ra,
-                            FloatRegister rc);
-
   // FP unary.
   BufferOffset as_fabs(FloatRegister rd, FloatRegister rs);
   BufferOffset as_fabs_rc(FloatRegister rd, FloatRegister rs);
@@ -1741,8 +1722,6 @@ class Assembler : public AssemblerShared {
   BufferOffset as_fsqrt_rc(FloatRegister rd, FloatRegister rs);
   BufferOffset as_fsqrts(FloatRegister rd, FloatRegister rs);
   BufferOffset as_fsqrts_rc(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_frsqrte(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_frsqrte_rc(FloatRegister rd, FloatRegister rs);
   BufferOffset as_frsp(FloatRegister rd, FloatRegister rs);
   BufferOffset as_frsp_rc(FloatRegister rd, FloatRegister rs);
 
@@ -1759,42 +1738,18 @@ class Assembler : public AssemblerShared {
   BufferOffset as_fctid_rc(FloatRegister rd, FloatRegister rs);
   BufferOffset as_fctidz(FloatRegister rd, FloatRegister rs);
   BufferOffset as_fctidz_rc(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_fctidu(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_fctidu_rc(FloatRegister rd, FloatRegister rs);
   BufferOffset as_fctiduz(FloatRegister rd, FloatRegister rs);
   BufferOffset as_fctiduz_rc(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_fctiw(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_fctiw_rc(FloatRegister rd, FloatRegister rs);
   BufferOffset as_fctiwz(FloatRegister rd, FloatRegister rs);
   BufferOffset as_fctiwz_rc(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_fctiwu(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_fctiwu_rc(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_fctiwuz(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_fctiwuz_rc(FloatRegister rd, FloatRegister rs);
 
   // FP rounding.
   BufferOffset as_frim(FloatRegister rd, FloatRegister rs);
   BufferOffset as_frim_rc(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_frin(FloatRegister rd, FloatRegister rs);
-  BufferOffset as_frin_rc(FloatRegister rd, FloatRegister rs);
   BufferOffset as_frip(FloatRegister rd, FloatRegister rs);
   BufferOffset as_frip_rc(FloatRegister rd, FloatRegister rs);
   BufferOffset as_friz(FloatRegister rd, FloatRegister rs);
   BufferOffset as_friz_rc(FloatRegister rd, FloatRegister rs);
-
-  // FP fused multiply-add.
-  BufferOffset as_fmadd(FloatRegister rd, FloatRegister ra, FloatRegister rc,
-                        FloatRegister rb);
-  BufferOffset as_fmadd_rc(FloatRegister rd, FloatRegister ra, FloatRegister rc,
-                           FloatRegister rb);
-  BufferOffset as_fnmsub(FloatRegister rd, FloatRegister ra, FloatRegister rc,
-                         FloatRegister rb);
-  BufferOffset as_fnmsub_rc(FloatRegister rd, FloatRegister ra,
-                            FloatRegister rc, FloatRegister rb);
-  BufferOffset as_fsel(FloatRegister rd, FloatRegister ra, FloatRegister rc,
-                       FloatRegister rb);
-  BufferOffset as_fsel_rc(FloatRegister rd, FloatRegister ra, FloatRegister rc,
-                          FloatRegister rb);
 
   // FP loads (D-form).
   BufferOffset as_lfd(FloatRegister rd, Register rb, int16_t off);
@@ -1825,14 +1780,12 @@ class Assembler : public AssemblerShared {
   BufferOffset as_mtvsrwz(FloatRegister xs, Register ra);
   BufferOffset as_mtvsrws(FloatRegister xs, Register ra);
   BufferOffset as_xxbrd(FloatRegister xt, FloatRegister xb);
-  BufferOffset as_xscvdpsp(FloatRegister xt, FloatRegister xb);
   // POWER9 scalar VSX max/min with Java/JavaScript semantics (matches
   // ECMA-262 Math.max / Math.min). Operate on FPR-space (encoding 0..31).
   BufferOffset as_xsmaxjdp(FloatRegister xt, FloatRegister xa,
                            FloatRegister xb);
   BufferOffset as_xsminjdp(FloatRegister xt, FloatRegister xa,
                            FloatRegister xb);
-  BufferOffset as_xscvspdp(FloatRegister xt, FloatRegister xb);
   BufferOffset as_xscvdpspn(FloatRegister xt, FloatRegister xb);
   BufferOffset as_xscvspdpn(FloatRegister xt, FloatRegister xb);
   // POWER9 (ISA 3.0) scalar FP16 conversions.

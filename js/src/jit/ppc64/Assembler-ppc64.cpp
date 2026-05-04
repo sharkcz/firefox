@@ -1186,17 +1186,6 @@ BufferOffset Assembler::as_setbcr(Register rt, uint16_t bc, CRegisterID cr) {
 
 // --- FP compare ---
 
-BufferOffset Assembler::as_fcmpo(CRegisterID cr, FloatRegister ra,
-                                 FloatRegister rb) {
-  spew("fcmpo\tcr%d,%3s,%3s", cr, ra.name(), rb.name());
-  return writeInst(PPC_fcmpo | cr << 23 | ra.encoding() << 16 |
-                   rb.encoding() << 11);
-}
-
-BufferOffset Assembler::as_fcmpo(FloatRegister ra, FloatRegister rb) {
-  return as_fcmpo(cr0, ra, rb);
-}
-
 BufferOffset Assembler::as_fcmpu(CRegisterID cr, FloatRegister ra,
                                  FloatRegister rb) {
   spew("fcmpu\tcr%d,%3s,%3s", cr, ra.name(), rb.name());
@@ -1223,7 +1212,6 @@ DEF_FPUAB(fadds)
 DEF_FPUAB(fdivs)
 DEF_FPUAB(fsubs)
 DEF_FPUAB(fcpsgn)
-DEF_FPUAB(fmrgew)
 #undef DEF_FPUAB
 
 // --- FP unary/conversion/rounding ---
@@ -1238,29 +1226,15 @@ DEF_FPUDS(fcfidu)
 DEF_FPUDS(fcfidus)
 DEF_FPUDS(fctid)
 DEF_FPUDS(fctidz)
-DEF_FPUDS(fctidu)
 DEF_FPUDS(fctiduz)
-DEF_FPUDS(fctiw)
 DEF_FPUDS(fctiwz)
-DEF_FPUDS(fctiwu)
-DEF_FPUDS(fctiwuz)
 DEF_FPUDS(frim)
-DEF_FPUDS(frin)
 DEF_FPUDS(frip)
 DEF_FPUDS(friz)
 DEF_FPUDS(frsp)
-DEF_FPUDS(frsqrte)
 DEF_FPUDS(fsqrt)
 DEF_FPUDS(fsqrts)
 #undef DEF_FPUDS
-
-// --- FP fused multiply-add ---
-
-#define DEF_FPUACB(op) DEF_AFORM(op) DEF_AFORM_RC(op)
-DEF_FPUACB(fmadd)
-DEF_FPUACB(fnmsub)
-DEF_FPUACB(fsel)
-#undef DEF_FPUACB
 
 // --- FP loads/stores (D-form) ---
 
@@ -1345,16 +1319,6 @@ BufferOffset Assembler::as_mtvsrwz(FloatRegister xt, Register ra) {
 BufferOffset Assembler::as_xxbrd(FloatRegister xt, FloatRegister xb) {
   spew("xxbrd\t%3s,%3s", xt.name(), xb.name());
   return writeInst(XX2Form(PPC_xxbrd, xt.encoding(), xb.encoding()));
-}
-
-BufferOffset Assembler::as_xscvdpsp(FloatRegister xt, FloatRegister xb) {
-  spew("xscvdpsp\t%3s,%3s", xt.name(), xb.name());
-  return writeInst(XX2Form(PPC_xscvdpsp, xt.encoding(), xb.encoding()));
-}
-
-BufferOffset Assembler::as_xscvspdp(FloatRegister xt, FloatRegister xb) {
-  spew("xscvspdp\t%3s,%3s", xt.name(), xb.name());
-  return writeInst(XX2Form(PPC_xscvspdp, xt.encoding(), xb.encoding()));
 }
 
 BufferOffset Assembler::as_xscvdpspn(FloatRegister xt, FloatRegister xb) {
