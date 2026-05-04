@@ -404,7 +404,6 @@ enum PPCOpcodes {
   PPC_add = 0x7C000214,
   PPC_addc = 0x7C000014,
   PPC_adde = 0x7C000114,
-  PPC_addo = 0x7C000614,
   PPC_addi = 0x38000000,
   PPC_addis = 0x3C000000,
   PPC_addme = 0x7C0001D4,
@@ -445,13 +444,9 @@ enum PPCOpcodes {
   PPC_crorc = 0x4C000342,
   PPC_crxor = 0x4C000182,
   PPC_divd = 0x7C0003D2,
-  PPC_divdo = 0x7C0007D2,
   PPC_divdu = 0x7C000392,
-  PPC_divduo = 0x7C000792,
   PPC_divw = 0x7C0003D6,
-  PPC_divwo = 0x7C0007D6,
   PPC_divwu = 0x7C000396,
-  PPC_divwuo = 0x7C000796,
   // POWER9 (ISA 3.0) modulo instructions.
   PPC_modsd = 0x7C000612,
   PPC_modsw = 0x7C000616,
@@ -540,7 +535,6 @@ enum PPCOpcodes {
   PPC_mulld = 0x7C0001D2,
   PPC_mulldo = 0x7C0005D2,
   PPC_mullw = 0x7C0001D6,
-  PPC_mullwo = 0x7C0005D6,
   PPC_nand = 0x7C0003B8,
   PPC_neg = 0x7C0000D0,
   PPC_nor = 0x7C0000F8,
@@ -594,7 +588,6 @@ enum PPCOpcodes {
   PPC_subfe = 0x7C000110,
   PPC_subfic = 0x20000000,
   PPC_subfze = 0x7C000190,
-  PPC_subfo = 0x7C000450,
   PPC_sync = 0x7C0004AC,
   // isync — execution synchronization. Discards prefetched instructions and
   // forces a refetch+reexecute of everything past the barrier; prevents
@@ -1491,16 +1484,12 @@ class Assembler : public AssemblerShared {
   BufferOffset as_addc_rc(Register rd, Register ra, Register rb);
   BufferOffset as_adde(Register rd, Register ra, Register rb);
   BufferOffset as_adde_rc(Register rd, Register ra, Register rb);
-  BufferOffset as_addo(Register rd, Register ra, Register rb);
-  BufferOffset as_addo_rc(Register rd, Register ra, Register rb);
   BufferOffset as_subf(Register rd, Register ra, Register rb);
   BufferOffset as_subf_rc(Register rd, Register ra, Register rb);
   BufferOffset as_subfc(Register rd, Register ra, Register rb);
   BufferOffset as_subfc_rc(Register rd, Register ra, Register rb);
   BufferOffset as_subfe(Register rd, Register ra, Register rb);
   BufferOffset as_subfe_rc(Register rd, Register ra, Register rb);
-  BufferOffset as_subfo(Register rd, Register ra, Register rb);
-  BufferOffset as_subfo_rc(Register rd, Register ra, Register rb);
   BufferOffset as_neg(Register rd, Register rs);
 
   BufferOffset as_mulld(Register rd, Register ra, Register rb);
@@ -1517,25 +1506,15 @@ class Assembler : public AssemblerShared {
   BufferOffset as_mulhw_rc(Register rd, Register ra, Register rb);
   BufferOffset as_mulhwu(Register rd, Register ra, Register rb);
   BufferOffset as_mulhwu_rc(Register rd, Register ra, Register rb);
-  BufferOffset as_mullwo(Register rd, Register ra, Register rb);
-  BufferOffset as_mullwo_rc(Register rd, Register ra, Register rb);
 
   BufferOffset as_divd(Register rd, Register ra, Register rb);
   BufferOffset as_divd_rc(Register rd, Register ra, Register rb);
-  BufferOffset as_divdo(Register rd, Register ra, Register rb);
-  BufferOffset as_divdo_rc(Register rd, Register ra, Register rb);
   BufferOffset as_divdu(Register rd, Register ra, Register rb);
   BufferOffset as_divdu_rc(Register rd, Register ra, Register rb);
-  BufferOffset as_divduo(Register rd, Register ra, Register rb);
-  BufferOffset as_divduo_rc(Register rd, Register ra, Register rb);
   BufferOffset as_divw(Register rd, Register ra, Register rb);
   BufferOffset as_divw_rc(Register rd, Register ra, Register rb);
-  BufferOffset as_divwo(Register rd, Register ra, Register rb);
-  BufferOffset as_divwo_rc(Register rd, Register ra, Register rb);
   BufferOffset as_divwu(Register rd, Register ra, Register rb);
   BufferOffset as_divwu_rc(Register rd, Register ra, Register rb);
-  BufferOffset as_divwuo(Register rd, Register ra, Register rb);
-  BufferOffset as_divwuo_rc(Register rd, Register ra, Register rb);
   // POWER9 modulo.
   BufferOffset as_modsd(Register rd, Register ra, Register rb);
   BufferOffset as_modsw(Register rd, Register ra, Register rb);
