@@ -829,6 +829,29 @@ static void WasmTrapHandler(int signum, siginfo_t* info, void* context) {
             (unsigned long)uc->uc_mcontext.gp_regs[4],
             (unsigned long)uc->uc_mcontext.gp_regs[11],
             (unsigned long)uc->uc_mcontext.gp_regs[24]);
+    // Dump instruction words AROUND pc to capture the trap site PLUS the
+    // upstream code (trunc_sat, pmax/pmin chain). Window is [pc-2048, pc+12]
+    // = 515 words, split across multiple lines (each line atomic via single
+    // write()). Each line covers a different chunk of the 2KB window.
+    {
+      const volatile unsigned int* base =
+          (const volatile unsigned int*)(pc - 512*4);  // 2048 bytes back
+      const int total = 515;          // words per dump
+      const int per_line = 32;        // words per line
+      char buf[1024];
+      for (int chunk = 0; chunk < total; chunk += per_line) {
+        int n = snprintf(buf, sizeof(buf),
+                         "[lc1-bytes] sig=%d pc=0x%lx +0x%x ",
+                         signum, pc, chunk * 4 - 2048);
+        int upto = chunk + per_line < total ? chunk + per_line : total;
+        for (int i = chunk; i < upto && n < (int)sizeof(buf) - 12; i++) {
+          n += snprintf(buf + n, sizeof(buf) - n, "%08x ", base[i]);
+        }
+        if (n < (int)sizeof(buf) - 1) buf[n++] = '\n';
+        ssize_t r = write(2, buf, n);
+        (void)r;
+      }
+    }
     auto* vr = uc->uc_mcontext.v_regs;
     if (vr) {
       // Print VRs of interest for the X*18+Y+Z*324 idiom.
@@ -838,7 +861,10 @@ static void WasmTrapHandler(int signum, siginfo_t* info, void* context) {
                 "[lc1-vr] sig=%d pc=0x%lx vr%d={%u, %u, %u, %u}\n",
                 signum, pc, n, v[0], v[1], v[2], v[3]);
       };
-      for (int n : {1, 2, 3, 5, 6, 7, 8, 16, 18}) {
+      // Read vr0 too — it's persistently the vperm control register, so
+      // it should always show a sequential shuffle-byte pattern at trap.
+      // If vrregs[0] ISN'T a shuffle pattern, mcontext indexing is wrong.
+      for (int n : {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 16, 18}) {
         dump_vr(n);
       }
     }

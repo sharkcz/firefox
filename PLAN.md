@@ -161,12 +161,19 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
 
    The captured trunc_sat OUTPUT (`vr6` = X coord) has lane 0 = `0xFF000000 = -16M (signed)`. Per wasm spec + our probe, no float input can produce that value through the `pmax(x, 0) → pmin(_, hi) → trunc_sat` chain visible in the static disasm — the chain is supposed to clamp to `[0, hi]`, giving non-negative outputs. Yet runtime output IS negative.
 
-   **Strongest remaining hypothesis: gdb's PowerPC disassembler is misinterpreting an instruction in the chain.** Possibilities:
-   - One of the seemingly-correct instructions (`xvcmpgtsp`, `xxsel`, `xvcvspsxws`) has a different actual opcode encoding that gdb shows as the wrong instruction.
-   - Pool data interspersed with code is being misclassified — gdb might be showing pool data AS code, hiding the actual code path.
-   - Branches we missed jump over the static chain entirely; the actual executing code path bypasses pmax.
+   ~~**Strongest remaining hypothesis: gdb's PowerPC disassembler is misinterpreting an instruction in the chain.**~~ — ruled out 2026-05-05 by extending the WasmTrapHandler patch to dump raw 4-byte JIT instruction words around the trap PC (`[lc1-bytes]` lines, atomic via single `write()`). Verified via `objdump -D -b binary -m powerpc:common64 -EL -M altivec,vsx`: **bytes match gdb's disasm exactly** for every instruction in the chain. The actual JIT-emitted code at the trunc_sat is `0x52a063f0` = `xvcvspsxws vs37, vs42`, the pmax is `xxsel vs42, vs33, vs42, vs32`, the pmin is `xxsel vs42, vs37, vs42, vs32`, the multiply is `vmuluwm v2, v5, v2`. No misinterpretation.
 
-   **Next step:** re-trigger the bug, immediately read the **raw 4-byte instruction words** at the JIT addresses from `xvcmpgtsp` (0x4ae8) through `xvcvspsxws` (0x4afc), and manually decode against PowerPC ISA spec. If the bytes differ from what gdb showed, we have a disasm-misinterpretation bug. If they match, the static chain IS correct and the runtime corruption mechanism is... something we haven't conceived of yet (silicon errata? Dynamic JIT patching?).
+   ~~**Misreading mcontext->v_regs index**~~ — ruled out 2026-05-05 by extending the dump to also read `vrregs[0]` and `vrregs[4]`/`vrregs[9]`/`vrregs[10]`. `vrregs[0]` correctly shows a `vperm` shuffle-byte pattern (since v0 is the vperm control register, persistently loaded by lxvx for shuffles). `vrregs[N]` index correctly maps to VR_N.
+
+   **All hypotheses about the static instruction stream and the reading mechanism have been exhausted.** Static codegen is provably correct, byte-by-byte, with no instruction writing vs37 between the trunc_sat (offset 0x114 in the captured 2KB window) and the multiply (offset 0x7bc, just before the trap PC). Yet runtime captured vr5 = `{0x10111213, 0x0C0D0E0F, 0x08090A0B, 0x04050607}` (a `vperm` shuffle-byte pattern), NOT the Z trunc_sat output we statically derive.
+
+   The mismatch is currently inexplicable from static analysis. Remaining frontier hypotheses (all hard to test):
+   1. **Silicon errata** — POWER9 has a quirk where some specific instruction sequence fails to write a VR correctly under specific micro-arch conditions (e.g., contention with another thread's VSU pipe).
+   2. **JIT-tier patching mid-execution** — Mozilla's wasm runtime may patch the JIT code in-flight (e.g., for tier-up to a more-optimized variant). If the disasm is captured AFTER patching but the bug fired BEFORE, our static view doesn't match what executed.
+   3. **Speculative execution side-effect not flushed** — vs37 could have been speculatively written by another thread's code path that briefly aliased the same physical register, then restored — but the kernel's signal-context capture caught the speculative state instead of the architectural state.
+   4. **A different worker thread's mcontext** — if the kernel's signal delivery somehow returned the wrong thread's saved VRs in the ucontext.
+
+   Hypothesis #2 is probably the most testable next: dump a *snapshot* of the JIT bytes ONCE at function-compile time (not on every trap), then compare against the bytes captured at trap. If they differ, the JIT was patched.
 
    **Trunc_sat AND pmax+pmin chain both ruled out 2026-05-05** via inline-asm probe `probe_trunc_sat_p9.c` (top of tree, transient). Built `gcc -mcpu=power9` and exercises both:
    1. The exact Firefox-emitted trunc_sat sequence (`xvcmpeqsp scratch, src, src; xvcvspsxws dest, src; xxland dest, dest, scratch`) on 12 input patterns including subnormals/NaN/±inf/`0xEE000000` reinterpret. **All 12 pass.**
