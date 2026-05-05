@@ -807,6 +807,32 @@ typedef void (*sa_sigaction_t)(int, siginfo_t*, void*);
 #    define SIG_ACTION_IGN ((sa_sigaction_t)SIG_IGN)
 
 static void WasmTrapHandler(int signum, siginfo_t* info, void* context) {
+  // [lc1-vr] Transient debug log for the lc.wasm Ion miscompile (PLAN.md
+  // Truly open #5). Prints VRs from ucontext for any wasm-related signal
+  // (SIGTRAP for tw-based traps, SIGBUS/SIGSEGV for huge-memory guard-page
+  // OOB). Pairs with the [lc1-trap] line in startWasmTrap by JIT pc value
+  // -- but signum is also tagged here so we can tell which signal path
+  // delivered each trap. Remove when the bug is fixed.
+#  if defined(__linux__) && (defined(__ppc64__) || defined(__PPC64__) || \
+                             defined(__ppc64le__) || defined(__PPC64LE__))
+  if (signum == kWasmTrapSignal || signum == SIGBUS || signum == SIGSEGV) {
+    auto* uc = (ucontext_t*)context;
+    unsigned long pc = uc->uc_mcontext.gp_regs[32];
+    auto* vr = uc->uc_mcontext.v_regs;
+    if (vr) {
+      // Print VRs of interest for the X*18+Y+Z*324 idiom.
+      auto dump_vr = [&](int n) {
+        unsigned int* v = vr->vrregs[n];
+        fprintf(stderr,
+                "[lc1-vr] sig=%d pc=0x%lx vr%d={%u, %u, %u, %u}\n",
+                signum, pc, n, v[0], v[1], v[2], v[3]);
+      };
+      for (int n : {1, 2, 3, 5, 6, 7, 8, 16, 18}) {
+        dump_vr(n);
+      }
+    }
+  }
+#  endif
   if (!sAlreadyHandlingTrap.get()) {
     AutoHandlingTrap aht;
     MOZ_RELEASE_ASSERT(signum == SIGSEGV || signum == SIGBUS ||

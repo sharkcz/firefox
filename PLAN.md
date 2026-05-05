@@ -51,7 +51,7 @@ All five originally-failing PPC64-P9-dbgopt tests under `--jitflags=all` are fix
 
 ## Open Opportunities
 
-Correctness items: **one outstanding** (wasm Ion miscompile in lc.wasm on grantkot.com/lc1, manifests as `index out of bounds` in func[212] at wasm offset `0x22D85` — see Truly open #5). All five originally-failing PPC64-P9-dbgopt tests are still fixed; the new item is a real-world page that exercises a wasm Ion codegen path our test matrix doesn't cover. Other items below are performance, code hygiene, validation infrastructure, or external blockers.
+Correctness items: **one outstanding** (wasm Ion miscompile in lc.wasm on grantkot.com/lc1, manifests as `index out of bounds` at one of two trap sites — func[210] at 0x1D0B6 or func[212] at 0x22D85, race-conditioned across runs — see Truly open #5). All five originally-failing PPC64-P9-dbgopt tests are still fixed; the new item is a real-world page that exercises a wasm Ion codegen path our test matrix doesn't cover. Other items below are performance, code hygiene, validation infrastructure, or external blockers.
 
 ### Defensive NYI defaults (not real gaps)
 
@@ -74,9 +74,21 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
 4. **POWER9 vector FP16 paths** — scalar `xscvdphp`/`xscvhpdp` shipped (commit `771f4502ccdd`); vector `xvcvsphp`/`xvcvhpsp` still unused. Wasm SIMD has no FP16 ops today; revisit if/when the spec adds them.
 5. **lc.wasm Ion miscompile (grantkot.com/lc1).** Real-world wasm SIMD page traps with `RuntimeError: index out of bounds` after a few seconds under `--wasm-compiler=optimizing`; baseline runs clean. Repros reliably in full Firefox (`obj-ff-ppc64`) on real P9 silicon; does NOT repro in the SM shell.
 
-   **GROUND TRUTH established 2026-05-05** via a one-line `fprintf` patch to `js::jit::JitActivation::startWasmTrap` (logs every wasm trap to stderr with kind/pc/bytecode_off). One run produced 1108 trap events; **exactly one was kind=4 (OutOfBounds)**, at `bytecode_off=0x22D85` — which is **func[212]**, NOT func[210] as the userscript stack reported. The userscript saw the JS-error stack which showed func[210] but the actual JIT-level trap fires inside func[212]'s `v128.load 4 304` at module offset `0x22D85`. Earlier session-2 analysis pointed to func[210] based on the userscript log; **session-3 runtime data overrides that — bug is in func[212].**
+   **GROUND TRUTH established 2026-05-05** via a one-line `fprintf` patch to `js::jit::JitActivation::startWasmTrap` (logs every wasm trap to stderr with kind/pc/bytecode_off). The OOB fires at **one of two sites, race-conditioned across runs** — both sites share the same wasm idiom:
 
-   The `0x22D85` instruction is the closing `v128.load 4 304` of func[212]'s X*18+Y+Z*324 linear-index chain (wasm offsets 0x22D44..0x22D85). Same code shape my session-1 analysis already studied at `/tmp/func212-codegen.txt`: two i32x4.mul against pool-loaded constants 18 and 324, summed, lane-0 extracted, shifted left 4, added to a base, then v128.load. The Ion codegen for this pattern in func[212] looks structurally correct in both observed reg-alloc outcomes (block A frame -432 with `vmuluwm vr1,vr1,vr2`, block B with `vmuluwm vr1,vr6,vr1`). The bug is somewhere the static codegen audit didn't cover.
+   | Site | wasm offset | Containing function | Frequency in 4 runs |
+   |---|---|---|---|
+   | A | `0x22D85` | func[212] | 1/4 |
+   | B | `0x1D0B6` | func[210] | 3/4 |
+
+   Both are the closing `v128.load 4 304` of an X*18+Y+Z*324 linear-index chain. The pattern is `(i32x4.mul const18) + Y_v128 + (i32x4.mul const324) → extract_lane 0 → shl 4 → add_base → v128.load`. **Whichever function evaluates corrupt-v128 data first traps**; the bug is in the shared idiom, not in func-specific reg-alloc.
+
+   Static codegen audit of func[212] (`/tmp/func212-codegen.txt`, single-threaded SM-shell IONFLAGS=codegen,pools,regalloc capture) showed the multiply-chain produces structurally-correct code in both observed reg-alloc outcomes (block A frame -432 `vmuluwm vr1,vr1,vr2`, block B `vmuluwm vr1,vr6,vr1`). X coords, const 18, const 324 all land in expected registers. **So the corruption is upstream of the multiply** — most likely in:
+
+   1. **`i32x4.trunc_sat_f32x4_s` on the subnormal/small-float inputs** (PPC64's `xvcvspsxws` + NaN-mask `xxland`). This conversion runs at the start of each function's index chain and is the upstream of vr1/vr3/vr5 in both compilations. Untested on real P9 silicon for subnormal inputs.
+   2. **An Ion-level shared-state hoist** (CSE, GVN, LICM) that produces an invariant-wrong intermediate v128 reused by both functions.
+   3. **The `f32x4.pmax/pmin` clamp** before trunc-sat — already audited 2026-05-05 in `pseudoMin/MaxFloat32x4` (MacroAssembler-ppc64-inl.h:5224/5255), aliasing-clean. Not the bug.
+   4. **Pool-load patcher** producing wrong constant values intermittently — unlikely since static analysis of the patcher is clean and constants would be persistently wrong, not race-conditioned.
 
    **Trap-log instrumentation patch (the magic):** `js/src/vm/JitActivation.cpp:228`-ish, `startWasmTrap()` body adds:
    ```cpp
@@ -86,24 +98,44 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
    ```
    Build is `MOZCONFIG=obj-ff-ppc64/.mozconfig MOZ_PARALLEL_BUILD=20 ./mach build binaries`, ~2-3 min incremental. Run Firefox with `2>&1 | tee /tmp/lc-trap.log`. `grep "kind=4" /tmp/lc-trap.log` filters to only the OOB. **Remove this fprintf when the bug is fixed.**
 
-   **Trap-kind distribution from 2026-05-05 capture:**
+   **Trap-kind distribution from 2026-05-05 first capture (1108 events total):**
    - kind=11: 1016 events (routine — wasm null-checks / dead-code unreachables)
    - kind=14: 91 events (recurring after the OOB — recovery cascade)
-   - **kind=4: 1 event** (the actual bug, at offset 0x22D85)
+   - **kind=4: 1 event** (the actual bug; in subsequent runs always exactly one per page lifecycle)
 
    Because there are 1100+ traps for every one OOB, **gdb-attach with breakpoints on `startWasmTrap` is unworkable** without a conditional-breakpoint filter — but conditional breakpoints made the worker thread crash under signal-delivery delay. Use the fprintf approach instead.
 
    **Live-page instrumentation also exists.** Tampermonkey userscript `lc1-debug-hook.user.js` (top of tree, matches `https://grantkot.com/lc1/*`) decodes the X/Y/Z f32 inputs at `simPtr+64..84` + the X*18+Y+Z*324 formula. Useful but **its reported wasm-function index can be misleading** — trust the runtime trap log over the userscript stack. Delete the userscript when the bug is fixed.
 
-   **What we know about the bug at this point:**
-   - It's in func[212]'s `v128.load 4 304` at `0x22D85` (the X-axis index lookup of the trilinear sample).
-   - Ion compiles func[212] correctly per static analysis of `/tmp/func212-codegen.txt` (codegen + pools + regalloc spew, single-threaded SM shell with `--cpu-count=1 --test-wasm-await-tier2`). X coord, Y coord, Z coord, const 18, const 324 all land in expected registers; multiply chain is the right shape.
-   - Userscript-decoded inputs are all valid (subnormals → 0 after trunc-sat → linear=0 → addr=base+304 in-bounds). So the inputs Ion sees must differ from what's visible in memory at trap time.
-   - It must come from a wasm op the static audit didn't cover. Top candidates: the `f32x4.pmax/pmin` chain (PLAN.md:3:3 already audited; clean), `i32x4.trunc_sat_f32x4_s` on subnormals on real P9 silicon (untested; SM shell doesn't repro), the float→int conversion sequence's interaction with NaN-mask AND in `xxland`, or some VR-namespace aliasing in the `vmuluwm vr1, vr6, vr1` form on real P9 silicon.
+   **VR-state-at-trap captured 2026-05-05** via a second instrumentation patch in `WasmTrapHandler` (`js/src/wasm/WasmSignalHandlers.cpp`) that dumps VRs from `ucontext->uc_mcontext.v_regs->vrregs[N]` to stderr alongside the existing `[lc1-trap]` line. **The OOB is delivered via SIGSEGV (sig=11), not SIGTRAP** — huge-memory guard-page fault on the v128.load. (The 1100+ SIGTRAPs in the prior log were unrelated wasm null/unreachable checks.)
 
-   **Next step:** with the fprintf trap log, set a JIT-PC breakpoint at the kind=4 trap's `pc` value (different per-run due to ASLR but logged), then dump VR1..VR18 at that exact instruction. The fprintf gives us the exact PC; gdb-attach at that PC is now surgical, no filtering needed. ~10-min path to register-state dump.
+   **Captured VRs at func[212] OOB (PC 0x16ec88de50a4, JIT block-B regalloc):**
 
-   **Don't repeat:** trusting userscript-reported wasm-function index over runtime trap-log. The userscript reports `wasm-function[210]:0x1d0b6` because that's what Firefox's JS-error stack format produces; the actual JIT trap fires elsewhere (func[212]). When in conflict, the runtime trap log wins.
+   | Reg | Lane 0 | Lane 1 | Lane 2 | Lane 3 | Notes |
+   |---|---|---|---|---|---|
+   | vr1 | **0xEE000000** | **0xFFFFFFF7 (-9)** | 5 | 7 | X*18+Y; lanes 0/1 corrupt |
+   | vr2 | 0x559C7BCC | 0x4085CAFC | 0x2B701C71 | 0x165AAFA3 | Z*324 (?); all 4 lanes look like float bits |
+   | vr16 | 1134223372 | 1082510067 | 728806897 | 375103715 | total = vr1+vr2 (arithmetic verified ✓) |
+   | vr3 | 1 | 0 | 2 | 0 | sensible Z coords |
+   | vr7 | 8 | 10 | 11 | 1 | sensible Y coords |
+   | vr8 | 0 | 9 | 5 | 7 | sensible Y/Z |
+
+   **Conclusions:**
+   - The arithmetic chain (vmuluwm, vadduwm) is **correct** — `vr16[i] = vr1[i] + vr2[i] (mod 2^32)` for all lanes. So the multiply+add is clean.
+   - **Per-lane corruption** in vr1: lanes 2 and 3 are sensible small grid coords (5, 7); lanes 0 and 1 are bogus (`0xEE000000`, `-9`). Half-and-half.
+   - vr1 lane 0 (`0xEE000000`) interpreted as float ≈ `-2^93`. This is what an unclamped huge negative float would look like AFTER `xvcvspsxws` truncation if the saturation didn't kick in — but `xvcvspsxws` should saturate to `INT32_MIN = 0x80000000`, not `0xEE000000`. So either the input to trunc_sat is itself bogus, or there's a per-lane data-flow issue.
+   - The fact that vr1 has **half-correct, half-corrupt lanes** (and vr2 looks like float bits in all lanes, despite being supposed to be Z*324 i32x4) points to a wasm op upstream that doesn't fully convert f32x4→i32x4, or that produces wrong shuffle indices.
+
+   **Strongest candidate now:** the **`f32x4.pmax/pmin → i32x4.trunc_sat_f32x4_s` clamp+convert chain** that produces the X coords (and Y/Z). The `pseudoMin/MaxFloat32x4` was static-audited as aliasing-clean, but PPC9 silicon may have a subnormal/NaN-handling quirk in `xvcvspsxws` or `xvcmpgtsp + xxsel` that produces wrong per-lane results when inputs span subnormal/normal/NaN ranges as lc1 has at trap time.
+
+   **Next step:** instrument the wasm code path UPSTREAM of the multiply — specifically, dump the i32x4 X coords (post-trunc_sat) for each lane to see exactly where the corruption originates. Either:
+   1. Add a second JIT-PC SIGSEGV-style breakpoint earlier in the function (where the v128 X coords are first written), then run again.
+   2. Patch SpiderMonkey to intercept `i32x4.trunc_sat_f32x4_s` codegen and emit an extra debug-store of the result to a known location.
+   3. Write a focused inline-asm test on real P9 silicon: `xvcvspsxws` of a v128 with mixed subnormal/normal/NaN lanes, verify against the wasm spec.
+
+   **Don't repeat:** trusting userscript-reported wasm-function index alone — it's the JS-error stack format, which can show func[210] when the runtime trap is in func[212] (or vice-versa). Cross-check against the trap log's `bytecode_off` whenever they disagree.
+
+   **`bytecode_off` interpretation note**: `[lc1-trap] kind=4 ... bytecode_off=N` where N is the **module-relative** wasm-bytecode offset, not function-relative. To find the containing function, awk-scan `/tmp/lc-disasm.txt` for the largest function header at offset ≤ N. 142725 = 0x22D85 → func[212]; 118966 = 0x1D0B6 → func[210]. Both are the closing `v128.load 4 304` of an X*18+Y+Z*324 chain.
 
 ### External (non-JIT) issues affecting PPC64
 
