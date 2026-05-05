@@ -126,6 +126,32 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
    - vr1 lane 0 (`0xEE000000`) interpreted as float ≈ `-2^93`. This is what an unclamped huge negative float would look like AFTER `xvcvspsxws` truncation if the saturation didn't kick in — but `xvcvspsxws` should saturate to `INT32_MIN = 0x80000000`, not `0xEE000000`. So either the input to trunc_sat is itself bogus, or there's a per-lane data-flow issue.
    - The fact that vr1 has **half-correct, half-corrupt lanes** (and vr2 looks like float bits in all lanes, despite being supposed to be Z*324 i32x4) points to a wasm op upstream that doesn't fully convert f32x4→i32x4, or that produces wrong shuffle indices.
 
+   **JIT disasm at trap site captured 2026-05-05** (`artifacts/lc-trap-func212-disasm-2026-05-05.txt`, gitignored) by attaching gdb to the live content process post-OOB and `x/2000i $PC-6000`. 2086 lines of real Ion-compiled func[212] code. Shows the trap-site multiply chain unambiguously:
+
+   ```
+   0x328e49ed49ac:  xvcvspsxws vs37, vs42       ; v5 (Z) = trunc_sat(v10)
+   0x328e49ed49b0:  xxland     vs37, vs37, vs32 ; NaN-mask
+   0x328e49ed4afc:  xvcvspsxws vs38, vs35       ; v6 (X) = trunc_sat(v3)
+   0x328e49ed4b00:  xxland     vs38, vs38, vs32
+   0x328e49ed4b78:  xvcvspsxws vs40, vs33       ; v8 (Y) = trunc_sat(v1)
+   0x328e49ed4b7c:  xxland     vs40, vs40, vs32
+   ... (335+ instructions, NO writes to vs37/vs38/vs40 in this gap) ...
+   0x328e49ed503c:  lxvx       vs33, 0, r16     ; load const 18 into v1
+   0x328e49ed5040:  vmuluwm    v1, v6, v1       ; X*18
+   0x328e49ed5044:  vadduwm    v1, v1, v8       ; +Y
+   0x328e49ed5050:  lxvx       vs34, 0, r16     ; load const 324 into v2
+   0x328e49ed5054:  vmuluwm    v2, v5, v2       ; Z*324
+   0x328e49ed5058:  vadduwm    v16, v1, v2      ; total
+   0x328e49ed505c:  mfvsrld    r4, vs48         ; lane 0 → r4
+   0x328e49ed5078:  addi       r11, r11, 304
+   0x328e49ed50a4:  lxvx       vs33, r24, r11   ; ← TRAP (kind=4 OutOfBounds)
+   ```
+
+   **Static codegen is correct.** Between trunc_sat completion (0x4b7c) and multiply use (0x5040), there are NO writes to vs37/vs38/vs40 (verified by grep). The trunc_sat-output values should be preserved into the multiply. Yet runtime VR contents at trap show vr1 lane 0 = 0xEE000000, which mathematically cannot be produced by `X * 18 + Y` for any X in [0, 17] (= valid trunc_sat output for the input float lanes). **The corruption happens at runtime in a way the static instruction-stream audit cannot see.** Possible causes:
+   1. **Spill-slot aliasing** — Mozilla's regalloc may have spilled v6 to a stack slot N and a different SSA value to slot N too, with the multiply reloading the wrong one. But our disasm shows NO `lxvx vs38, r1, r11` in the gap — v6 isn't reloaded between trunc_sat and multiply, it stays in register.
+   2. **Signal-handler or context-switch VR clobber** — pthread context switches during execution. PPC64LE Linux *should* preserve VRs across context switches (kernel auto-saves all VRs to ucontext). But there's a known PowerPC quirk around VRSAVE that could matter if Mozilla doesn't set it correctly.
+   3. **Some Ion-emitted instruction we're misinterpreting** in the disasm — gdb's PowerPC disassembler may show wrong operands for some encodings.
+
    **Trunc_sat AND pmax+pmin chain both ruled out 2026-05-05** via inline-asm probe `probe_trunc_sat_p9.c` (top of tree, transient). Built `gcc -mcpu=power9` and exercises both:
    1. The exact Firefox-emitted trunc_sat sequence (`xvcmpeqsp scratch, src, src; xvcvspsxws dest, src; xxland dest, dest, scratch`) on 12 input patterns including subnormals/NaN/±inf/`0xEE000000` reinterpret. **All 12 pass.**
    2. The full clamp chain (`pmax(x, lo) → pmin(_, hi) → trunc_sat`) using the actual `pseudoMaxFloat32x4`/`pseudoMinFloat32x4` instruction sequences (`xvcmpgtsp + xxsel`) on the userscript-captured replay-seed subnormals, NaN-mix, huge-positive/huge-negative, and lc1-like mixed lanes. **All correct results.**
