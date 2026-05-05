@@ -51,7 +51,7 @@ All five originally-failing PPC64-P9-dbgopt tests under `--jitflags=all` are fix
 
 ## Open Opportunities
 
-Correctness items: **one outstanding** (wasm Ion miscompile in lc.wasm on grantkot.com/lc1, manifests as `index out of bounds` in func[210] — see Truly open #5). All five originally-failing PPC64-P9-dbgopt tests are still fixed; the new item is a real-world page that exercises a wasm Ion codegen path our test matrix doesn't cover. Other items below are performance, code hygiene, validation infrastructure, or external blockers.
+Correctness items: **one outstanding** (wasm Ion miscompile in lc.wasm on grantkot.com/lc1, manifests as `index out of bounds` in func[212] at wasm offset `0x22D85` — see Truly open #5). All five originally-failing PPC64-P9-dbgopt tests are still fixed; the new item is a real-world page that exercises a wasm Ion codegen path our test matrix doesn't cover. Other items below are performance, code hygiene, validation infrastructure, or external blockers.
 
 ### Defensive NYI defaults (not real gaps)
 
@@ -72,60 +72,38 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
 2. **Upstream submission** — squash commits into reviewable patch series.
 3. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
 4. **POWER9 vector FP16 paths** — scalar `xscvdphp`/`xscvhpdp` shipped (commit `771f4502ccdd`); vector `xvcvsphp`/`xvcvhpsp` still unused. Wasm SIMD has no FP16 ops today; revisit if/when the spec adds them.
-5. **lc.wasm Ion miscompile (grantkot.com/lc1).** Real-world wasm SIMD page traps with `RuntimeError: index out of bounds` after a few seconds under `--wasm-compiler=optimizing`; baseline runs clean. Repros reliably in full Firefox (`obj-ff-ppc64`) on real P9 silicon; **does NOT repro in the SM shell** even with the full `lc.wasm` and 5000 `stepSimulator` iterations, nor with the extracted func + `func212-harness2.js` + 50k Ion warm-up + 500-case sweep. Manual digging is the path forward until the shell repro is found.
+5. **lc.wasm Ion miscompile (grantkot.com/lc1).** Real-world wasm SIMD page traps with `RuntimeError: index out of bounds` after a few seconds under `--wasm-compiler=optimizing`; baseline runs clean. Repros reliably in full Firefox (`obj-ff-ppc64`) on real P9 silicon; does NOT repro in the SM shell.
 
-   **Live-page instrumentation already exists.** Tampermonkey userscript at `lc1-debug-hook.user.js` (top of tree; matches `https://grantkot.com/lc1/*`, runs at `document-start`) hooks `WebAssembly.instantiate{,Streaming}`, proxies `exports.stepSimulator`, catches both main-thread and worker-thread OOBs, and decodes the X/Y/Z f32 inputs at `simPtr+64..84` plus the `X*18+Y+Z*324` linear-index formula. Globals: `window.__lcLastTrap`, `__lcLastWorkerOOB`, `__lcLastSimPtr`, `__lcMem`, `__lcDump(simPtr)`, `__lcProbeMode + __lcProbeInterval` (periodic probe for hangs vs. traps). To use: copy into Tampermonkey on the P9 box's Firefox, navigate to `https://grantkot.com/lc1/`, wait a few seconds for the trap, save the browser console output. **Delete this file (and this paragraph) when the bug is fixed** — it's a transient debugging aid for this single open item.
+   **GROUND TRUTH established 2026-05-05** via a one-line `fprintf` patch to `js::jit::JitActivation::startWasmTrap` (logs every wasm trap to stderr with kind/pc/bytecode_off). One run produced 1108 trap events; **exactly one was kind=4 (OutOfBounds)**, at `bytecode_off=0x22D85` — which is **func[212]**, NOT func[210] as the userscript stack reported. The userscript saw the JS-error stack which showed func[210] but the actual JIT-level trap fires inside func[212]'s `v128.load 4 304` at module offset `0x22D85`. Earlier session-2 analysis pointed to func[210] based on the userscript log; **session-3 runtime data overrides that — bug is in func[212].**
 
-   **Confirmed crash site (per the userscript hook):**
+   The `0x22D85` instruction is the closing `v128.load 4 304` of func[212]'s X*18+Y+Z*324 linear-index chain (wasm offsets 0x22D44..0x22D85). Same code shape my session-1 analysis already studied at `/tmp/func212-codegen.txt`: two i32x4.mul against pool-loaded constants 18 and 324, summed, lane-0 extracted, shifted left 4, added to a base, then v128.load. The Ion codegen for this pattern in func[212] looks structurally correct in both observed reg-alloc outcomes (block A frame -432 with `vmuluwm vr1,vr1,vr2`, block B with `vmuluwm vr1,vr6,vr1`). The bug is somewhere the static codegen audit didn't cover.
 
+   **Trap-log instrumentation patch (the magic):** `js/src/vm/JitActivation.cpp:228`-ish, `startWasmTrap()` body adds:
+   ```cpp
+   fprintf(stderr, "[lc1-trap] kind=%u pc=0x%lx fp=0x%lx sp=0x%lx bytecode_off=%u\n",
+           unsigned(trap), (unsigned long)state.pc, (unsigned long)state.fp,
+           (unsigned long)state.sp, trapSite.bytecodeOffset.offset());
    ```
-   wasm-function[210]:0x1d0b6   ← TRAPPING INSTRUCTION
-   wasm-function[209]:0x1ca19
-   wasm-function[209]:0x1c885   (recursive)
-   wasm-function[180]:0x17cb0
-   wasm-function[69]:0xe53a
-   wasm-function[61]:0xcbdb
-   ```
+   Build is `MOZCONFIG=obj-ff-ppc64/.mozconfig MOZ_PARALLEL_BUILD=20 ./mach build binaries`, ~2-3 min incremental. Run Firefox with `2>&1 | tee /tmp/lc-trap.log`. `grep "kind=4" /tmp/lc-trap.log` filters to only the OOB. **Remove this fprintf when the bug is fixed.**
 
-   The crash is in **func[210]**, not func[212]. (Earlier analysis under `/tmp/func212-codegen.txt` was on the wrong target — func[212] is structurally similar i32x4-mul + extract-lane index code, but it's not the trapping function. Don't reuse that file. Re-capture for func[210] before any new analysis.)
+   **Trap-kind distribution from 2026-05-05 capture:**
+   - kind=11: 1016 events (routine — wasm null-checks / dead-code unreachables)
+   - kind=14: 91 events (recurring after the OOB — recovery cascade)
+   - **kind=4: 1 event** (the actual bug, at offset 0x22D85)
 
-   **What the live page sees at trap time:**
-   - Sim inputs at `sim+64..84` (the 6 f32 source values feeding the index computation) are valid subnormal floats (~`4.547e-35`, ~`5.427e-35`) — not NaN, not zero, not garbage. Trunc-sat of subnormals is `0` per spec.
-   - Decoded X/Y/Z = `(0,0,0,0)` for all three vectors → `linear = X*18 + Y + Z*324 = 0`. Computed `v128.load+304` address = `0x05f7b330` (sim base + 304) — well inside the 256 MB wasm memory. **All inputs are valid; the OOB is not from the inputs.**
-   - The userscript's verdict: "Ion likely corrupts an intermediate v128, not the sim inputs." Some intermediate SIMD value inside func[210] is wrong; the inputs reread from memory after the trap are still right.
+   Because there are 1100+ traps for every one OOB, **gdb-attach with breakpoints on `startWasmTrap` is unworkable** without a conditional-breakpoint filter — but conditional breakpoints made the worker thread crash under signal-delivery delay. Use the fprintf approach instead.
 
-   **Replay seed** (the 6 f32 + sim+60 grid base from the log):
+   **Live-page instrumentation also exists.** Tampermonkey userscript `lc1-debug-hook.user.js` (top of tree, matches `https://grantkot.com/lc1/*`) decodes the X/Y/Z f32 inputs at `simPtr+64..84` + the X*18+Y+Z*324 formula. Useful but **its reported wasm-function index can be misleading** — trust the runtime trap log over the userscript stack. Delete the userscript when the bug is fixed.
 
-   ```js
-   viewF32[(SIM_OFF+64)>>2] = 4.5471060225683137e-35;
-   viewF32[(SIM_OFF+68)>>2] = 4.5471060225683137e-35;
-   viewF32[(SIM_OFF+72)>>2] = 4.5471106143431216e-35;
-   viewF32[(SIM_OFF+76)>>2] = 5.427340069693044e-35;
-   viewF32[(SIM_OFF+80)>>2] = 5.427340069693044e-35;
-   viewF32[(SIM_OFF+84)>>2] = 5.427344661467852e-35;
-   view32[(SIM_OFF+60)>>2]  = 0x5f7b200;
-   ```
+   **What we know about the bug at this point:**
+   - It's in func[212]'s `v128.load 4 304` at `0x22D85` (the X-axis index lookup of the trilinear sample).
+   - Ion compiles func[212] correctly per static analysis of `/tmp/func212-codegen.txt` (codegen + pools + regalloc spew, single-threaded SM shell with `--cpu-count=1 --test-wasm-await-tier2`). X coord, Y coord, Z coord, const 18, const 324 all land in expected registers; multiply chain is the right shape.
+   - Userscript-decoded inputs are all valid (subnormals → 0 after trunc-sat → linear=0 → addr=base+304 in-bounds). So the inputs Ion sees must differ from what's visible in memory at trap time.
+   - It must come from a wasm op the static audit didn't cover. Top candidates: the `f32x4.pmax/pmin` chain (PLAN.md:3:3 already audited; clean), `i32x4.trunc_sat_f32x4_s` on subnormals on real P9 silicon (untested; SM shell doesn't repro), the float→int conversion sequence's interaction with NaN-mask AND in `xxland`, or some VR-namespace aliasing in the `vmuluwm vr1, vr6, vr1` form on real P9 silicon.
 
-   These specific subnormals plus the func[61]→func[69]→func[180]→func[209]→func[209]→func[210] call path haven't yet been driven from a shell harness — that's the open piece for shell-repro work.
+   **Next step:** with the fprintf trap log, set a JIT-PC breakpoint at the kind=4 trap's `pc` value (different per-run due to ASLR but logged), then dump VR1..VR18 at that exact instruction. The fprintf gives us the exact PC; gdb-attach at that PC is now surgical, no filtering needed. ~10-min path to register-state dump.
 
-   **Why our codegen-spew-only analysis stalled.** `loadConstantSimd128` (always pool-based on PPC64) emits its 3-or-5 instruction stanza via `m_buffer.allocEntry` → `putBytes`. `JitSpew_Codegen` only fires on `writeInst`, so pool-load stanzas are **invisible in `IONFLAGS=codegen` output** — every `# LIR=Simd128` looks like it emitted nothing. From spew alone you can't tell which physical register a constant lands in. The hint word stored at the slot encodes the destination as `(dest.encoding() & 0x1F) << 16` in bits 16-20, with type `PoolLoadSimd128 << 21` in bits 21-22 and the magic `0xF0000000` high nibble — readable from the JIT'd bytes (or via `JS_JITSPEW=codegen,pools` which surfaces pool-entry index + raw bytes alongside codegen lines). Use one of those routes, not the bare `codegen` channel, when investigating any pool-load issue.
-
-   **Spew capture done 2026-05-05 (status: codegen looks correct; bug not yet found).** Working flag combo for clean, single-threaded JIT spew on lc.wasm:
-   ```
-   JS_JITSPEW="codegen,pools,regalloc" IONFLAGS="codegen,pools,regalloc" \
-     obj-sm-dbgopt/dist/bin/js --wasm-compiler=optimizing \
-     --ion-warmup-threshold=10 --cpu-count=1 --test-wasm-await-tier2 \
-     artifacts/lc-harness.js artifacts/lc.wasm 50 2>/tmp/lc-spew2.log
-   ```
-   `--no-threads` and `--ion-offthread-compile=off` together disable wasm tier-2 entirely → 0 spew. `--cpu-count=1` keeps wasm compile threads alive (just one) so output stays sequential — drop multi-threaded interleaving (which corrupts `[Codegen][RegAlloc]` prefixes byte-by-byte in stderr). Identify func[210]'s codegen blocks by counting pool inserts between `# BEGIN creators: CodeGenerator::generateWasm` markers — func[210] has 251 (236 v128.const + ~15 FP scalars), func[212] has ~130, func[211] has ~120. Ion compiles func[210] **twice** with different reg-alloc outcomes (frames -416 vs -304); both look structurally correct. The X-coord vector (v67) survives the long LIR distance (pos 124 → pos 296) without clobbers in both compilations. The const 18 / 324 land in different physical regs in each compile (block A: f2/f2; block B: f1/f2) but in both cases the multiply correctly reads X from its assigned register and the constant from f2/f1. **Shell harnesses (lc-harness.js + lc-trap-repro.js, 200k iters with subnormal-replay-seed forcing every iteration) do not reproduce.** Bug must be in something the shell harness doesn't replicate (worker-thread interleaving? specific call-chain timing? `compressTest` does call but hangs without output, possibly a long compute).
-
-   **Minimum data still needed.** Static analysis is exhausted; next data points have to come from runtime:
-   1. **gdb-attach to live Firefox at the trap** — `lc1-trap-gdb.sh` (helper) + `lc1-trap-gdb.gdb` (gdb commands) at top of tree. Breakpoints on libxul's static `WasmHandleTrap()` and SIGBUS; on hit, dumps PC, key GPRs (r24 wasm-base, r11 computed offset, r4 raw linear-index, r20 grid BASE), VR1/VR2/VR3/VR5/VR6/VR7/VR8/VR16/VR18 in `v4_int32` form, the spilled stack quadwords at sp+16..sp+416, and a 12-frame backtrace; output tee'd to `/tmp/lc1-trap.log`. Runs against `obj-ff-ppc64/dist/bin/firefox` after launch with `MOZ_DISABLE_CONTENT_SANDBOX=1`. The trap is a real SIGBUS at the hardware level (huge-memory mode → guard-page fault) — page-level "hangs" because the worker dies after the throw, but gdb intercepts the signal first. Tells us whether X/Y/Z are (0,0,0,0) or garbage at the moment of trap.
-   2. **Shell repro driving func[61]'s entry point** — figure out which JS export ultimately calls func[61]→…→func[210]. `compressTest` is the strongest suspect (live-page log showed it being called). Currently the shell runs `compressTest` to a non-returning state under `--wasm-compiler=optimizing`; need a way to bound its run.
-   3. **`f32x4.pmax/pmin → trunc_sat` aliasing audit** — argon2 was fixed in this neighborhood. `pseudoMin/MaxFloat32x4` (3-arg form, MacroAssembler-ppc64-inl.h:5224/5255) static-audited 2026-05-05: aliasing is clean (xvcmpgtsp scratch, then xxsel with separate dest). Not the bug.
-   4. **i32x4.mul aliasing on real P9** — `mulInt32x4` calls `EmitVmxBinary(VMX_BINARY_WRAPPER(vmuluwm), lhs, rhs, dest)` directly; pass-through, no aliasing handling. Both `vmuluwm vr1, vr1, vr2` (block A, dest==src1) and `vmuluwm vr1, vr6, vr1` (block B, dest==src2) are emitted. ISA says vmuluwm has no aliasing restrictions — but a hardware quirk on P9 silicon would not show up in static analysis. Worth probing with a tiny inline-asm test if gdb #1 confirms wrong values in the multiply destination.
-
-   **Don't repeat:** assuming func[212] is the trapping function based on structural similarity. The real frame is func[210]; verify the wasm-function index in the trap message before any new analysis.
+   **Don't repeat:** trusting userscript-reported wasm-function index over runtime trap-log. The userscript reports `wasm-function[210]:0x1d0b6` because that's what Firefox's JS-error stack format produces; the actual JIT trap fires elsewhere (func[212]). When in conflict, the runtime trap log wins.
 
 ### External (non-JIT) issues affecting PPC64
 
