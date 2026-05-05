@@ -818,6 +818,17 @@ static void WasmTrapHandler(int signum, siginfo_t* info, void* context) {
   if (signum == kWasmTrapSignal || signum == SIGBUS || signum == SIGSEGV) {
     auto* uc = (ucontext_t*)context;
     unsigned long pc = uc->uc_mcontext.gp_regs[32];
+    // Dump key GPRs from ucontext to verify ucontext reads are reliable.
+    // r24 = wasm linear memory base (Ion convention); r11 = OOB offset
+    // (passed to lxvx); r4 = mfvsrld of vr16 lane 0 (linear index post-shift).
+    // These should match what the static disasm at this PC would predict.
+    fprintf(stderr,
+            "[lc1-gpr] sig=%d pc=0x%lx r1=0x%lx r4=0x%lx r11=0x%lx r24=0x%lx\n",
+            signum, pc,
+            (unsigned long)uc->uc_mcontext.gp_regs[1],
+            (unsigned long)uc->uc_mcontext.gp_regs[4],
+            (unsigned long)uc->uc_mcontext.gp_regs[11],
+            (unsigned long)uc->uc_mcontext.gp_regs[24]);
     auto* vr = uc->uc_mcontext.v_regs;
     if (vr) {
       // Print VRs of interest for the X*18+Y+Z*324 idiom.

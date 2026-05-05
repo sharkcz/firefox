@@ -149,8 +149,24 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
 
    **Static codegen is correct.** Between trunc_sat completion (0x4b7c) and multiply use (0x5040), there are NO writes to vs37/vs38/vs40 (verified by grep). The trunc_sat-output values should be preserved into the multiply. Yet runtime VR contents at trap show vr1 lane 0 = 0xEE000000, which mathematically cannot be produced by `X * 18 + Y` for any X in [0, 17] (= valid trunc_sat output for the input float lanes). **The corruption happens at runtime in a way the static instruction-stream audit cannot see.** Possible causes:
    1. **Spill-slot aliasing** — Mozilla's regalloc may have spilled v6 to a stack slot N and a different SSA value to slot N too, with the multiply reloading the wrong one. But our disasm shows NO `lxvx vs38, r1, r11` in the gap — v6 isn't reloaded between trunc_sat and multiply, it stays in register.
-   2. **Signal-handler or context-switch VR clobber** — pthread context switches during execution. PPC64LE Linux *should* preserve VRs across context switches (kernel auto-saves all VRs to ucontext). But there's a known PowerPC quirk around VRSAVE that could matter if Mozilla doesn't set it correctly.
+   2. ~~**Signal-handler or context-switch VR clobber via VRSAVE**~~ — ruled out 2026-05-05 by `probe_vrsave_p9.c` (top of tree, transient). Initial VRSAVE on this Fedora 44 / PPC64LE is `0xffffffff`. Phase A (default VRSAVE) and Phase B (VRSAVE=0) both PASS — VRs are preserved across `sched_yield + usleep` cycles regardless of VRSAVE. **PPC64LE Linux saves all VRs unconditionally on context switch.**
    3. **Some Ion-emitted instruction we're misinterpreting** in the disasm — gdb's PowerPC disassembler may show wrong operands for some encodings.
+   4. ~~**Reading wrong register state from ucontext**~~ — ruled out 2026-05-05. Extended `[lc1-vr]` patch to also dump key GPRs (r1/r4/r11/r24). Captured GPRs are sane and consistent across traps: `r24 = 0x7ff63ab30000` (wasm linear memory base, stable), `r1 = sp` matches `[lc1-trap]`'s sp, `r11 = r4 + 0x130` matches the `addi r11, r11, 304` in the codegen. ucontext reads ARE reliable.
+
+   **The bug is genuinely in runtime register state vs. static disasm prediction.** Math at trap matches the captured values exactly:
+   - `vr6 (X) = {0xFF000000, 0xFFFFFFFF, 0, 0}`
+   - `vr8 (Y) = {0, 9, 5, 7}`
+   - vr1 (post-multiply, pre-add Y) = vr6 * 18 (mod 2^32) = `{0xEE000000, 0xFFFFFFEE, 0, 0}`
+   - vr1 (post-add Y) = `{0xEE000000, 0xFFFFFFF7, 5, 7}` ✓ matches captured
+
+   The captured trunc_sat OUTPUT (`vr6` = X coord) has lane 0 = `0xFF000000 = -16M (signed)`. Per wasm spec + our probe, no float input can produce that value through the `pmax(x, 0) → pmin(_, hi) → trunc_sat` chain visible in the static disasm — the chain is supposed to clamp to `[0, hi]`, giving non-negative outputs. Yet runtime output IS negative.
+
+   **Strongest remaining hypothesis: gdb's PowerPC disassembler is misinterpreting an instruction in the chain.** Possibilities:
+   - One of the seemingly-correct instructions (`xvcmpgtsp`, `xxsel`, `xvcvspsxws`) has a different actual opcode encoding that gdb shows as the wrong instruction.
+   - Pool data interspersed with code is being misclassified — gdb might be showing pool data AS code, hiding the actual code path.
+   - Branches we missed jump over the static chain entirely; the actual executing code path bypasses pmax.
+
+   **Next step:** re-trigger the bug, immediately read the **raw 4-byte instruction words** at the JIT addresses from `xvcmpgtsp` (0x4ae8) through `xvcvspsxws` (0x4afc), and manually decode against PowerPC ISA spec. If the bytes differ from what gdb showed, we have a disasm-misinterpretation bug. If they match, the static chain IS correct and the runtime corruption mechanism is... something we haven't conceived of yet (silicon errata? Dynamic JIT patching?).
 
    **Trunc_sat AND pmax+pmin chain both ruled out 2026-05-05** via inline-asm probe `probe_trunc_sat_p9.c` (top of tree, transient). Built `gcc -mcpu=power9` and exercises both:
    1. The exact Firefox-emitted trunc_sat sequence (`xvcmpeqsp scratch, src, src; xvcvspsxws dest, src; xxland dest, dest, scratch`) on 12 input patterns including subnormals/NaN/±inf/`0xEE000000` reinterpret. **All 12 pass.**
