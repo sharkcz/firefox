@@ -59,6 +59,39 @@ static int32_t spec_trunc_sat(float f) {
   return (int32_t)f;  // C truncates toward zero
 }
 
+// Mirror of MacroAssembler::pseudoMaxFloat32x4 (3-arg form) followed by
+// pseudoMinFloat32x4 followed by truncSatFloat32x4ToInt32x4 -- the full
+// X-coord clamp+convert chain that lc.wasm uses.
+//   pmax(lhs, rhs):  scratch = (rhs > lhs); dest = sel(lhs, rhs, scratch)
+//   pmin(lhs, rhs):  scratch = (lhs > rhs); dest = sel(lhs, rhs, scratch)
+//   trunc_sat: as above
+static void wasm_pmax_pmin_truncsat(const v128_t *x, const v128_t *lo,
+                                    const v128_t *hi, v128_t *out) {
+  v128_t local_x = *x, local_lo = *lo, local_hi = *hi;
+  v128_t local_out;
+  asm volatile(
+      "lxvx     %x[vx],  0, %[px]\n\t"
+      "lxvx     %x[vlo], 0, %[plo]\n\t"
+      "lxvx     %x[vhi], 0, %[phi]\n\t"
+      // pmax(x, lo) -> vx
+      "xvcmpgtsp %x[vmsk], %x[vlo], %x[vx]\n\t"
+      "xxsel    %x[vx], %x[vx], %x[vlo], %x[vmsk]\n\t"
+      // pmin(vx, hi) -> vx
+      "xvcmpgtsp %x[vmsk], %x[vx], %x[vhi]\n\t"
+      "xxsel    %x[vx], %x[vx], %x[vhi], %x[vmsk]\n\t"
+      // trunc_sat(vx)
+      "xvcmpeqsp %x[vmsk], %x[vx], %x[vx]\n\t"
+      "xvcvspsxws %x[vres], %x[vx]\n\t"
+      "xxland   %x[vres], %x[vres], %x[vmsk]\n\t"
+      "stxvx    %x[vres], 0, %[po]\n\t"
+      : [vres] "=&wa"(local_out), [vx] "=&wa"(local_x),
+        [vlo] "=&wa"(local_lo), [vhi] "=&wa"(local_hi), [vmsk] "=&wa"(local_x)
+      : [px] "r"(&local_x), [plo] "r"(&local_lo), [phi] "r"(&local_hi),
+        [po] "r"(&local_out)
+      : "memory");
+  *out = local_out;
+}
+
 static int g_pass, g_fail;
 
 static void run_test(const char *label, v128_t in) {
@@ -127,7 +160,59 @@ int main(void) {
   // float = -2^93 ≈ -9.9e27.
   run_test("EE000000-reinterpret",     VU(0xEE000000, 0xEE000000, 0xEE000000, 0xEE000000));
 
+  printf("\n--- Full pmax+pmin+trunc_sat chain (lc.wasm X-coord clamp) ---\n");
+
+  // Wasm pmax/pmin spec:
+  //   pmax(x, y) = (x < y) ? y : x  -- "if x is less, return y; else x"
+  //   pmin(x, y) = (y < x) ? y : x  -- "if y is less, return y; else x"
+  // For NaN: NaN-comparisons are unordered, so xvcmpgtsp returns 0,
+  // and xxsel selects the FIRST argument. So pmax(NaN, x) = NaN and
+  // pmax(x, NaN) = x. Wasm spec actually says NaN-propagating, so
+  // pmax(x, NaN) should be NaN per spec — but PPC's xvcmpgtsp+xxsel
+  // implementation gives x. THIS is a candidate bug worth flagging.
+  v128_t lo  = V(0.0f, 0.0f, 0.0f, 0.0f);     // lower clamp
+  v128_t hi  = V(17.0f, 17.0f, 17.0f, 17.0f); // upper clamp (grid edge)
+  v128_t got, expected;
+
+  // Test: float position values like the userscript captured.
+  v128_t in_subn  = VU(0x00007e10, 0x00007e10, 0x00007e11, 0x00009620);
+  wasm_pmax_pmin_truncsat(&in_subn, &lo, &hi, &got);
+  printf("[?] subnormal-replay-seed clamped to [0,17] then trunc_sat:\n");
+  printf("    got = {%d, %d, %d, %d}  (expected: all zeros)\n",
+         got.s[0], got.s[1], got.s[2], got.s[3]);
+
+  // Test: NaN inputs (unclamped potential).
+  v128_t in_nan = VU(0x7fc00000, 0x40400000 /*3.0*/, 0xffc00000, 0x40000000 /*2.0*/);
+  wasm_pmax_pmin_truncsat(&in_nan, &lo, &hi, &got);
+  printf("[?] NaN+normal mix clamped+truncsat:\n");
+  printf("    in (float):  {NaN, 3.0, -NaN, 2.0}\n");
+  printf("    got = {%d, %d, %d, %d}  (wasm spec: NaN→0; lanes 1,3 = 3,2)\n",
+         got.s[0], got.s[1], got.s[2], got.s[3]);
+
+  // Test: VERY huge positive inputs that pmax wouldn't reject (since x > lo).
+  v128_t in_huge = V(1e30f, 17.0f, -1e30f, 5.0f);
+  wasm_pmax_pmin_truncsat(&in_huge, &lo, &hi, &got);
+  printf("[?] huge-positive/huge-negative clamped+truncsat:\n");
+  printf("    in (float):  {1e30, 17.0, -1e30, 5.0}\n");
+  printf("    got = {%d, %d, %d, %d}  (expected: {17, 17, 0, 5} — clamped to [0,17])\n",
+         got.s[0], got.s[1], got.s[2], got.s[3]);
+
+  // Test: lc1's actual particle-position scenario approximation.
+  // If a particle position is near a denormal/zero/NaN edge, the X-coord
+  // computation might produce these values pre-clamp.
+  v128_t in_lc1_like = VU(
+      0xC00000FF /*-very_neg*/,
+      0x00007E10 /*subn*/,
+      0x40000005 /*denorm-like*/,
+      0x40880000 /*4.25*/);
+  wasm_pmax_pmin_truncsat(&in_lc1_like, &lo, &hi, &got);
+  printf("[?] lc1-like mixed:\n");
+  printf("    in.u = {0x%08x, 0x%08x, 0x%08x, 0x%08x}\n",
+         in_lc1_like.u[0], in_lc1_like.u[1], in_lc1_like.u[2], in_lc1_like.u[3]);
+  printf("    got = {%d, %d, %d, %d}\n",
+         got.s[0], got.s[1], got.s[2], got.s[3]);
+
   printf("\n=============================\n");
-  printf("results: %d PASS, %d FAIL\n", g_pass, g_fail);
+  printf("trunc_sat-only results: %d PASS, %d FAIL\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }
