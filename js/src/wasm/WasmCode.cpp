@@ -37,6 +37,7 @@
 #include "wasm/WasmModule.h"
 #include "wasm/WasmProcess.h"
 #include "wasm/WasmSerialize.h"
+#include "wasm/WasmSignalHandlers.h"
 #include "wasm/WasmStubs.h"
 #include "wasm/WasmUtility.h"
 
@@ -210,20 +211,30 @@ bool CodeSource::copyAndLink(jit::AutoMarkJitCodeWritableForThread& writable,
 
   // Use link data if we have it, or else fall back to basic linking using the
   // MacroAssembler.
+  bool ok;
   if (linkData_) {
-    return StaticallyLink(writable, codeStart, *linkData_, code_);
+    ok = StaticallyLink(writable, codeStart, *linkData_, code_);
+  } else {
+    // We must always have link data if we're coming from raw bytes.
+    MOZ_ASSERT(masm_);
+    // If we didn't provide link data, then we shouldn't have provided the code
+    // object.
+    MOZ_ASSERT(!code_);
+    PatchDebugSymbolicAccesses(codeStart, *masm_);
+    for (const CodeLabel& label : masm_->codeLabels()) {
+      Assembler::Bind(codeStart, label);
+    }
+    ok = true;
   }
-
-  // We must always have link data if we're coming from raw bytes.
-  MOZ_ASSERT(masm_);
-  // If we didn't provide link data, then we shouldn't have provided the code
-  // object.
-  MOZ_ASSERT(!code_);
-  PatchDebugSymbolicAccesses(codeStart, *masm_);
-  for (const CodeLabel& label : masm_->codeLabels()) {
-    Assembler::Bind(codeStart, label);
+#if defined(__linux__) && (defined(__ppc64__) || defined(__PPC64__) || \
+                           defined(__ppc64le__) || defined(__PPC64LE__))
+  // [lc1] Snapshot finalized JIT bytes AFTER linking, for the lc.wasm Ion
+  // miscompile diagnosis. Drop with the rest of the [lc1-*] code.
+  if (ok) {
+    Lc1RecordSnapshot(codeStart, length_);
   }
-  return true;
+#endif
+  return ok;
 }
 
 size_t CodeSegment::AllocationAlignment() {

@@ -34,6 +34,17 @@
 #  include <mach/mach.h>
 #elif !defined(__wasi__)
 #  include <signal.h>
+#  if defined(__linux__) && (defined(__ppc64__) || defined(__PPC64__) || \
+                             defined(__ppc64le__) || defined(__PPC64LE__))
+// [lc1] Transient: needed by the trap-handler instrumentation for the
+// lc.wasm Ion miscompile. Drop with the rest of the [lc1-*] code.
+#    include <atomic>
+#    include <pthread.h>
+#    include <stdlib.h>
+#    include <string.h>
+#    include <sys/syscall.h>
+#    include <unistd.h>
+#  endif
 #endif
 
 using namespace js;
@@ -798,6 +809,49 @@ static struct sigaction sPrevSEGVHandler;
 static struct sigaction sPrevSIGBUSHandler;
 static struct sigaction sPrevWasmTrapHandler;
 
+#    if defined(__linux__) && (defined(__ppc64__) || defined(__PPC64__) || \
+                               defined(__ppc64le__) || defined(__PPC64LE__))
+// [lc1] Transient: snapshot of finalized JIT bytes per code-block at
+// compile time, so the signal handler can compare snapshot vs live bytes
+// (detects mid-execution JIT patching) and dump predecessor blocks the
+// PC-window dump can't reach. Drop with the rest of the [lc1-*] code.
+struct Lc1Range {
+  uintptr_t start;
+  size_t length;
+  uint8_t* bytes;  // owned heap copy, never freed
+};
+static constexpr size_t kLc1MaxRanges = 4096;
+static std::atomic<size_t> sLc1RangeCount{0};
+static Lc1Range sLc1Ranges[kLc1MaxRanges];
+
+static const Lc1Range* Lc1FindRange(uintptr_t pc) {
+  size_t n = sLc1RangeCount.load(std::memory_order_acquire);
+  if (n > kLc1MaxRanges) n = kLc1MaxRanges;
+  for (size_t i = 0; i < n; i++) {
+    if (sLc1Ranges[i].bytes && pc >= sLc1Ranges[i].start &&
+        pc < sLc1Ranges[i].start + sLc1Ranges[i].length) {
+      return &sLc1Ranges[i];
+    }
+  }
+  return nullptr;
+}
+#    endif
+
+#    if defined(__linux__) && (defined(__ppc64__) || defined(__PPC64__) || \
+                               defined(__ppc64le__) || defined(__PPC64LE__))
+void js::wasm::Lc1RecordSnapshot(const uint8_t* start, size_t len) {
+  if (!start || !len) return;
+  size_t i = sLc1RangeCount.fetch_add(1, std::memory_order_acq_rel);
+  if (i >= kLc1MaxRanges) return;
+  uint8_t* copy = (uint8_t*)malloc(len);
+  if (!copy) return;
+  memcpy(copy, start, len);
+  sLc1Ranges[i].start = (uintptr_t)start;
+  sLc1Ranges[i].length = len;
+  sLc1Ranges[i].bytes = copy;
+}
+#    endif
+
 typedef void (*sa_sigaction_t)(int, siginfo_t*, void*);
 
 // See the uses below for more context. We need to cast the SIG_DFL/SIG_IGN
@@ -818,26 +872,36 @@ static void WasmTrapHandler(int signum, siginfo_t* info, void* context) {
   if (signum == kWasmTrapSignal || signum == SIGBUS || signum == SIGSEGV) {
     auto* uc = (ucontext_t*)context;
     unsigned long pc = uc->uc_mcontext.gp_regs[32];
-    // Dump key GPRs from ucontext to verify ucontext reads are reliable.
-    // r24 = wasm linear memory base (Ion convention); r11 = OOB offset
-    // (passed to lxvx); r4 = mfvsrld of vr16 lane 0 (linear index post-shift).
-    // These should match what the static disasm at this PC would predict.
-    fprintf(stderr,
-            "[lc1-gpr] sig=%d pc=0x%lx r1=0x%lx r4=0x%lx r11=0x%lx r24=0x%lx\n",
-            signum, pc,
-            (unsigned long)uc->uc_mcontext.gp_regs[1],
-            (unsigned long)uc->uc_mcontext.gp_regs[4],
-            (unsigned long)uc->uc_mcontext.gp_regs[11],
-            (unsigned long)uc->uc_mcontext.gp_regs[24]);
-    // Dump instruction words AROUND pc to capture the trap site PLUS the
-    // upstream code (trunc_sat, pmax/pmin chain). Window is [pc-2048, pc+12]
-    // = 515 words, split across multiple lines (each line atomic via single
-    // write()). Each line covers a different chunk of the 2KB window.
+    // Thread-id + siginfo so we can rule out wrong-thread mcontext delivery
+    // and confirm SEGV_MAPERR vs SEGV_ACCERR for the wasm guard-page hit.
+    {
+      pid_t tid = (pid_t)syscall(SYS_gettid);
+      unsigned long pself = (unsigned long)pthread_self();
+      void* fault_addr = info ? info->si_addr : nullptr;
+      int si_code = info ? info->si_code : -1;
+      fprintf(stderr,
+              "[lc1-tid] sig=%d pc=0x%lx tid=%d pthread=0x%lx "
+              "si_code=%d si_addr=%p\n",
+              signum, pc, (int)tid, pself, si_code, fault_addr);
+    }
+    // Dump all 32 GPRs (atomic via single write()). We need these to find
+    // which register holds the fault offset (si_addr - r24) when the
+    // statically-named offset register doesn't match.
+    {
+      char buf[1024];
+      int n = snprintf(buf, sizeof(buf), "[lc1-gpr] sig=%d pc=0x%lx", signum, pc);
+      for (int i = 0; i < 32 && n < (int)sizeof(buf) - 24; i++) {
+        n += snprintf(buf + n, sizeof(buf) - n, " r%d=0x%lx", i,
+                      (unsigned long)uc->uc_mcontext.gp_regs[i]);
+      }
+      if (n < (int)sizeof(buf) - 1) buf[n++] = '\n';
+      ssize_t r = write(2, buf, n); (void)r;
+    }
+    // Dump LIVE instruction words AROUND pc (2KB back, 12 forward).
     {
       const volatile unsigned int* base =
-          (const volatile unsigned int*)(pc - 512*4);  // 2048 bytes back
-      const int total = 515;          // words per dump
-      const int per_line = 32;        // words per line
+          (const volatile unsigned int*)(pc - 512*4);
+      const int total = 515, per_line = 32;
       char buf[1024];
       for (int chunk = 0; chunk < total; chunk += per_line) {
         int n = snprintf(buf, sizeof(buf),
@@ -848,8 +912,60 @@ static void WasmTrapHandler(int signum, siginfo_t* info, void* context) {
           n += snprintf(buf + n, sizeof(buf) - n, "%08x ", base[i]);
         }
         if (n < (int)sizeof(buf) - 1) buf[n++] = '\n';
-        ssize_t r = write(2, buf, n);
-        (void)r;
+        ssize_t r = write(2, buf, n); (void)r;
+      }
+    }
+    // Snapshot lookup: dump SNAPSHOT bytes covering a wider window around pc
+    // (8KB back, 16 forward) and emit per-word [lc1-diff] lines for any word
+    // that differs between snapshot and live code (catches mid-execution
+    // JIT patching).
+    {
+      const Lc1Range* r = Lc1FindRange((uintptr_t)pc);
+      if (r) {
+        size_t pcOff = (uintptr_t)pc - r->start;
+        size_t winBack = pcOff > 8192 ? 8192 : pcOff;
+        size_t winFwd  = (r->length - pcOff) > 16 ? 16 : (r->length - pcOff);
+        const uint8_t* snapBase = r->bytes + pcOff - winBack;
+        const uint8_t* liveBase = (const uint8_t*)pc - winBack;
+        size_t totalWords = (winBack + winFwd) / 4;
+        // Snapshot dump.
+        const int per_line = 32;
+        char buf[1024];
+        for (size_t chunk = 0; chunk < totalWords; chunk += per_line) {
+          int n = snprintf(buf, sizeof(buf),
+                           "[lc1-snap] sig=%d pc=0x%lx range=0x%lx+0x%lx +0x%lx ",
+                           signum, pc, (unsigned long)r->start,
+                           (unsigned long)r->length,
+                           (unsigned long)((chunk * 4) - winBack));
+          size_t upto = chunk + per_line < totalWords ? chunk + per_line : totalWords;
+          for (size_t i = chunk; i < upto && n < (int)sizeof(buf) - 12; i++) {
+            unsigned int w;
+            memcpy(&w, snapBase + i * 4, 4);
+            n += snprintf(buf + n, sizeof(buf) - n, "%08x ", w);
+          }
+          if (n < (int)sizeof(buf) - 1) buf[n++] = '\n';
+          ssize_t wr = write(2, buf, n); (void)wr;
+        }
+        // Diff vs live, per word.
+        for (size_t i = 0; i < totalWords; i++) {
+          unsigned int snap_w, live_w;
+          memcpy(&snap_w, snapBase + i * 4, 4);
+          memcpy(&live_w, liveBase + i * 4, 4);
+          if (snap_w != live_w) {
+            char dbuf[256];
+            int n = snprintf(dbuf, sizeof(dbuf),
+                             "[lc1-diff] sig=%d pc=0x%lx +0x%lx snap=%08x live=%08x\n",
+                             signum, pc,
+                             (unsigned long)((i * 4) - winBack),
+                             snap_w, live_w);
+            ssize_t wr = write(2, dbuf, n); (void)wr;
+          }
+        }
+      } else {
+        char nbuf[128];
+        int n = snprintf(nbuf, sizeof(nbuf),
+                         "[lc1-snap] sig=%d pc=0x%lx range=NONE\n", signum, pc);
+        ssize_t wr = write(2, nbuf, n); (void)wr;
       }
     }
     auto* vr = uc->uc_mcontext.v_regs;
