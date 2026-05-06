@@ -5815,29 +5815,49 @@ void MacroAssembler::swizzleInt8x16(FloatRegister lhs, FloatRegister rhs,
                                     FloatRegister dest) {
   // Wasm i8x16.swizzle: result[i] = (rhs[i] < 16) ? lhs[rhs[i]] : 0.
   //
-  // Strategy: build ctrl in ScratchSimd128 via vsububs(splat(15), rhs),
-  // which clamps out-of-range indices to 0 and lets vperm pick lhs[0]
-  // for those positions; mask those positions off afterwards via
-  // xxlandc(dest, dest, mask) where mask = 0xFF for indices > 15.
-  // Reformulating "rhs < 16" as "!(rhs > 15)" lets us use vspltisb with
-  // a 5-bit signed immediate (P7+, 1 insn).
+  // Strategy: build ctrl in ScratchSimd128 (which can't alias inputs
+  // because v0 is non-allocatable). Use vsububs(splat(15), rhs) to
+  // produce ctrl = max(0, 15 - rhs); the saturation clamps out-of-range
+  // indices to 0, and those positions get masked off below.
   //
-  // Aliasing: LIR forces dest != rhs (Lowering-ppc64.cpp), so vperm's
-  // write to dest can't clobber rhs and we can compute the mask after
-  // the permute when rhs is still alive. dest may still alias lhs.
-  MOZ_ASSERT(dest != rhs,
-             "swizzleInt8x16 needs dest != rhs; LIR enforces this");
+  // The mask is computed via vcmpgtub(rhs, splat(15)) + xxlnor — 0xFF
+  // where rhs <= 15. Reformulating "rhs < 16" as "!(rhs > 15)" lets us
+  // use vspltisb with a 5-bit signed immediate (P7+, 1 insn, no GPR
+  // scratch) for both splat-of-15 sites, replacing the previous
+  // movePtr(0x0F0F0F0F)/movePtr(0x10101010) + splatX4 dance.
+  //
+  // Aliasing: dest may equal lhs (wasm baseline calls swizzleInt8x16(
+  // rsd, rs, rsd); Ion's useRegisterAtStart permits the same). When
+  // dest != rhs, ctrl can be built in scratch and the mask computed
+  // after the permute (rhs is still alive). When dest == rhs, the
+  // permute would clobber rhs before we could compute the mask, so the
+  // mask goes to the red zone first.
   ScratchSimd128Scope scratch(*this);
   uint8_t s = scratch.encoding() & 31;
   uint8_t l = lhs.encoding() & 31;
   uint8_t r = rhs.encoding() & 31;
   uint8_t d = dest.encoding() & 31;
+
+  if (dest != rhs) {
+    as_vspltisb(s, 15);
+    as_vsububs(s, s, r);   // scratch = ctrl
+    as_vperm(d, l, l, s);  // dest = vperm(lhs, lhs, ctrl)
+    as_vspltisb(s, 15);
+    as_vcmpgtub(s, r, s);             // scratch = 0xFF where rhs > 15
+    as_xxlandc(dest, dest, scratch);  // dest &= ~scratch (= bytes-to-keep)
+    return;
+  }
+
+  // dest == rhs: vperm clobbers rhs, so build the bytes-to-zero mask first
+  // and stash it. The xxlandc at the end consumes the un-inverted form.
   as_vspltisb(s, 15);
-  as_vsububs(s, s, r);              // scratch = ctrl (clamped 15..0)
-  as_vperm(d, l, l, s);             // dest = vperm(lhs, lhs, ctrl)
+  as_vcmpgtub(s, r, s);  // scratch = 0xFF where rhs > 15
+  RedZoneStashSimd128(*this, scratch, 0);
   as_vspltisb(s, 15);
-  as_vcmpgtub(s, r, s);             // scratch = 0xFF where rhs > 15
-  as_xxlandc(dest, dest, scratch);  // dest &= ~scratch
+  as_vsububs(s, s, r);   // scratch = ctrl
+  as_vperm(d, l, l, s);  // dest = vperm(lhs, lhs, ctrl)
+  RedZoneRestoreSimd128(*this, 0, scratch);
+  as_xxlandc(dest, dest, scratch);  // dest &= ~scratch (= bytes-to-keep)
 }
 // SIMD 3-operand arithmetic (continued).
 

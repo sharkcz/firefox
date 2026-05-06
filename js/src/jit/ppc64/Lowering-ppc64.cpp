@@ -897,31 +897,9 @@ void LIRGenerator::visitWasmBinarySimd128(MWasmBinarySimd128* ins) {
     temp0 = tempSimd128();
     temp1 = tempSimd128();
   }
-  // For ops whose MacroAssembler implementation has a much shorter
-  // dest != rhs path, force rhs to stay live so the allocator picks a
-  // different register for dest. The BacktrackingAllocator forbids
-  // mixing useRegister and useRegisterAtStart on a single instruction,
-  // so we use useRegister for BOTH inputs in this case (slightly tighter
-  // register pressure, but the helper's surrounding code is short-lived).
-  bool needsDistinctInputs = false;
-  switch (ins->simdOp()) {
-    case wasm::SimdOp::I8x16Swizzle:
-    case wasm::SimdOp::I8x16RelaxedSwizzle:
-      // swizzleInt8x16: 6 insns when dest != rhs, 8 with red-zone stash when
-      // dest == rhs. Forcing dest != rhs always takes the short path.
-      needsDistinctInputs = true;
-      break;
-    default:
-      break;
-  }
-  auto* lir =
-      needsDistinctInputs
-          ? new (alloc()) LWasmBinarySimd128(useRegister(ins->lhs()),
-                                             useRegister(ins->rhs()), temp0,
-                                             temp1, ins->simdOp())
-          : new (alloc()) LWasmBinarySimd128(useRegisterAtStart(ins->lhs()),
-                                             useRegisterAtStart(ins->rhs()),
-                                             temp0, temp1, ins->simdOp());
+  auto* lir = new (alloc()) LWasmBinarySimd128(
+      useRegisterAtStart(ins->lhs()), useRegisterAtStart(ins->rhs()),
+      temp0, temp1, ins->simdOp());
   define(lir, ins);
 #else
   MOZ_CRASH("No SIMD");
