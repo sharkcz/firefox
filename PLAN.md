@@ -51,7 +51,7 @@ All five originally-failing PPC64-P9-dbgopt tests under `--jitflags=all` are fix
 
 ## Open Opportunities
 
-Correctness items: **one outstanding** (wasm Ion miscompile in lc.wasm on grantkot.com/lc1, manifests as `index out of bounds` at one of two trap sites — func[210] at 0x1D0B6 or func[212] at 0x22D85, race-conditioned across runs — see Truly open #5). All five originally-failing PPC64-P9-dbgopt tests are still fixed; the new item is a real-world page that exercises a wasm Ion codegen path our test matrix doesn't cover. Other items below are performance, code hygiene, validation infrastructure, or external blockers.
+Correctness items: **one outstanding** (wasm Ion miscompile in lc.wasm on grantkot.com/lc1 — P9-silicon-specific, does NOT reproduce on P10. See Truly open #5 for the full cross-silicon test matrix). All five originally-failing PPC64-P9-dbgopt tests are still fixed; the new item is a real-world page that exercises a P9 µarch quirk in an Ion-emitted wasm SIMD chain. Other items below are performance, code hygiene, validation infrastructure, or external blockers.
 
 ### Defensive NYI defaults (not real gaps)
 
@@ -72,134 +72,66 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
 2. **Upstream submission** — squash commits into reviewable patch series.
 3. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
 4. **POWER9 vector FP16 paths** — scalar `xscvdphp`/`xscvhpdp` shipped (commit `771f4502ccdd`); vector `xvcvsphp`/`xvcvhpsp` still unused. Wasm SIMD has no FP16 ops today; revisit if/when the spec adds them.
-5. **lc.wasm Ion miscompile (grantkot.com/lc1).** Real-world wasm SIMD page traps with `RuntimeError: index out of bounds` after a few seconds under `--wasm-compiler=optimizing`; baseline runs clean. Repros reliably in full Firefox (`obj-ff-ppc64`) on real P9 silicon; does NOT repro in the SM shell.
+5. **lc.wasm Ion miscompile (grantkot.com/lc1) — P9-silicon-specific.** Wasm SIMD page traps with `RuntimeError: index out of bounds` after a few seconds under Ion (`--wasm-compiler=optimizing`); baseline runs clean. Reproduces only on real P9 silicon — does NOT reproduce on P10 silicon, simulator, or SM shell.
 
-   **GROUND TRUTH established 2026-05-05** via a one-line `fprintf` patch to `js::jit::JitActivation::startWasmTrap` (logs every wasm trap to stderr with kind/pc/bytecode_off). The OOB fires at **one of two sites, race-conditioned across runs** — both sites share the same wasm idiom:
+   **Trap idiom.** OOB fires at one of two sites, race-conditioned per page lifecycle:
 
-   | Site | wasm offset | Containing function | Frequency in 4 runs |
-   |---|---|---|---|
-   | A | `0x22D85` | func[212] | 1/4 |
-   | B | `0x1D0B6` | func[210] | 3/4 |
+   | Site | wasm offset | Containing function |
+   |---|---|---|
+   | A | `0x22D85` | func[212] |
+   | B | `0x1D0B6` | func[210] |
 
-   Both are the closing `v128.load 4 304` of an X*18+Y+Z*324 linear-index chain. The pattern is `(i32x4.mul const18) + Y_v128 + (i32x4.mul const324) → extract_lane 0 → shl 4 → add_base → v128.load`. **Whichever function evaluates corrupt-v128 data first traps**; the bug is in the shared idiom, not in func-specific reg-alloc.
+   Both close an `X*18 + Y + Z*324` linear-index chain: `(i32x4.mul const18) + Y_v128 + (i32x4.mul const324) → extract_lane 0 → shl 4 → add_base → v128.load 4 304`. The trapping `v128.load` reads with a wildly out-of-range computed offset because the multiply chain's lhs register holds corrupt data — runtime VR contents at trap show e.g. `{0x10111213, 0x0c0d0e0f, 0x08090a0b, 0x04050607}` (a vperm-control table pattern), not the trunc_sat output the JIT statically emits. Static disassembly of the function (`artifacts/lc-trap-func212-disasm-2026-05-05.txt`, gitignored) verifies no instruction writes the relevant VSR between trunc_sat completion and multiply use.
 
-   Static codegen audit of func[212] (`/tmp/func212-codegen.txt`, single-threaded SM-shell IONFLAGS=codegen,pools,regalloc capture) showed the multiply-chain produces structurally-correct code in both observed reg-alloc outcomes (block A frame -432 `vmuluwm vr1,vr1,vr2`, block B `vmuluwm vr1,vr6,vr1`). X coords, const 18, const 324 all land in expected registers. **So the corruption is upstream of the multiply** — most likely in:
+   **Cross-silicon test matrix (2026-05-06).** All measurements are 50-iter `repro_lc1.sh` sweeps on grantkot.com/lc1 unless noted, on the rebased `ppc64` branch (HEAD = `76848a658cac`, post-merge of upstream/main).
 
-   1. **`i32x4.trunc_sat_f32x4_s` on the subnormal/small-float inputs** (PPC64's `xvcvspsxws` + NaN-mask `xxland`). This conversion runs at the start of each function's index chain and is the upstream of vr1/vr3/vr5 in both compilations. Untested on real P9 silicon for subnormal inputs.
-   2. **An Ion-level shared-state hoist** (CSE, GVN, LICM) that produces an invariant-wrong intermediate v128 reused by both functions.
-   3. **The `f32x4.pmax/pmin` clamp** before trunc-sat — already audited 2026-05-05 in `pseudoMin/MaxFloat32x4` (MacroAssembler-ppc64-inl.h:5224/5255), aliasing-clean. Not the bug.
-   4. **Pool-load patcher** producing wrong constant values intermittently — unlikely since static analysis of the patcher is clean and constants would be persistently wrong, not race-conditioned.
+   | Box | C++ mcpu | JIT codegen | Linker | Hits/Iters | Rate |
+   |---|---|---|---|---|---|
+   | P9 | power9 | P9 native | LLD | 17/50 | 34% |
+   | P9 | power9 | P9 native | BFD | 15/50 | 30% |
+   | P9 | power9 | FORCE_POWER8 | LLD | 15/50 | 30% |
+   | P9 | power8 | P9 native | LLD | 10/50 | 20% |
+   | P9 | power9 | Baseline (Ion off) | LLD | 0/100 | 0% |
+   | P10 | power10 | P10 native | BFD | 0/50 | 0% |
+   | P10 | power10 | FORCE_POWER9 | BFD | 0/50 | 0% |
+   | P10 | power10 | FORCE_POWER8 | BFD | 0/50 | 0% |
+   | P10 | power9 | P10 native | BFD | 0/29 (stopped early) | 0% |
 
-   **Trap-log instrumentation patch (the magic):** `js/src/vm/JitActivation.cpp:228`-ish, `startWasmTrap()` body adds:
+   **What this rules out:**
+   - **JIT codegen tier** — FORCE_POWER8 hits at the same ~30% rate on P9, so the P9-vs-P8 codegen differences (addpcis pool loads, mtvsrws, etc.) aren't the trigger.
+   - **Linker (LLD vs BFD)** — both reproduce on P9 at statistically equivalent rates; rules out the LLD `R_PPC64_TOC16_HA` bug (`project_p10_lld_toc_ha_bug.md`) as a cause.
+   - **Wasm baseline / runtime helpers / wasm spec** — baseline-only run clean across 100 iterations.
+   - **Two specific LIR `useRegister` commits (`49a536640bf0`, `c979f4a4048b`)** — reverting both did not change the hit rate (1/7 in a partial run before stop).
+   - **Isolated instruction sequences on P9** — `probe_trunc_sat_p9.c`, `probe_vrsave_p9.c` (both top of tree, transient) exercise the trunc_sat / pmax+pmin / VRSAVE-context-switch sequences on real P9 with the exact Firefox-emitted instruction patterns. All pass.
+   - **JIT-tier patching mid-execution** — `Lc1RecordSnapshot` hook in `CodeSource::copyAndLink` compared snapshot-vs-live across 47k dumps, 0 diffs. JIT bytes are stable from finalize to trap.
+   - **Wrong thread's mcontext** — `[lc1-tid]` line dumping `gettid()`/`pthread_self()`/`si_code`/`si_addr` confirms the trap lands on the right worker, with `si_code=2` (SEGV_ACCERR) and `si_addr - r24` matching one of the 32 GPRs.
+
+   **What it points to.** P10 silicon executes the same Ion-emitted code correctly across every codegen variant. P9 silicon does not. This is consistent with a P9-µarch sensitivity in the JIT-emitted instruction sequence — most likely a subtle pipeline / dependency-tracking interaction that yields wrong register contents intermittently for this specific chain. Isolated probes of the constituent sequences run clean on P9, so the bug requires the full Ion-emitted context (specific scheduling, specific neighbouring instructions, real wasm linear memory + guard pages) to manifest.
+
+   **Repro infrastructure (top of tree, transient — delete with the rest of `[lc1-*]` instrumentation when fixed).**
+   - `repro_lc1.sh [iters=100] [timeout=30] [out]` — Firefox loop on `https://grantkot.com/lc1/` over the user's existing X/XWayland display, captures every `kind=4` (wasm OOB) trap with VR/GPR/FPR dumps. Set `DISPLAY=:0 XAUTHORITY=/run/user/1000/.mutter-Xwaylandauth.*` (P9) or `DISPLAY=:10 XAUTHORITY=/home/fedora/.Xauthority` (P10 via xrdp).
+   - `repro_lc1_baseline.sh` — same but writes a per-profile `user.js` setting `javascript.options.wasm_optimizingjit=false` to force baseline-only.
+   - `repro_lc1_force8.sh` / `repro_lc1_p10_force9.sh` / `repro_lc1_p10_force8.sh` — same as base but prepend `MOZ_PPC64_FORCE_POWER{8,9}=1` for cross-tier matrix runs.
+   - `lc1-debug-hook.user.js` — Tampermonkey userscript matching `https://grantkot.com/lc1/*`, decodes X/Y/Z f32 inputs at `simPtr+64..84` and the X*18+Y+Z*324 formula. Useful for live-page state, **but its reported wasm-function index can be misleading** — trust the runtime trap log over the userscript stack.
+
+   **Trap-log instrumentation.** `js/src/vm/JitActivation.cpp:228`-ish, in `startWasmTrap()`:
    ```cpp
    fprintf(stderr, "[lc1-trap] kind=%u pc=0x%lx fp=0x%lx sp=0x%lx bytecode_off=%u\n",
            unsigned(trap), (unsigned long)state.pc, (unsigned long)state.fp,
            (unsigned long)state.sp, trapSite.bytecodeOffset.offset());
    ```
-   Build is `MOZCONFIG=obj-ff-ppc64/.mozconfig MOZ_PARALLEL_BUILD=20 ./mach build binaries`, ~2-3 min incremental. Run Firefox with `2>&1 | tee /tmp/lc-trap.log`. `grep "kind=4" /tmp/lc-trap.log` filters to only the OOB. **Remove this fprintf when the bug is fixed.**
+   `grep "kind=4"` filters to the OOB; under typical Ion runs there are ~1100 unrelated wasm null/unreachable traps per page lifecycle, so kind=4 is the only signal that matters here. (`gdb`-attach with conditional breakpoints on `startWasmTrap` made the worker thread crash under signal-delivery delay; the fprintf approach is the one that works.) Companion VR/GPR/FPR/JIT-byte dumps live in `js/src/wasm/WasmSignalHandlers.cpp` (`[lc1-vr] [lc1-gpr] [lc1-fpr] [lc1-bytes] [lc1-tid]` lines, all atomic via single `write()`).
 
-   **Trap-kind distribution from 2026-05-05 first capture (1108 events total):**
-   - kind=11: 1016 events (routine — wasm null-checks / dead-code unreachables)
-   - kind=14: 91 events (recurring after the OOB — recovery cascade)
-   - **kind=4: 1 event** (the actual bug; in subsequent runs always exactly one per page lifecycle)
+   **`bytecode_off` interpretation.** `[lc1-trap] kind=4 ... bytecode_off=N` is the **module-relative** wasm-bytecode offset, not function-relative. To find the containing function, awk-scan a wasm disassembly for the largest function header at offset ≤ N. 142725 = 0x22D85 → func[212]; 118966 = 0x1D0B6 → func[210].
 
-   Because there are 1100+ traps for every one OOB, **gdb-attach with breakpoints on `startWasmTrap` is unworkable** without a conditional-breakpoint filter — but conditional breakpoints made the worker thread crash under signal-delivery delay. Use the fprintf approach instead.
+   **Frontier hypotheses (next probes).**
+   1. **P9 dependent-instruction pipeline interaction.** The Ion code chains `xvcvspsxws → xxland → ... 300+ insns ... → vmuluwm` reading the trunc_sat output. P9 has 8-stage VSU pipelines with µarch-specific dependency-tracking that may behave differently from P10's redesigned VSU. Targeted probe: emit a self-contained PPC64 routine that mimics the exact Ion scheduling around the multiply chain (preserved in `artifacts/lc-trap-func212-disasm-2026-05-05.txt`, gitignored), run on bare P9 silicon, see if it reproduces standalone. If yes → silicon errata or scheduling workaround in JIT. If no → live wasm context contributes additional state (TLB, dispatch slot pressure, branch prediction).
+   2. **Ion regalloc / spill-slot ordering.** Even though the static disasm shows no reload of the relevant VR between trunc_sat and multiply, the BacktrackingAllocator's spill resolution might emit a slot that aliases another concurrent v128 use across a basic-block boundary the disasm doesn't reach. Targeted probe: instrument `BacktrackingAllocator` to dump every spill-slot assignment for v128 regs in the trapping function, cross-correlate with the snap dump.
+   3. **P10-built binary on P9 silicon.** P9 ships GCC 16.1.1; P10 ships GCC 14.3.1. To factor out compiler-version effects, transfer the P10-built `obj-ff-ppc64-bfd-p9flags/dist/bin/` to P9 and run repro on it. If still reproduces on P9 silicon → C++ codegen environment is irrelevant; if not → GCC version is a real variable.
 
-   **Live-page instrumentation also exists.** Tampermonkey userscript `lc1-debug-hook.user.js` (top of tree, matches `https://grantkot.com/lc1/*`) decodes the X/Y/Z f32 inputs at `simPtr+64..84` + the X*18+Y+Z*324 formula. Useful but **its reported wasm-function index can be misleading** — trust the runtime trap log over the userscript stack. Delete the userscript when the bug is fixed.
-
-   **VR-state-at-trap captured 2026-05-05** via a second instrumentation patch in `WasmTrapHandler` (`js/src/wasm/WasmSignalHandlers.cpp`) that dumps VRs from `ucontext->uc_mcontext.v_regs->vrregs[N]` to stderr alongside the existing `[lc1-trap]` line. **The OOB is delivered via SIGSEGV (sig=11), not SIGTRAP** — huge-memory guard-page fault on the v128.load. (The 1100+ SIGTRAPs in the prior log were unrelated wasm null/unreachable checks.)
-
-   **Captured VRs at func[212] OOB (PC 0x16ec88de50a4, JIT block-B regalloc):**
-
-   | Reg | Lane 0 | Lane 1 | Lane 2 | Lane 3 | Notes |
-   |---|---|---|---|---|---|
-   | vr1 | **0xEE000000** | **0xFFFFFFF7 (-9)** | 5 | 7 | X*18+Y; lanes 0/1 corrupt |
-   | vr2 | 0x559C7BCC | 0x4085CAFC | 0x2B701C71 | 0x165AAFA3 | Z*324 (?); all 4 lanes look like float bits |
-   | vr16 | 1134223372 | 1082510067 | 728806897 | 375103715 | total = vr1+vr2 (arithmetic verified ✓) |
-   | vr3 | 1 | 0 | 2 | 0 | sensible Z coords |
-   | vr7 | 8 | 10 | 11 | 1 | sensible Y coords |
-   | vr8 | 0 | 9 | 5 | 7 | sensible Y/Z |
-
-   **Conclusions:**
-   - The arithmetic chain (vmuluwm, vadduwm) is **correct** — `vr16[i] = vr1[i] + vr2[i] (mod 2^32)` for all lanes. So the multiply+add is clean.
-   - **Per-lane corruption** in vr1: lanes 2 and 3 are sensible small grid coords (5, 7); lanes 0 and 1 are bogus (`0xEE000000`, `-9`). Half-and-half.
-   - vr1 lane 0 (`0xEE000000`) interpreted as float ≈ `-2^93`. This is what an unclamped huge negative float would look like AFTER `xvcvspsxws` truncation if the saturation didn't kick in — but `xvcvspsxws` should saturate to `INT32_MIN = 0x80000000`, not `0xEE000000`. So either the input to trunc_sat is itself bogus, or there's a per-lane data-flow issue.
-   - The fact that vr1 has **half-correct, half-corrupt lanes** (and vr2 looks like float bits in all lanes, despite being supposed to be Z*324 i32x4) points to a wasm op upstream that doesn't fully convert f32x4→i32x4, or that produces wrong shuffle indices.
-
-   **JIT disasm at trap site captured 2026-05-05** (`artifacts/lc-trap-func212-disasm-2026-05-05.txt`, gitignored) by attaching gdb to the live content process post-OOB and `x/2000i $PC-6000`. 2086 lines of real Ion-compiled func[212] code. Shows the trap-site multiply chain unambiguously:
-
-   ```
-   0x328e49ed49ac:  xvcvspsxws vs37, vs42       ; v5 (Z) = trunc_sat(v10)
-   0x328e49ed49b0:  xxland     vs37, vs37, vs32 ; NaN-mask
-   0x328e49ed4afc:  xvcvspsxws vs38, vs35       ; v6 (X) = trunc_sat(v3)
-   0x328e49ed4b00:  xxland     vs38, vs38, vs32
-   0x328e49ed4b78:  xvcvspsxws vs40, vs33       ; v8 (Y) = trunc_sat(v1)
-   0x328e49ed4b7c:  xxland     vs40, vs40, vs32
-   ... (335+ instructions, NO writes to vs37/vs38/vs40 in this gap) ...
-   0x328e49ed503c:  lxvx       vs33, 0, r16     ; load const 18 into v1
-   0x328e49ed5040:  vmuluwm    v1, v6, v1       ; X*18
-   0x328e49ed5044:  vadduwm    v1, v1, v8       ; +Y
-   0x328e49ed5050:  lxvx       vs34, 0, r16     ; load const 324 into v2
-   0x328e49ed5054:  vmuluwm    v2, v5, v2       ; Z*324
-   0x328e49ed5058:  vadduwm    v16, v1, v2      ; total
-   0x328e49ed505c:  mfvsrld    r4, vs48         ; lane 0 → r4
-   0x328e49ed5078:  addi       r11, r11, 304
-   0x328e49ed50a4:  lxvx       vs33, r24, r11   ; ← TRAP (kind=4 OutOfBounds)
-   ```
-
-   **Static codegen is correct.** Between trunc_sat completion (0x4b7c) and multiply use (0x5040), there are NO writes to vs37/vs38/vs40 (verified by grep). The trunc_sat-output values should be preserved into the multiply. Yet runtime VR contents at trap show vr1 lane 0 = 0xEE000000, which mathematically cannot be produced by `X * 18 + Y` for any X in [0, 17] (= valid trunc_sat output for the input float lanes). **The corruption happens at runtime in a way the static instruction-stream audit cannot see.** Possible causes:
-   1. **Spill-slot aliasing** — Mozilla's regalloc may have spilled v6 to a stack slot N and a different SSA value to slot N too, with the multiply reloading the wrong one. But our disasm shows NO `lxvx vs38, r1, r11` in the gap — v6 isn't reloaded between trunc_sat and multiply, it stays in register.
-   2. ~~**Signal-handler or context-switch VR clobber via VRSAVE**~~ — ruled out 2026-05-05 by `probe_vrsave_p9.c` (top of tree, transient). Initial VRSAVE on this Fedora 44 / PPC64LE is `0xffffffff`. Phase A (default VRSAVE) and Phase B (VRSAVE=0) both PASS — VRs are preserved across `sched_yield + usleep` cycles regardless of VRSAVE. **PPC64LE Linux saves all VRs unconditionally on context switch.**
-   3. **Some Ion-emitted instruction we're misinterpreting** in the disasm — gdb's PowerPC disassembler may show wrong operands for some encodings.
-   4. ~~**Reading wrong register state from ucontext**~~ — ruled out 2026-05-05. Extended `[lc1-vr]` patch to also dump key GPRs (r1/r4/r11/r24). Captured GPRs are sane and consistent across traps: `r24 = 0x7ff63ab30000` (wasm linear memory base, stable), `r1 = sp` matches `[lc1-trap]`'s sp, `r11 = r4 + 0x130` matches the `addi r11, r11, 304` in the codegen. ucontext reads ARE reliable.
-
-   **The bug is genuinely in runtime register state vs. static disasm prediction.** Math at trap matches the captured values exactly:
-   - `vr6 (X) = {0xFF000000, 0xFFFFFFFF, 0, 0}`
-   - `vr8 (Y) = {0, 9, 5, 7}`
-   - vr1 (post-multiply, pre-add Y) = vr6 * 18 (mod 2^32) = `{0xEE000000, 0xFFFFFFEE, 0, 0}`
-   - vr1 (post-add Y) = `{0xEE000000, 0xFFFFFFF7, 5, 7}` ✓ matches captured
-
-   The captured trunc_sat OUTPUT (`vr6` = X coord) has lane 0 = `0xFF000000 = -16M (signed)`. Per wasm spec + our probe, no float input can produce that value through the `pmax(x, 0) → pmin(_, hi) → trunc_sat` chain visible in the static disasm — the chain is supposed to clamp to `[0, hi]`, giving non-negative outputs. Yet runtime output IS negative.
-
-   ~~**Strongest remaining hypothesis: gdb's PowerPC disassembler is misinterpreting an instruction in the chain.**~~ — ruled out 2026-05-05 by extending the WasmTrapHandler patch to dump raw 4-byte JIT instruction words around the trap PC (`[lc1-bytes]` lines, atomic via single `write()`). Verified via `objdump -D -b binary -m powerpc:common64 -EL -M altivec,vsx`: **bytes match gdb's disasm exactly** for every instruction in the chain. The actual JIT-emitted code at the trunc_sat is `0x52a063f0` = `xvcvspsxws vs37, vs42`, the pmax is `xxsel vs42, vs33, vs42, vs32`, the pmin is `xxsel vs42, vs37, vs42, vs32`, the multiply is `vmuluwm v2, v5, v2`. No misinterpretation.
-
-   ~~**Misreading mcontext->v_regs index**~~ — ruled out 2026-05-05 by extending the dump to also read `vrregs[0]` and `vrregs[4]`/`vrregs[9]`/`vrregs[10]`. `vrregs[0]` correctly shows a `vperm` shuffle-byte pattern (since v0 is the vperm control register, persistently loaded by lxvx for shuffles). `vrregs[N]` index correctly maps to VR_N.
-
-   **All hypotheses about the static instruction stream and the reading mechanism have been exhausted.** Static codegen is provably correct, byte-by-byte, with no instruction writing vs37 between the trunc_sat (offset 0x114 in the captured 2KB window) and the multiply (offset 0x7bc, just before the trap PC). Yet runtime captured vr5 = `{0x10111213, 0x0C0D0E0F, 0x08090A0B, 0x04050607}` (a `vperm` shuffle-byte pattern), NOT the Z trunc_sat output we statically derive.
-
-   ~~The mismatch is currently inexplicable from static analysis.~~ — investigation 2026-05-06: previous PC analysis was on a *different* trap site than the actual reproducer hits. The earlier bytecode_off=142725 was guessed by structural similarity; the live trap delivers different PCs across runs (ASLR + hot wasm function reselection), and the trap PC sits at the **start of a basic block** reached by branches past padding/poison — not in the middle of the trunc_sat→pmax→multiply chain. Static analysis from the wrong starting point predicted nothing useful.
-
-   Frontier hypotheses, status:
-   1. **Silicon errata** — not yet falsified, but probes (`probe_trunc_sat_p9.c`, `probe_vrsave_p9.c`) show no anomaly on isolated sequences.
-   2. ~~**JIT-tier patching mid-execution**~~ — RULED OUT 2026-05-06 by `Lc1RecordSnapshot` hook in `CodeSource::copyAndLink` after `StaticallyLink`. Compared snapshot vs live across 47k snap dumps, **0 diffs**. JIT bytes are stable from finalize to trap.
-   3. **Speculative execution side-effect not flushed** — speculative — no targeted probe yet.
-   4. ~~**Wrong thread's mcontext**~~ — RULED OUT 2026-05-06 by `[lc1-tid]` line dumping `gettid()` + `pthread_self()` + `si_code` + `si_addr`. The OOB trap consistently lands on a single worker tid; `si_addr - r24` always matches one of the 32 GPRs (e.g. `r11` in the latest run); `si_code=2` (SEGV_ACCERR) confirms guard-page idiom.
-
-   **Concrete trap analysis (2026-05-06, pc=0x73442c250a4, bytecode_off=142725):** The trap is `lxvx vs33, r24, r11` where `r11=0x415a9620` (massive offset). Tracing back via the on-snapshot dump, r11 derives from `(v16.lane0 << 4) + r20 + 0x130`, where `v16 = (v6 * 18) + v8 + (v5 * 324)`. Runtime VRs at trap:
-   - `vr5 = {0x10111213, 0x0c0d0e0f, 0x08090a0b, 0x04050607}` — **a vperm shuffle-control pattern, not the Z coord the JIT expects**.
-   - The `vmuluwm v2, v5, v2` produces lane0 = `0x10111213 * 324 mod 2^32 = 1436213260 = 0x559F0C0C`, exactly matching the captured `vr2.lane0`. So the *math is correct* — v5's *value* is wrong.
-   - vr5 is set ONLY at offsets 0x100 (`vperm v5, v10, v10, v0`), 0x26c (`xvcvspsxws`), 0x270 (`xxland`) in the entire 0..0x914 window. After 0x270, no writes. So at use, vr5 should equal the trunc_sat output — but it doesn't.
-   - Reverse-computing: for `vperm v5, v10, v10, v0` to produce the observed vr5 with the observed v0, **v10 at offset 0x100 must have held sequential bytes [0x04, 0x05, ..., 0x13] in BE order** (= LE lanes `{0x10111213, 0x0c0d0e0f, 0x08090a0b, 0x04050607}`). That's a **vperm-control table**, NOT a wasm v128 argument.
-
-   **Working hypothesis (5):** Ion regalloc has a Simd128 register-namespace confusion. Per `Architecture-ppc64.h:439-448`, Simd128 FloatRegisters get encoding+32 (so `f10` with kind=Simd128 → VR10 = VSR42), while FPR-kind Float ones stay at the raw encoding. If any path uses the raw encoding without the kind-aware shift, FPR `f10` (= VSR10) and VR `v10` (= VSR42) collide — the JIT writes a shuffle-table to "f10" thinking it's the FPR namespace, but reads it back as "v10" in the VR namespace, picking up an unrelated value.
-
-   Next probe: instrument the wasm-Ion v128 codegen to record (at compile time) every Simd128 destination encoding and dump it alongside the snapshot, so we can correlate "regalloc said register X" with "actual instruction encoded as VSR Y" at every v128-write site. Or, simpler: add a prologue `stxvx` of every wasm Simd128 incoming-arg register to the stack, then dump the stack bytes at trap to see what each arg actually held at function entry.
-
-   **Trunc_sat AND pmax+pmin chain both ruled out 2026-05-05** via inline-asm probe `probe_trunc_sat_p9.c` (top of tree, transient). Built `gcc -mcpu=power9` and exercises both:
-   1. The exact Firefox-emitted trunc_sat sequence (`xvcmpeqsp scratch, src, src; xvcvspsxws dest, src; xxland dest, dest, scratch`) on 12 input patterns including subnormals/NaN/±inf/`0xEE000000` reinterpret. **All 12 pass.**
-   2. The full clamp chain (`pmax(x, lo) → pmin(_, hi) → trunc_sat`) using the actual `pseudoMaxFloat32x4`/`pseudoMinFloat32x4` instruction sequences (`xvcmpgtsp + xxsel`) on the userscript-captured replay-seed subnormals, NaN-mix, huge-positive/huge-negative, and lc1-like mixed lanes. **All correct results.**
-
-   Notably, `0xEE000000` reinterpreted as float (= -9.9e27) correctly saturates to `INT32_MIN = 0x80000000`. **But the captured vr1 lane 0 was `0xEE000000`, NOT `0x80000000`** — so the value never went through any part of the upstream wasm chain that produces it. The wasm-spec result of `pmax(x, 0) → pmin(_, 17) → trunc_sat` for ANY float input is bounded in `[0, 17]` (or 0 for NaN). 0xEE000000 = 3.99e9 = WAY outside [0, 17] regardless of input.
-
-   **The bug is therefore an Ion dataflow / regalloc routing error**, not a silicon quirk. The multiply's lhs register receives raw float bits (or otherwise pre-trunc-sat data) for some lanes, while other lanes get correctly-trunc-sat'd ints. This is consistent with the half-and-half lane corruption (lanes 0/1 bogus, 2/3 sensible).
-
-   **Hypothesis class — partial-vector regalloc overlap:** Ion's register allocator may route two different v128 SSA values to the same physical VR with overlapping lifetimes. The LIR audit didn't catch it because the LIR is correct at the SSA level — it's the *physical-register assignment* that fails, possibly because the allocator treats some v128 ops as scalar-per-lane and assigns lane subsets independently. PPC64-specific suspect: ops emitted as scalar-per-lane (mfvsrd + bitfield + mtvsrd patterns) where some lanes write through mfvsrd and others don't, leaving stale upper lanes.
-
-   **Next step:** trace the dataflow of the X-coord v128 *upstream* of the multiply. Add a second instrumentation point — either (a) a JIT-emitted store-after-trunc-sat that records the v128 to a global, then read it at the trap, or (b) a parsed wasm-baseline run side-by-side with Ion under the same inputs to see where they diverge first. The shell harness can't repro, but the live page can. **Don't waste time on more silicon-quirk hypotheses — the probe rules them out.**
-
-   **Don't repeat:** trusting userscript-reported wasm-function index alone — it's the JS-error stack format, which can show func[210] when the runtime trap is in func[212] (or vice-versa). Cross-check against the trap log's `bytecode_off` whenever they disagree.
-
-   **`bytecode_off` interpretation note**: `[lc1-trap] kind=4 ... bytecode_off=N` where N is the **module-relative** wasm-bytecode offset, not function-relative. To find the containing function, awk-scan `/tmp/lc-disasm.txt` for the largest function header at offset ≤ N. 142725 = 0x22D85 → func[212]; 118966 = 0x1D0B6 → func[210]. Both are the closing `v128.load 4 304` of an X*18+Y+Z*324 chain.
+   **Don't repeat.**
+   - Trusting the userscript-reported wasm-function index alone — cross-check against the trap log's `bytecode_off`.
+   - More silicon-quirk-isolated probes — `probe_trunc_sat_p9.c` / `probe_vrsave_p9.c` already showed isolated sequences run correctly on P9. The bug requires the full Ion context, not isolated instruction sequences.
 
 ### External (non-JIT) issues affecting PPC64
 
