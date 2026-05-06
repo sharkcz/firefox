@@ -970,18 +970,26 @@ static void WasmTrapHandler(int signum, siginfo_t* info, void* context) {
     }
     auto* vr = uc->uc_mcontext.v_regs;
     if (vr) {
-      // Print VRs of interest for the X*18+Y+Z*324 idiom.
       auto dump_vr = [&](int n) {
         unsigned int* v = vr->vrregs[n];
         fprintf(stderr,
                 "[lc1-vr] sig=%d pc=0x%lx vr%d={%u, %u, %u, %u}\n",
                 signum, pc, n, v[0], v[1], v[2], v[3]);
       };
-      // Read vr0 too — it's persistently the vperm control register, so
-      // it should always show a sequential shuffle-byte pattern at trap.
-      // If vrregs[0] ISN'T a shuffle pattern, mcontext indexing is wrong.
-      for (int n : {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 16, 18}) {
+      for (int n = 0; n < 32; n++) {
         dump_vr(n);
+      }
+    }
+    // Dump FPRs (= lower 64 bits of VSR0..31). If a JIT encoding mistake
+    // made trunc_sat write to vs5 (FPR5) instead of vs37 (VR5), the
+    // trunc_sat output's lower-64 bits would land here.
+    {
+      const double* fpr = uc->uc_mcontext.fp_regs;
+      for (int n = 0; n < 32; n++) {
+        uint64_t bits;
+        memcpy(&bits, &fpr[n], 8);
+        fprintf(stderr, "[lc1-fpr] sig=%d pc=0x%lx fpr%d=0x%016lx\n",
+                signum, pc, n, (unsigned long)bits);
       }
     }
   }

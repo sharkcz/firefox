@@ -18,6 +18,7 @@ set -u
 ITERS="${1:-100}"
 TIMEOUT="${2:-30}"
 OUT="${3:-/tmp/lc-multi.log}"
+STOP_ON_HIT="${4:-0}"  # 1 = break on first kind=4 hit
 URL="https://grantkot.com/lc1/"
 FIREFOX="obj-ff-ppc64/dist/bin/firefox"
 
@@ -62,9 +63,15 @@ for i in $(seq 1 "$ITERS"); do
         grep -E "\\[lc1-tid\\] sig=11 ${pc} " "$RAW" | head -1 || true
         grep -E "\\[lc1-gpr\\] sig=11 ${pc} " "$RAW" | head -1 || true
         grep -E "\\[lc1-vr\\] sig=11 ${pc} " "$RAW" || true
+        grep -E "\\[lc1-fpr\\] sig=11 ${pc} " "$RAW" || true
       done
     } >> "$OUT"
     echo "[iter $i] HIT (total hits: $HITS)" >&2
+    if [[ "$STOP_ON_HIT" = "1" ]]; then
+      echo "[stop_on_hit=1] breaking after first hit" >&2
+      rm -f "$RAW"
+      break
+    fi
   else
     echo "[iter $i] miss" >&2
   fi
