@@ -923,8 +923,13 @@ static void WasmTrapHandler(int signum, siginfo_t* info, void* context) {
       const Lc1Range* r = Lc1FindRange((uintptr_t)pc);
       if (r) {
         size_t pcOff = (uintptr_t)pc - r->start;
-        size_t winBack = pcOff > 8192 ? 8192 : pcOff;
-        size_t winFwd  = (r->length - pcOff) > 16 ? 16 : (r->length - pcOff);
+        // Full block only for SIGSEGV (the OOB trap we care about). For
+        // SIGTRAP / sig=5 (CheckInterrupt etc.) keep a small window —
+        // those fire 1000s of times per run and would flood stderr.
+        bool isOob = (signum == SIGSEGV);
+        size_t winBack = isOob ? pcOff : (pcOff > 8192 ? 8192 : pcOff);
+        size_t winFwd  = isOob ? (r->length - pcOff)
+                              : ((r->length - pcOff) > 16 ? 16 : (r->length - pcOff));
         const uint8_t* snapBase = r->bytes + pcOff - winBack;
         const uint8_t* liveBase = (const uint8_t*)pc - winBack;
         size_t totalWords = (winBack + winFwd) / 4;
@@ -959,6 +964,22 @@ static void WasmTrapHandler(int signum, siginfo_t* info, void* context) {
                              (unsigned long)((i * 4) - winBack),
                              snap_w, live_w);
             ssize_t wr = write(2, dbuf, n); (void)wr;
+          }
+        }
+        if (isOob) {
+          // Targeted search: find every offset in the block where the
+          // 16-byte sequence matching vr5's observed value at trap appears.
+          const uint8_t needle[16] = {0x13, 0x12, 0x11, 0x10, 0x0F, 0x0E, 0x0D,
+                                      0x0C, 0x0B, 0x0A, 0x09, 0x08, 0x07, 0x06,
+                                      0x05, 0x04};
+          for (size_t i = 0; i + 16 <= r->length; i++) {
+            if (memcmp(r->bytes + i, needle, 16) == 0) {
+              char fbuf[128];
+              int fn = snprintf(fbuf, sizeof(fbuf),
+                                "[lc1-find] sig=%d pc=0x%lx vr5pattern@+0x%lx\n",
+                                signum, pc, (unsigned long)i);
+              ssize_t fr = write(2, fbuf, fn); (void)fr;
+            }
           }
         }
       } else {
