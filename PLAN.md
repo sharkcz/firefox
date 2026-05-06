@@ -167,13 +167,23 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
 
    **All hypotheses about the static instruction stream and the reading mechanism have been exhausted.** Static codegen is provably correct, byte-by-byte, with no instruction writing vs37 between the trunc_sat (offset 0x114 in the captured 2KB window) and the multiply (offset 0x7bc, just before the trap PC). Yet runtime captured vr5 = `{0x10111213, 0x0C0D0E0F, 0x08090A0B, 0x04050607}` (a `vperm` shuffle-byte pattern), NOT the Z trunc_sat output we statically derive.
 
-   The mismatch is currently inexplicable from static analysis. Remaining frontier hypotheses (all hard to test):
-   1. **Silicon errata** — POWER9 has a quirk where some specific instruction sequence fails to write a VR correctly under specific micro-arch conditions (e.g., contention with another thread's VSU pipe).
-   2. **JIT-tier patching mid-execution** — Mozilla's wasm runtime may patch the JIT code in-flight (e.g., for tier-up to a more-optimized variant). If the disasm is captured AFTER patching but the bug fired BEFORE, our static view doesn't match what executed.
-   3. **Speculative execution side-effect not flushed** — vs37 could have been speculatively written by another thread's code path that briefly aliased the same physical register, then restored — but the kernel's signal-context capture caught the speculative state instead of the architectural state.
-   4. **A different worker thread's mcontext** — if the kernel's signal delivery somehow returned the wrong thread's saved VRs in the ucontext.
+   ~~The mismatch is currently inexplicable from static analysis.~~ — investigation 2026-05-06: previous PC analysis was on a *different* trap site than the actual reproducer hits. The earlier bytecode_off=142725 was guessed by structural similarity; the live trap delivers different PCs across runs (ASLR + hot wasm function reselection), and the trap PC sits at the **start of a basic block** reached by branches past padding/poison — not in the middle of the trunc_sat→pmax→multiply chain. Static analysis from the wrong starting point predicted nothing useful.
 
-   Hypothesis #2 is probably the most testable next: dump a *snapshot* of the JIT bytes ONCE at function-compile time (not on every trap), then compare against the bytes captured at trap. If they differ, the JIT was patched.
+   Frontier hypotheses, status:
+   1. **Silicon errata** — not yet falsified, but probes (`probe_trunc_sat_p9.c`, `probe_vrsave_p9.c`) show no anomaly on isolated sequences.
+   2. ~~**JIT-tier patching mid-execution**~~ — RULED OUT 2026-05-06 by `Lc1RecordSnapshot` hook in `CodeSource::copyAndLink` after `StaticallyLink`. Compared snapshot vs live across 47k snap dumps, **0 diffs**. JIT bytes are stable from finalize to trap.
+   3. **Speculative execution side-effect not flushed** — speculative — no targeted probe yet.
+   4. ~~**Wrong thread's mcontext**~~ — RULED OUT 2026-05-06 by `[lc1-tid]` line dumping `gettid()` + `pthread_self()` + `si_code` + `si_addr`. The OOB trap consistently lands on a single worker tid; `si_addr - r24` always matches one of the 32 GPRs (e.g. `r11` in the latest run); `si_code=2` (SEGV_ACCERR) confirms guard-page idiom.
+
+   **Concrete trap analysis (2026-05-06, pc=0x73442c250a4, bytecode_off=142725):** The trap is `lxvx vs33, r24, r11` where `r11=0x415a9620` (massive offset). Tracing back via the on-snapshot dump, r11 derives from `(v16.lane0 << 4) + r20 + 0x130`, where `v16 = (v6 * 18) + v8 + (v5 * 324)`. Runtime VRs at trap:
+   - `vr5 = {0x10111213, 0x0c0d0e0f, 0x08090a0b, 0x04050607}` — **a vperm shuffle-control pattern, not the Z coord the JIT expects**.
+   - The `vmuluwm v2, v5, v2` produces lane0 = `0x10111213 * 324 mod 2^32 = 1436213260 = 0x559F0C0C`, exactly matching the captured `vr2.lane0`. So the *math is correct* — v5's *value* is wrong.
+   - vr5 is set ONLY at offsets 0x100 (`vperm v5, v10, v10, v0`), 0x26c (`xvcvspsxws`), 0x270 (`xxland`) in the entire 0..0x914 window. After 0x270, no writes. So at use, vr5 should equal the trunc_sat output — but it doesn't.
+   - Reverse-computing: for `vperm v5, v10, v10, v0` to produce the observed vr5 with the observed v0, **v10 at offset 0x100 must have held sequential bytes [0x04, 0x05, ..., 0x13] in BE order** (= LE lanes `{0x10111213, 0x0c0d0e0f, 0x08090a0b, 0x04050607}`). That's a **vperm-control table**, NOT a wasm v128 argument.
+
+   **Working hypothesis (5):** Ion regalloc has a Simd128 register-namespace confusion. Per `Architecture-ppc64.h:439-448`, Simd128 FloatRegisters get encoding+32 (so `f10` with kind=Simd128 → VR10 = VSR42), while FPR-kind Float ones stay at the raw encoding. If any path uses the raw encoding without the kind-aware shift, FPR `f10` (= VSR10) and VR `v10` (= VSR42) collide — the JIT writes a shuffle-table to "f10" thinking it's the FPR namespace, but reads it back as "v10" in the VR namespace, picking up an unrelated value.
+
+   Next probe: instrument the wasm-Ion v128 codegen to record (at compile time) every Simd128 destination encoding and dump it alongside the snapshot, so we can correlate "regalloc said register X" with "actual instruction encoded as VSR Y" at every v128-write site. Or, simpler: add a prologue `stxvx` of every wasm Simd128 incoming-arg register to the stack, then dump the stack bytes at trap to see what each arg actually held at function entry.
 
    **Trunc_sat AND pmax+pmin chain both ruled out 2026-05-05** via inline-asm probe `probe_trunc_sat_p9.c` (top of tree, transient). Built `gcc -mcpu=power9` and exercises both:
    1. The exact Firefox-emitted trunc_sat sequence (`xvcmpeqsp scratch, src, src; xvcvspsxws dest, src; xxland dest, dest, scratch`) on 12 input patterns including subnormals/NaN/±inf/`0xEE000000` reinterpret. **All 12 pass.**
