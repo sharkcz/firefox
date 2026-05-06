@@ -96,8 +96,13 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
    | P10 | power10 | FORCE_POWER9 | BFD | 0/50 | 0% |
    | P10 | power10 | FORCE_POWER8 | BFD | 0/50 | 0% |
    | P10 | power9 | P10 native | BFD | 0/29 (stopped early) | 0% |
+   | **P9 silicon, P10-built binary** (GCC 14.3.1, mcpu=power9, BFD) | — | P9 native | BFD | **4/10 (stopped early)** | **40%** |
+
+   The last row is the decisive one: take the binary built on the P10 box (GCC 14.3.1, `obj-ff-ppc64-bfd-p9flags`, packaged via `./mach package` to dereference symlinks) and run it on P9 silicon. It reproduces at the same rate as the P9-native build — so neither GCC version, BFD-vs-LLD, nor C++ codegen environment is the cause. The binary is identical-equivalent across both boxes; only the silicon differs.
 
    **What this rules out:**
+   - **GCC version (14.3.1 vs 16.1.1)** — same binary, same rate on P9. C++ codegen quality and any GCC 16 regression suspicion are out.
+   - **Build host environment** — Fedora differs between P9 and P10 boxes; the binary cross-runs successfully.
    - **JIT codegen tier** — FORCE_POWER8 hits at the same ~30% rate on P9, so the P9-vs-P8 codegen differences (addpcis pool loads, mtvsrws, etc.) aren't the trigger.
    - **Linker (LLD vs BFD)** — both reproduce on P9 at statistically equivalent rates; rules out the LLD `R_PPC64_TOC16_HA` bug (`project_p10_lld_toc_ha_bug.md`) as a cause.
    - **Wasm baseline / runtime helpers / wasm spec** — baseline-only run clean across 100 iterations.
@@ -106,7 +111,7 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
    - **JIT-tier patching mid-execution** — `Lc1RecordSnapshot` hook in `CodeSource::copyAndLink` compared snapshot-vs-live across 47k dumps, 0 diffs. JIT bytes are stable from finalize to trap.
    - **Wrong thread's mcontext** — `[lc1-tid]` line dumping `gettid()`/`pthread_self()`/`si_code`/`si_addr` confirms the trap lands on the right worker, with `si_code=2` (SEGV_ACCERR) and `si_addr - r24` matching one of the 32 GPRs.
 
-   **What it points to.** P10 silicon executes the same Ion-emitted code correctly across every codegen variant. P9 silicon does not. This is consistent with a P9-µarch sensitivity in the JIT-emitted instruction sequence — most likely a subtle pipeline / dependency-tracking interaction that yields wrong register contents intermittently for this specific chain. Isolated probes of the constituent sequences run clean on P9, so the bug requires the full Ion-emitted context (specific scheduling, specific neighbouring instructions, real wasm linear memory + guard pages) to manifest.
+   **What it points to.** Conclusion is now firm: **the bug is P9-silicon-specific.** The same binary executes correctly on P10 and incorrectly ~30% of the time on P9. Consistent with a P9-µarch sensitivity in the Ion-emitted instruction sequence — most likely a subtle pipeline / dependency-tracking interaction that yields wrong register contents intermittently for this specific chain. Isolated probes of the constituent sequences run clean on P9, so the bug requires the full Ion-emitted context (specific scheduling, specific neighbouring instructions, real wasm linear memory + guard pages) to manifest.
 
    **Repro infrastructure (top of tree, transient — delete with the rest of `[lc1-*]` instrumentation when fixed).**
    - `repro_lc1.sh [iters=100] [timeout=30] [out]` — Firefox loop on `https://grantkot.com/lc1/` over the user's existing X/XWayland display, captures every `kind=4` (wasm OOB) trap with VR/GPR/FPR dumps. Set `DISPLAY=:0 XAUTHORITY=/run/user/1000/.mutter-Xwaylandauth.*` (P9) or `DISPLAY=:10 XAUTHORITY=/home/fedora/.Xauthority` (P10 via xrdp).
@@ -127,7 +132,7 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
    **Frontier hypotheses (next probes).**
    1. **P9 dependent-instruction pipeline interaction.** The Ion code chains `xvcvspsxws → xxland → ... 300+ insns ... → vmuluwm` reading the trunc_sat output. P9 has 8-stage VSU pipelines with µarch-specific dependency-tracking that may behave differently from P10's redesigned VSU. Targeted probe: emit a self-contained PPC64 routine that mimics the exact Ion scheduling around the multiply chain (preserved in `artifacts/lc-trap-func212-disasm-2026-05-05.txt`, gitignored), run on bare P9 silicon, see if it reproduces standalone. If yes → silicon errata or scheduling workaround in JIT. If no → live wasm context contributes additional state (TLB, dispatch slot pressure, branch prediction).
    2. **Ion regalloc / spill-slot ordering.** Even though the static disasm shows no reload of the relevant VR between trunc_sat and multiply, the BacktrackingAllocator's spill resolution might emit a slot that aliases another concurrent v128 use across a basic-block boundary the disasm doesn't reach. Targeted probe: instrument `BacktrackingAllocator` to dump every spill-slot assignment for v128 regs in the trapping function, cross-correlate with the snap dump.
-   3. **P10-built binary on P9 silicon.** P9 ships GCC 16.1.1; P10 ships GCC 14.3.1. To factor out compiler-version effects, transfer the P10-built `obj-ff-ppc64-bfd-p9flags/dist/bin/` to P9 and run repro on it. If still reproduces on P9 silicon → C++ codegen environment is irrelevant; if not → GCC version is a real variable.
+   3. **Search for a known POWER9 errata** matching the symptom (a long dependency chain across `xvcvspsxws → ... → vmuluwm` losing the destination operand intermittently). If one exists, the workaround is to insert a serializing instruction (e.g. `isync`, `sync`, or a register-rename-breaker) between trunc_sat and the multiply use in the JIT-emitted code.
 
    **Don't repeat.**
    - Trusting the userscript-reported wasm-function index alone — cross-check against the trap log's `bytecode_off`.
