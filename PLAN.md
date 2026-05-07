@@ -73,33 +73,14 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
 3. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
 4. **POWER9 vector FP16 paths** — scalar `xscvdphp`/`xscvhpdp` shipped (commit `771f4502ccdd`); vector `xvcvsphp`/`xvcvhpsp` still unused. Wasm SIMD has no FP16 ops today; revisit if/when the spec adds them.
 5. **lc.wasm Ion miscompile (grantkot.com/lc1) — P9-silicon-specific.** Tracking on `fix-lc-ppower9` branch with full investigation history, instrumentation patches, repro scripts, captured artifacts, and cross-silicon test matrix. Bug only reproduces on real P9 silicon (not P10). Same binary clean on P10. Not GCC/linker/mcpu/JIT-codegen-tier related; not a compile-time constant; six JIT-side barriers/rename-refresh interventions all ineffective. Working hypothesis: a subtle P9 µarch interaction in the Ion-emitted instruction chain that survives serializing barriers.
-6. **`--asmjs` SIGTRAP regression after upstream merge (HEAD `d1eb39c2c56c`).** Post-merge clean ppc64 + clobber-rebuilt obj-sm-{dbgopt,release} fails ~1240 wasm/asm.js/debug/ion tests in the verification matrix on both P9 and P10 with identical pattern. Same failure on both silicon tiers — not silicon-specific. Manual reproduce: `js --asmjs -p jit-test/lib/prologue.js -f asm.js/testCall.js` SIGTRAPs (exit 133) on both dbgopt and release builds. Not an XDR issue (still fails with `--no-xdr`).
-
-   **Trap site** (from `coredumpctl info` on a fresh release-build core): JIT-emitted code at the boundary between two functions, hits the `xs_trap` filler from `Assembler::haltingAlign(int alignment)`:
-   ```
-   0x...d38: ld r31,0(r1)   ; epilogue
-   0x...d3c: mtlr r0
-   0x...d40: addi r1,r1,16
-   0x...d44: blr             ; function return
-   0x...d48: trap            ; ← PC here (haltingAlign filler)
-   0x...d4c: trap
-   0x...d50: b 0x...d00      ; back to function entry of next callable
-   ```
-   The trap fires AFTER a function epilogue's `blr` returned. The PC ends up in the inter-function `xs_trap` padding region, suggesting an indirect call dispatch (function table, vtable, regtbl) jumped to the wrong address — landing 4 bytes past the function epilogue instead of at the function entry.
-
-   **Bisect range.** Pre-merge HEAD `76848a658cac` (earlier ppc64 merge, May 4 obj-sm-dbgopt build was known good), current HEAD `d1eb39c2c56c`. Only 9 wasm/jit commits in the range:
-   - `dba13df13662` Bug 2015877 — wasm: Use varS32 for RefCast in JS-PI
-   - `7135e2a972cf` Bug 2015877 — wasm: Enable JS-PI in nightly **(reverted)**
-   - `a35a1db7d2b2` Bug 2015877 — wasm: Strengthen features.js test
-   - `4fae7b79cb6e` Bug 2034832 — clang-tidy header checks (cleanup)
-   - `7142662e4e3b` Bug 2034991 — Use x20 as PseudoStackPointer in ARM64 JITs (ARM64 only)
-   - `8ceecb618321` Bug 2034367 — wasm wide-arithmetic on x86_64 (x86_64 only)
-   - `c90c4a59e34b` Revert of `7135e2a972cf` (JS-PI enable)
-   - 2× merge commits
-
-   Most likely candidates that could affect PPC64 asm.js: `dba13df13662` (RefCast varS32) or some interaction left over from the JS-PI enable+revert pair. The earlier `2c782fed9ce6` (wasm: Clarify invariants for stack-switches in FrameIter) may also have brought in changes that depend on JS-PI infrastructure that doesn't fully revert.
-
-   **Reproducer.** `obj-sm-release/dist/bin/js --asmjs -p js/src/jit-test/lib/prologue.js -e 'const platform="linux"' -e 'const libdir="<...>/js/src/jit-test/lib/"' -e 'const scriptdir="<...>/js/src/jit-test/tests/asm.js/"' --module-load-path js/src/jit-test/modules/ -f js/src/jit-test/tests/asm.js/testCall.js` → exit 133. Without `--asmjs`, exit 0. dbgopt also hits `WasmFrameIter.cpp:260` `AssertJitExitFrame` MISMATCH (footer type 13 / VMFunction vs expected 8 / DirectWasmJitCall) before the SIGTRAP — secondary symptom.
+6. ~~**`--asmjs` SIGTRAP regression after upstream merge.**~~ **FIXED in commit `7fe95fe113fc`** (2026-05-07). Root cause: the lc.wasm-strip commit `49c20d7ff2d7` did `git checkout origin/main -- js/src/wasm/WasmSignalHandlers.cpp` to drop the `[lc1-*]` hooks, which over-reset and dropped the legitimate PPC64 signal-handler infrastructure together with the lc1 instrumentation:
+   - `R31_sig` / `R36_sig` ucontext register macros (4 platforms — Linux/OpenBSD/NetBSD/FreeBSD) that read FP (r31) and LR (r36).
+   - `FP_sig := R31_sig` (PPC64 wasm uses r31 as frame pointer; r1 is SP).
+   - `LR_sig := R36_sig`.
+   - PPC64 arms in `ContextToLR` and `ToRegisterState`.
+   - **`kWasmTrapSignal = SIGTRAP` for PPC64.** Without this the wasm trap-signal handler was registered for SIGILL on PPC64, so the SIGTRAPs that the JIT emits for OOB / stack-overflow / interrupt checks escaped the handler and killed the process.
+   The trap site `0x...d48 (trap; trap; b function_entry)` was NOT haltingAlign filler (initial misread) — it's the intentional stack-overflow / interrupt trap target, branched to from the wasm function prologue's `bge`/`bne` checks. The fix restores the PPC64 register macros + signal binding so the trap handler catches them and dispatches to the runtime stack-grow / interrupt-pending handlers.
+   Lesson recorded in commit message: **never `git checkout origin/main -- <file>` to drop a branch-only hunk without also re-adding the platform's necessary backend changes.**
 
 ### External (non-JIT) issues affecting PPC64
 
