@@ -51,7 +51,7 @@ All five originally-failing PPC64-P9-dbgopt tests under `--jitflags=all` are fix
 
 ## Open Opportunities
 
-Correctness items: **one outstanding** (wasm Ion miscompile in lc.wasm on grantkot.com/lc1 — P9-silicon-specific, does NOT reproduce on P10. See Truly open #5 for the full cross-silicon test matrix). All five originally-failing PPC64-P9-dbgopt tests are still fixed; the new item is a real-world page that exercises a P9 µarch quirk in an Ion-emitted wasm SIMD chain. Other items below are performance, code hygiene, validation infrastructure, or external blockers.
+Correctness items: **one outstanding** (wasm Ion miscompile in lc.wasm on grantkot.com/lc1 — P9-silicon-specific, does NOT reproduce on P10). All five originally-failing PPC64-P9-dbgopt tests are still fixed. The lc.wasm investigation tooling (instrumentation patches, repro scripts, captured artifacts, full cross-silicon test matrix) lives on a separate `fix-lc-ppower9` branch; the `ppc64` branch is kept free of debug instrumentation so the verification matrix runs clean. Other items below are performance, code hygiene, validation infrastructure, or external blockers.
 
 ### Defensive NYI defaults (not real gaps)
 
@@ -72,92 +72,7 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
 2. **Upstream submission** — squash commits into reviewable patch series.
 3. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
 4. **POWER9 vector FP16 paths** — scalar `xscvdphp`/`xscvhpdp` shipped (commit `771f4502ccdd`); vector `xvcvsphp`/`xvcvhpsp` still unused. Wasm SIMD has no FP16 ops today; revisit if/when the spec adds them.
-5. **lc.wasm Ion miscompile (grantkot.com/lc1) — P9-silicon-specific.** Wasm SIMD page traps with `RuntimeError: index out of bounds` after a few seconds under Ion (`--wasm-compiler=optimizing`); baseline runs clean. Reproduces only on real P9 silicon — does NOT reproduce on P10 silicon, simulator, or SM shell.
-
-   **Trap idiom.** OOB fires at one of two sites, race-conditioned per page lifecycle:
-
-   | Site | wasm offset | Containing function |
-   |---|---|---|
-   | A | `0x22D85` | func[212] |
-   | B | `0x1D0B6` | func[210] |
-
-   Both close an `X*18 + Y + Z*324` linear-index chain: `(i32x4.mul const18) + Y_v128 + (i32x4.mul const324) → extract_lane 0 → shl 4 → add_base → v128.load 4 304`. The trapping `v128.load` reads with a wildly out-of-range computed offset because the multiply chain's lhs register holds corrupt data — runtime VR contents at trap show e.g. `{0x10111213, 0x0c0d0e0f, 0x08090a0b, 0x04050607}` (a vperm-control table pattern), not the trunc_sat output the JIT statically emits. Static disassembly of the function (`artifacts/lc-trap-func212-disasm-2026-05-05.txt`, gitignored) verifies no instruction writes the relevant VSR between trunc_sat completion and multiply use.
-
-   **Cross-silicon test matrix (2026-05-06).** All measurements are 50-iter `repro_lc1.sh` sweeps on grantkot.com/lc1 unless noted, on the rebased `ppc64` branch (HEAD = `76848a658cac`, post-merge of upstream/main).
-
-   | Box | C++ mcpu | JIT codegen | Linker | Hits/Iters | Rate |
-   |---|---|---|---|---|---|
-   | P9 | power9 | P9 native | LLD | 17/50 | 34% |
-   | P9 | power9 | P9 native | BFD | 15/50 | 30% |
-   | P9 | power9 | FORCE_POWER8 | LLD | 15/50 | 30% |
-   | P9 | power8 | P9 native | LLD | 10/50 | 20% |
-   | P9 | power9 | Baseline (Ion off) | LLD | 0/100 | 0% |
-   | P10 | power10 | P10 native | BFD | 0/50 | 0% |
-   | P10 | power10 | FORCE_POWER9 | BFD | 0/50 | 0% |
-   | P10 | power10 | FORCE_POWER8 | BFD | 0/50 | 0% |
-   | P10 | power9 | P10 native | BFD | 0/29 (stopped early) | 0% |
-   | **P9 silicon, P10-built binary** (GCC 14.3.1, mcpu=power9, BFD) | — | P9 native | BFD | **4/10 (stopped early)** | **40%** |
-
-   The last row is the decisive one: take the binary built on the P10 box (GCC 14.3.1, `obj-ff-ppc64-bfd-p9flags`, packaged via `./mach package` to dereference symlinks) and run it on P9 silicon. It reproduces at the same rate as the P9-native build — so neither GCC version, BFD-vs-LLD, nor C++ codegen environment is the cause. The binary is identical-equivalent across both boxes; only the silicon differs.
-
-   **What this rules out:**
-   - **GCC version (14.3.1 vs 16.1.1)** — same binary, same rate on P9. C++ codegen quality and any GCC 16 regression suspicion are out.
-   - **Build host environment** — Fedora differs between P9 and P10 boxes; the binary cross-runs successfully.
-   - **JIT codegen tier** — FORCE_POWER8 hits at the same ~30% rate on P9, so the P9-vs-P8 codegen differences (addpcis pool loads, mtvsrws, etc.) aren't the trigger.
-   - **Linker (LLD vs BFD)** — both reproduce on P9 at statistically equivalent rates; rules out the LLD `R_PPC64_TOC16_HA` bug (`project_p10_lld_toc_ha_bug.md`) as a cause.
-   - **Wasm baseline / runtime helpers / wasm spec** — baseline-only run clean across 100 iterations.
-   - **Two specific LIR `useRegister` commits (`49a536640bf0`, `c979f4a4048b`)** — reverting both did not change the hit rate (1/7 in a partial run before stop).
-   - **Isolated instruction sequences on P9** — `probe_trunc_sat_p9.c`, `probe_vrsave_p9.c` (both top of tree, transient) exercise the trunc_sat / pmax+pmin / VRSAVE-context-switch sequences on real P9 with the exact Firefox-emitted instruction patterns. All pass.
-   - **JIT-tier patching mid-execution** — `Lc1RecordSnapshot` hook in `CodeSource::copyAndLink` compared snapshot-vs-live across 47k dumps, 0 diffs. JIT bytes are stable from finalize to trap.
-   - **Wrong thread's mcontext** — `[lc1-tid]` line dumping `gettid()`/`pthread_self()`/`si_code`/`si_addr` confirms the trap lands on the right worker, with `si_code=2` (SEGV_ACCERR) and `si_addr - r24` matching one of the 32 GPRs.
-   - **`isync` immediately before `vmuluwm`** — adding `as_isync()` at the top of `MacroAssembler::mulInt32x4` (drain the VSU pipeline) yielded 3/14 (~21%, within normal P9 range) before stop. So the corruption is upstream of the multiply, not at the multiply's issue/dispatch — a pipeline drain at the multiply site can't undo a value already committed wrong to the register.
-   - **`xxlor lhs,lhs,lhs` + `xxlor rhs,rhs,rhs` before `vmuluwm`** (consumer-side rename-breaker) — yielded 1+ HIT in 8/50 + visual confirmation before stop. Same fail mode as isync. Forcing a fresh physical-VSR rename slot at the multiply input does not help, so the wrong value is already in the rename slot the multiply reads.
-   - **`xxlor dest,dest,dest` at the end of `truncSatFloat32x4ToInt32x4`** (producer-side rename-breaker) — 0/8 + visual hang confirmation before stop; bug still reproduces.
-   - **`stxvx`+`lxvx` memory roundtrip** at end of `truncSatFloat32x4ToInt32x4` (RedZoneStash/Restore on dest) — HIT at iter 7 with stop-on-hit. Forcing the value through memory doesn't break the chain either.
-   - **`sync 0` heavyweight barrier** before `vmuluwm` (drains rename map + store queue, not just pipeline like isync) — HIT at iter 3 with stop-on-hit. Even the strongest serializing barrier doesn't prevent the corruption.
-   - **regalloc-allocated `tempSimd128()` for the NaN mask** in `I32x4TruncSatF32x4S` codegen (replaces `ScratchSimd128`/v0 with a regalloc-chosen VR; trunc_sat no longer touches v0) — HIT at iter 4. Scratch-VR aliasing isn't the cause.
-   - **Stub `shuffleInt8x16` and `swizzleInt8x16` to `xxlor dest,lhs,lhs`** (eliminating `vperm` from those callsites; breaks wasm shuffle/swizzle semantics) — HIT at iter 1. **`vperm` is NOT the source of the magic byte pattern.**
-   - **`[lc1-const]` probe: log every `loadConstantSimd128` call with destination VR and raw 16 bytes** — 2104 constant loads captured across one full page run. **NONE matched the magic byte pattern.** The corrupt vr5 bytes do NOT come from a compile-time constant.
-
-   **What the corrupt bytes actually are.** vr5 = `{0x10111213, 0x0c0d0e0f, 0x08090a0b, 0x04050607}` decodes as i8x16 lanes `[19,18,17,16,15,14,13,12,11,10,9,8,7,6,5,4]` (descending sequential bytes 0x04..0x13). This shape doesn't match any compile-time shuffle-control constant in the JIT pool. It must be **runtime-computed data** — likely the lc.wasm module's particle / grid-cell indices flowing through some SIMD op. The bug, then, is a regalloc / spill-slot / rename-aliasing event that routes a *different v128 SSA value* (containing those runtime-computed sequential indices) to vr5's physical register at the moment vmuluwm reads it.
-
-   **Standalone reproducer attempt #1 (probe_lc1_chain_p9.c, transient).** Synthetic C+inline-asm program that emits the bare-minimum chain pattern: trunc_sat output → 300 filler VSU ops (xvaddsp/xvmulsp/xvsubsp on unrelated VRs) → vmuluwm reading the trunc_sat output. **0 corruptions / 10M iterations on P9.** So the bug is NOT a generic "long VSU dep chain" silicon bug — it requires something specific about the lc.wasm chain that simple filler ops don't reproduce. Candidate context-dependencies: mixed instruction types (vperm + lxvx + multiplies interleaved), specific addressing modes that load the TLB / store queue, branch patterns or speculative dispatch, or wasm-specific huge-memory guard-page layout. A faithful reproducer would need to replay the full ~515-instruction window from `[lc1-bytes]` capture, with realistic register state — that's hours of careful transcription and not yet undertaken.
-
-   **Today's disasm capture (artifacts/lc-trap-2026-05-07.bin / -disasm.txt, gitignored).** 2KB JIT bytes around a fresh trap PC (0xcfb16165154), captured live via the `[lc1-bytes]` instrumentation. Confirms that today's chain matches the May 5 layout: trunc_sat at offset 0x4bb0 writes vs33 (= v1 in this run's regalloc), 300+ instructions of mixed VSU/VMX work, multiply at 0x50f0 reads v1. No intermediate writes to vs33/v1 in the gap — same finding as before. Today's trap captured `vr1 = {99532808, 10, 6070565, 1}` instead of `vr5` carrying the magic — so which architectural register holds the corruption varies per run, but the failure mode (multiply input contaminated with unrelated runtime-computed data) is consistent.
-
-   **Six interventions ineffective.** Every barrier (isync / sync / xxlor rename / memory roundtrip), every site (producer / consumer), every register-class change (v0 vs regalloc-chosen) fails to prevent the bug. **Our model of the bug is wrong** — the corruption isn't at trunc_sat or at vmuluwm, or in the rename-mapper / pipeline / store-queue interaction at either end of the chain. The actual buggy event must be somewhere in the 300-instruction window between them, or driven by µarch state (TLB / branch predictor / dispatch slot pressure) that survives serializing barriers.
-
-   **Next probes (re-examine the model).**
-   1. **Differential JIT-emitted-byte capture** between Ion and wasm baseline for the trapping function — find what wasm-baseline emits that Ion doesn't. Baseline is correct on P9; whatever's structurally different in Ion's emission is the candidate trigger.
-   2. **JIT-side stxvx audit** — emit a `stxvx` of the live trunc_sat output to a known global location at the START of every basic block in the trapping function, then dump those memory locations at trap to see at which block boundary the corruption first appears.
-   3. **Search the disasm window for VR0 (`ScratchSimd128`) writes between trunc_sat and multiply** — the captured trap shows vr5 contents == vperm-control bytes that v0 typically holds. If something between trunc_sat and multiply momentarily writes vr5 with the v0 contents (e.g. a `xxlor v5, v0, v0` or `vor v5, v0, v0`) and a regalloc bug then doesn't clean it up, that explains the data without a silicon quirk.
-
-   **What it points to.** Conclusion is now firm: **the bug is P9-silicon-specific.** The same binary executes correctly on P10 and incorrectly ~30% of the time on P9. Consistent with a P9-µarch sensitivity in the Ion-emitted instruction sequence — most likely a subtle pipeline / dependency-tracking interaction that yields wrong register contents intermittently for this specific chain. Isolated probes of the constituent sequences run clean on P9, so the bug requires the full Ion-emitted context (specific scheduling, specific neighbouring instructions, real wasm linear memory + guard pages) to manifest.
-
-   **Repro infrastructure (top of tree, transient — delete with the rest of `[lc1-*]` instrumentation when fixed).**
-   - `repro_lc1.sh [iters=100] [timeout=30] [out]` — Firefox loop on `https://grantkot.com/lc1/` over the user's existing X/XWayland display, captures every `kind=4` (wasm OOB) trap with VR/GPR/FPR dumps. Set `DISPLAY=:0 XAUTHORITY=/run/user/1000/.mutter-Xwaylandauth.*` (P9) or `DISPLAY=:10 XAUTHORITY=/home/fedora/.Xauthority` (P10 via xrdp).
-   - `repro_lc1_baseline.sh` — same but writes a per-profile `user.js` setting `javascript.options.wasm_optimizingjit=false` to force baseline-only.
-   - `repro_lc1_force8.sh` / `repro_lc1_p10_force9.sh` / `repro_lc1_p10_force8.sh` — same as base but prepend `MOZ_PPC64_FORCE_POWER{8,9}=1` for cross-tier matrix runs.
-   - `lc1-debug-hook.user.js` — Tampermonkey userscript matching `https://grantkot.com/lc1/*`, decodes X/Y/Z f32 inputs at `simPtr+64..84` and the X*18+Y+Z*324 formula. Useful for live-page state, **but its reported wasm-function index can be misleading** — trust the runtime trap log over the userscript stack.
-
-   **Trap-log instrumentation.** `js/src/vm/JitActivation.cpp:228`-ish, in `startWasmTrap()`:
-   ```cpp
-   fprintf(stderr, "[lc1-trap] kind=%u pc=0x%lx fp=0x%lx sp=0x%lx bytecode_off=%u\n",
-           unsigned(trap), (unsigned long)state.pc, (unsigned long)state.fp,
-           (unsigned long)state.sp, trapSite.bytecodeOffset.offset());
-   ```
-   `grep "kind=4"` filters to the OOB; under typical Ion runs there are ~1100 unrelated wasm null/unreachable traps per page lifecycle, so kind=4 is the only signal that matters here. (`gdb`-attach with conditional breakpoints on `startWasmTrap` made the worker thread crash under signal-delivery delay; the fprintf approach is the one that works.) Companion VR/GPR/FPR/JIT-byte dumps live in `js/src/wasm/WasmSignalHandlers.cpp` (`[lc1-vr] [lc1-gpr] [lc1-fpr] [lc1-bytes] [lc1-tid]` lines, all atomic via single `write()`).
-
-   **`bytecode_off` interpretation.** `[lc1-trap] kind=4 ... bytecode_off=N` is the **module-relative** wasm-bytecode offset, not function-relative. To find the containing function, awk-scan a wasm disassembly for the largest function header at offset ≤ N. 142725 = 0x22D85 → func[212]; 118966 = 0x1D0B6 → func[210].
-
-   **Frontier hypotheses (next probes).**
-   1. **P9 dependent-instruction pipeline interaction.** The Ion code chains `xvcvspsxws → xxland → ... 300+ insns ... → vmuluwm` reading the trunc_sat output. P9 has 8-stage VSU pipelines with µarch-specific dependency-tracking that may behave differently from P10's redesigned VSU. Targeted probe: emit a self-contained PPC64 routine that mimics the exact Ion scheduling around the multiply chain (preserved in `artifacts/lc-trap-func212-disasm-2026-05-05.txt`, gitignored), run on bare P9 silicon, see if it reproduces standalone. If yes → silicon errata or scheduling workaround in JIT. If no → live wasm context contributes additional state (TLB, dispatch slot pressure, branch prediction).
-   2. **Ion regalloc / spill-slot ordering.** Even though the static disasm shows no reload of the relevant VR between trunc_sat and multiply, the BacktrackingAllocator's spill resolution might emit a slot that aliases another concurrent v128 use across a basic-block boundary the disasm doesn't reach. Targeted probe: instrument `BacktrackingAllocator` to dump every spill-slot assignment for v128 regs in the trapping function, cross-correlate with the snap dump.
-   3. **Search for a known POWER9 errata** matching the symptom (a long dependency chain across `xvcvspsxws → ... → vmuluwm` losing the destination operand intermittently). If one exists, the workaround is to insert a serializing instruction (e.g. `isync`, `sync`, or a register-rename-breaker) between trunc_sat and the multiply use in the JIT-emitted code.
-
-   **Don't repeat.**
-   - Trusting the userscript-reported wasm-function index alone — cross-check against the trap log's `bytecode_off`.
-   - More silicon-quirk-isolated probes — `probe_trunc_sat_p9.c` / `probe_vrsave_p9.c` already showed isolated sequences run correctly on P9. The bug requires the full Ion context, not isolated instruction sequences.
+5. **lc.wasm Ion miscompile (grantkot.com/lc1) — P9-silicon-specific.** Tracking on `fix-lc-ppower9` branch with full investigation history, instrumentation patches, repro scripts, captured artifacts, and cross-silicon test matrix. Bug only reproduces on real P9 silicon (not P10). Same binary clean on P10. Not GCC/linker/mcpu/JIT-codegen-tier related; not a compile-time constant; six JIT-side barriers/rename-refresh interventions all ineffective. Working hypothesis: a subtle P9 µarch interaction in the Ion-emitted instruction chain that survives serializing barriers.
 
 ### External (non-JIT) issues affecting PPC64
 

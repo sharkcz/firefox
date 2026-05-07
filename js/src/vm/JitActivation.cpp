@@ -224,12 +224,6 @@ void js::jit::JitActivation::removeIonFrameRecovery(JitFrameLayout* fp) {
 void js::jit::JitActivation::startWasmTrap(wasm::Trap trap,
                                            const wasm::TrapSite& trapSite,
                                            const wasm::RegisterState& state) {
-  // [lc1-trap] Transient debug log for the lc.wasm Ion miscompile (PLAN.md
-  // Truly open #5). Remove this fprintf when the bug is fixed.
-  fprintf(stderr,
-          "[lc1-trap] kind=%u pc=0x%lx fp=0x%lx sp=0x%lx bytecode_off=%u\n",
-          unsigned(trap), (unsigned long)state.pc, (unsigned long)state.fp,
-          (unsigned long)state.sp, trapSite.bytecodeOffset.offset());
   MOZ_ASSERT(!isWasmTrapping());
 
   bool unwound;

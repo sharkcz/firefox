@@ -55,14 +55,6 @@ bool MemoryAccessTraps(const RegisterState& regs, uint8_t* addr,
 // instruction fault is expected and, if so, the value of the next PC.
 bool HandleIllegalInstruction(const RegisterState& regs, uint8_t** newPC);
 
-#if defined(__linux__) && (defined(__ppc64__) || defined(__PPC64__) || \
-                           defined(__ppc64le__) || defined(__PPC64LE__))
-// [lc1] Transient: snapshot of finalized JIT bytes per code-block, used by
-// the trap-handler instrumentation for the lc.wasm Ion miscompile (PLAN.md
-// "Truly open #5"). Drop with the rest of the [lc1-*] code.
-void Lc1RecordSnapshot(const uint8_t* start, size_t len);
-#endif
-
 }  // namespace wasm
 }  // namespace js
 
