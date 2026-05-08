@@ -3128,6 +3128,28 @@ void MacroAssemblerPPC64Compat::ma_addPtrTestCarry(Condition cond, Register rd,
 // ========================================================================
 // Wasm load/store helpers.
 
+void MacroAssemblerPPC64Compat::wasmProbeLastByte(
+    const wasm::MemoryAccessDesc& access, Register memoryBase, Register ptr) {
+  if (HasPOWER9()) {
+    return;
+  }
+  const unsigned size = Scalar::byteSize(access.type());
+  if (size <= 1) {
+    return;
+  }
+  UseScratchRegisterScope temps(asMasm());
+  Register probeAddr = temps.Acquire();
+  // size is at most 16 (Simd128), well within the int16_t range of as_addi.
+  as_addi(probeAddr, ptr, int16_t(size - 1));
+  // Record the probe as a wasm trap site so its SIGSEGV dispatches
+  // through the wasm signal handler the same way the real access would.
+  m_buffer.flushPool();
+  append(access, wasm::TrapMachineInsn::Load8,
+         FaultingCodeOffset(currentOffset()));
+  // Probing 1-byte load; result discarded.
+  as_lbzx(probeAddr, memoryBase, probeAddr);
+}
+
 void MacroAssemblerPPC64Compat::wasmLoadImpl(
     const wasm::MemoryAccessDesc& access, Register memoryBase, Register ptr,
     Register ptrScratch, AnyRegister output) {
@@ -3139,6 +3161,8 @@ void MacroAssemblerPPC64Compat::wasmLoadImpl(
     asMasm().addPtr(ImmWord(offset), ptrScratch);
     ptr = ptrScratch;
   }
+
+  wasmProbeLastByte(access, memoryBase, ptr);
 
   asMasm().memoryBarrierBefore(access.sync());
   // Flush any pending constant pool entries before recording the trap site,
@@ -3260,6 +3284,8 @@ void MacroAssemblerPPC64Compat::wasmStoreImpl(
     ptr = ptrScratch;
   }
 
+  wasmProbeLastByte(access, memoryBase, ptr);
+
   asMasm().memoryBarrierBefore(access.sync());
   // Record trap site at the faulting memory instruction. For P8 Simd128
   // store, the faulting instruction (stxvd2x) is after a byte-swap
@@ -3324,6 +3350,8 @@ void MacroAssemblerPPC64Compat::wasmLoadI64Impl(
     ptr = ptrScratch;
   }
 
+  wasmProbeLastByte(access, memoryBase, ptr);
+
   asMasm().memoryBarrierBefore(access.sync());
   m_buffer.flushPool();  // see comment in wasmLoadImpl
   append(access, wasm::TrapMachineInsnForLoad(Scalar::byteSize(access.type())),
@@ -3371,6 +3399,8 @@ void MacroAssemblerPPC64Compat::wasmStoreI64Impl(
     asMasm().addPtr(ImmWord(offset), ptrScratch);
     ptr = ptrScratch;
   }
+
+  wasmProbeLastByte(access, memoryBase, ptr);
 
   asMasm().memoryBarrierBefore(access.sync());
   m_buffer.flushPool();  // see comment in wasmLoadImpl

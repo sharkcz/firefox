@@ -1994,6 +1994,30 @@ class MacroAssemblerPPC64Compat : public MacroAssemblerPPC64 {
                        Register64 output);
   void wasmStoreI64Impl(const wasm::MemoryAccessDesc& access, Register64 value,
                         Register memoryBase, Register ptr, Register ptrScratch);
+
+  // Last-byte probing load to enforce wasm-spec atomicity for multi-byte
+  // wasm accesses on POWER ISA. POWER permits unaligned page-spanning
+  // accesses to commit one half before the other half takes a DSI; wasm
+  // requires atomicity. Touching the last byte of the upcoming access
+  // with a 1-byte lbzx triggers SIGSEGV (→ wasm trap via the signal
+  // handler) before the actual access executes — POWER's precise-
+  // interrupt model guarantees the subsequent access is never
+  // architecturally executed if the probe faults.
+  //
+  // Wasm linear memory is one contiguous mapped region followed by an
+  // mprotect'd guard, so last-byte-mapped ⇒ all-bytes-mapped, and a
+  // single-byte probe is sufficient regardless of access size.
+  //
+  // No-op when HasPOWER9() (real POWER9/POWER10 silicon handles page-
+  // spanning unaligned stores atomically at the µarch level), and when
+  // access size is 1. Never called on the atomic path: atomic ops are
+  // naturally aligned per wasm spec + ISA-enforced lwarx alignment, so
+  // they cannot span pages; misaligned atomics take a precise SIGBUS
+  // before any commit.
+  //
+  // 2 instructions when emitted (addi + lbzx).
+  void wasmProbeLastByte(const wasm::MemoryAccessDesc& access,
+                         Register memoryBase, Register ptr);
 };
 
 typedef MacroAssemblerPPC64Compat MacroAssemblerSpecific;
