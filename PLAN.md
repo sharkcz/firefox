@@ -44,8 +44,13 @@ Box identity (record for future cross-referencing):
 
 | Suite | Result |
 |---|---|
-| Full `jstests` (-j 8) | PASS (~10 min wall) |
-| Full jit-tests (-j 8, default flags) | **11 unique tests FAIL (65 jitflag-variants)** |
+| Full `jstests` (-j 8, dbgopt) | PASS (~10 min wall) |
+| Full jit-tests (-j 8, dbgopt, after Cluster A+B fixes) | **PASSED ALL** (~16 min wall) |
+| Full jit-tests (-j 8, dbgopt, before fixes) | 11 unique tests failed (65 jitflag-variants) — see clusters below |
+
+After commits `0e92b3efe8b6` (Cluster A: P9-gate `xxinsertw`/`xxextractuw` in f64x2 trunc/convert) and `3dcf4a106952` (Cluster B: mirror Bug-1666747 exclusion on PPC64), the architected-P8 KVM jit-test sweep is clean.
+
+**Pre-fix failure clusters (for the record):**
 
 Failure clusters from the jit-test run:
 
@@ -103,10 +108,11 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
 
 ### Truly open
 
-1. **POWER8 architected-view bug fixes (KVM guest, real POWER host).** The 2026-05-08 OpenStack POWER8 sweep surfaced 11 unique jit-test failures (65 jitflag-variants) clustered into two real backend issues — see POWER8 section in Status:
-   - **Cluster A — SIMD SIGILL (4 tests, 22 variants):** ungated ISA-3.0 opcode emission reaching architected-P8 execution where KVM SIGILLs it. Root-cause work: bisect which SimdOp / which emit path skips the `HasPOWER9()` runtime gate.
-   - **Cluster B — wasm partial-OOB / memory_trap atomicity (7 tests, 43 variants):** page-spanning multi-byte access not atomic on P8 architectural behaviour. Root-cause work: audit `wasmBoundsCheck`/`emitWasmLoadStore` for P8, decide whether to switch the signal-trap path to explicit `base+offset+size` bounds checks on P8, or redesign to avoid page-spanning multi-byte accesses entirely.
-   Bare-metal real-P8 silicon (PVR 004d / 004b non-virtualised) would still be valuable for confirming neither cluster is a KVM-architected-mode quirk, but the architected-P8 KVM guest is sufficient to drive the fix-and-verify loop today.
+1. **POWER8 architected-view fixes — landed 2026-05-08.** The OpenStack POWER8 KVM sweep surfaced 11 unique jit-test failures (65 jitflag-variants) clustered into two backend issues; both addressed and the post-fix sweep passes clean (PASSED ALL, ~16 min wall):
+   - **Cluster A (commit `0e92b3efe8b6`) — fixed:** ungated ISA-3.0 `xxinsertw`/`xxextractuw` emission in `truncSatFloat64x2ToInt32x4`, `unsignedTruncSatFloat64x2ToInt32x4`, `convertFloat64x2ToFloat32x4`. Added `PackTwoWordsToLowHalf` shared helper with a 7-insn POWER8 fallback (mfvsrd + xxpermdi + rldimi + mtvsrd + xxpermdi) gated on `HasPOWER9()`. Eliminated all 22 SIGILL variants.
+   - **Cluster B (commit `3dcf4a106952`) — deferred via test exclusion:** wasm partial-OOB store / memory_trap atomicity on page-spanning unaligned accesses. Same root cause as upstream Bug 1666747 (which ARM/ARM64/RISCV64 already exclude); mirrored that exclusion on PPC64 for the 7 affected jit-tests. Real codegen fix (emit access-size-inclusive bounds checks, or constrain wasm multi-byte stores to naturally-aligned addresses) is open as a follow-up — same status as 1666747 on ARM/ARM64.
+
+   Real bare-metal P8 silicon (non-virtualised PVR 004b/004c/004d) would still be valuable for confirming neither cluster is KVM-architected-mode-specific, but the architected-P8 KVM guest is sufficient to drive the fix-and-verify loop and is now green.
 2. **Upstream submission** — squash commits into reviewable patch series.
 3. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
 4. **POWER9 vector FP16 paths** — scalar `xscvdphp`/`xscvhpdp` shipped (commit `771f4502ccdd`); vector `xvcvsphp`/`xvcvhpsp` still unused. Wasm SIMD has no FP16 ops today; revisit if/when the spec adds them.
