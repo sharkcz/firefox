@@ -5023,6 +5023,38 @@ void MacroAssembler::truncSatFloat32x4ToInt32x4(FloatRegister src,
   as_xxland(dest, dest, scratch);  // zero NaN lanes
 }
 
+// Pack the two "interesting" 32-bit results that xvcv*xws / xvcvdpsp leaves
+// at scratch.word_BE[0] (= A) and scratch.word_BE[2] (= B) into a zeroed dest
+// as dest.word_BE = [0, 0, A, B]. This is the layout wasm requires for
+// f64x2 → {i32x4 trunc_sat, f32x4 demote}. Writes dest, consumes scratch.
+//
+// POWER9 path (4 insns) uses xxinsertw/xxextractuw. POWER8 path (7 insns)
+// goes via two GPR round-trips: extract A and B with mfvsrd, splice them
+// into a single dword with rldimi, mtvsrd back into a SIMD reg, and
+// xxpermdi the result into dest.dw1 while keeping dest.dw0 zero.
+static inline void PackTwoWordsToLowHalf(MacroAssembler& masm,
+                                         FloatRegister scratch,
+                                         FloatRegister dest) {
+  if (HasPOWER9()) {
+    masm.as_xxinsertw(dest, scratch, 8);  // dest.word_BE[2] ← scratch.word_BE[1] (= A)
+    masm.as_xxextractuw(scratch, scratch, 8);  // scratch.word_BE[1] ← scratch.word_BE[2] (= B)
+    masm.as_xxinsertw(dest, scratch, 12);  // dest.word_BE[3] ← scratch.word_BE[1] (= B)
+    return;
+  }
+  // POWER8: xxinsertw/xxextractuw are ISA 3.0. Take a GPR detour instead.
+  // scratch.dw_BE[0] = (A << 32) | A, scratch.dw_BE[1] = (B << 32) | B.
+  UseScratchRegisterScope temps(masm);
+  Register tmpA = temps.Acquire();
+  Register tmpB = temps.Acquire();
+  masm.as_mfvsrd(tmpA, scratch);                   // tmpA = (A << 32) | A
+  masm.as_xxpermdi(scratch, scratch, scratch, 2);  // swap dwords: now dw0 = (B<<32)|B
+  masm.as_mfvsrd(tmpB, scratch);                   // tmpB = (B << 32) | B
+  masm.x_srdi(tmpA, tmpA, 32);                     // tmpA = 0x00000000_AAAAAAAA
+  masm.as_rldimi(tmpB, tmpA, 32, 0);               // tmpB[0..31] = A; tmpB[32..63] = B (kept)
+  masm.as_mtvsrd(scratch, tmpB);                   // scratch.dw_BE[0] = (A << 32) | B; dw1 = 0
+  masm.as_xxpermdi(dest, dest, scratch, 0);        // dest = {dest.dw0=0, scratch.dw0} = [0, 0, A, B]
+}
+
 // fctiwz / fcmpu / fctiduz are X-form scalar FP instructions that only
 // encode 5-bit FRT/FRB fields, so emitting them on a Simd128 reg
 // (encoding 32+) would corrupt the opcode. Bridge through
@@ -5041,8 +5073,8 @@ void MacroAssembler::truncSatFloat64x2ToInt32x4(FloatRegister src,
   // mask via xvcmpeqdp clamps NaN lanes to 0 before laying out the result.
   // Output BE word positions need wasm lane order: lane 1 → BE word 2,
   // lane 0 → BE word 3. xvcvdpsxws lands its results at BE words 0 and 2
-  // (with replication into 1/3); the xxinsertw + xxextractuw + xxinsertw
-  // dance moves them into the right positions while zeroing the rest.
+  // (with replication into 1/3); PackTwoWordsToLowHalf moves them into
+  // the right positions while zeroing the rest.
   // dest==src safe: src is consumed by xvcvdpsxws and xvcmpeqdp before
   // dest is zeroed.
   ScratchSimd128Scope scratch(*this);
@@ -5051,11 +5083,7 @@ void MacroAssembler::truncSatFloat64x2ToInt32x4(FloatRegister src,
                src);  // NaN-mask: 0xFF...F per dword for non-NaN, 0 for NaN
   as_xxland(scratch, scratch, dest);
   as_xxlxor(dest, dest, dest);
-  as_xxinsertw(dest, scratch,
-               8);  // BE word 2 ← scratch.word_BE[1] = sat(wasm lane 1)
-  as_xxextractuw(scratch, scratch, 8);  // scratch.word_BE[1] ← sat(wasm lane 0)
-  as_xxinsertw(dest, scratch,
-               12);  // BE word 3 ← scratch.word_BE[1] = sat(wasm lane 0)
+  PackTwoWordsToLowHalf(*this, scratch, dest);
 }
 
 void MacroAssembler::unsignedTruncSatFloat64x2ToInt32x4(FloatRegister src,
@@ -5069,11 +5097,7 @@ void MacroAssembler::unsignedTruncSatFloat64x2ToInt32x4(FloatRegister src,
   ScratchSimd128Scope scratch(*this);
   as_xvcvdpuxws(scratch, src);
   as_xxlxor(dest, dest, dest);
-  as_xxinsertw(dest, scratch,
-               8);  // BE word 2 ← scratch.word_BE[1] = sat(wasm lane 1)
-  as_xxextractuw(scratch, scratch, 8);  // scratch.word_BE[1] ← sat(wasm lane 0)
-  as_xxinsertw(dest, scratch,
-               12);  // BE word 3 ← scratch.word_BE[1] = sat(wasm lane 0)
+  PackTwoWordsToLowHalf(*this, scratch, dest);
 }
 
 void MacroAssembler::truncFloat32x4ToInt32x4Relaxed(FloatRegister src,
@@ -5101,24 +5125,17 @@ void MacroAssembler::unsignedTruncFloat64x2ToInt32x4Relaxed(
 // its dword: BE word lanes = [s(in.dw0), s(in.dw0), s(in.dw1), s(in.dw1)].
 // On PPC64LE wasm storage (lxvx-loaded), input.dw_BE[0] = wasm lane 1 and
 // input.dw_BE[1] = wasm lane 0, so we get [s(l1), s(l1), s(l0), s(l0)] in
-// BE word order. We then zero dest and inject s(l1) at BE word 2 (wasm
-// output lane 1) and s(l0) at BE word 3 (wasm output lane 0).
+// BE word order. We then zero dest and pack s(l1) into BE word 2 (wasm
+// output lane 1) and s(l0) into BE word 3 (wasm output lane 0) via the
+// shared PackTwoWordsToLowHalf helper, which has POWER9 and POWER8 paths.
 //
-// xxextractuw reads VRB at the given BE byte position and places that word
-// at BE word 1 of VRT (zeroing the rest), where xxinsertw can then read it.
 // dest==src aliasing safe: src is consumed by xvcvdpsp before dest is zeroed.
-//
-// 5 insns, single ScratchSimd128 scope, no GPR scratch. All ops POWER7+.
 void MacroAssembler::convertFloat64x2ToFloat32x4(FloatRegister src,
                                                  FloatRegister dest) {
   ScratchSimd128Scope scratch(*this);
   as_xvcvdpsp(scratch, src);
   ZeroSimd128(*this, dest);
-  as_xxinsertw(dest, scratch,
-               8);  // dest BE word 2 ← scratch.word[1] = s(lane1)
-  as_xxextractuw(scratch, scratch, 8);  // scratch.word[1] ← s(lane0)
-  as_xxinsertw(dest, scratch,
-               12);  // dest BE word 3 ← scratch.word[1] = s(lane0)
+  PackTwoWordsToLowHalf(*this, scratch, dest);
 }
 
 // f32x4 (low 2 lanes) → f64x2. Wasm `f64x2.promote_low_f32x4`. xvcvspdp
