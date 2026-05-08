@@ -102,7 +102,21 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
 2. **Upstream submission** — squash commits into reviewable patch series.
 3. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
 4. **POWER9 vector FP16 paths** — scalar `xscvdphp`/`xscvhpdp` shipped (commit `771f4502ccdd`); vector `xvcvsphp`/`xvcvhpsp` still unused. Wasm SIMD has no FP16 ops today; revisit if/when the spec adds them.
-5. **lc.wasm Ion miscompile (grantkot.com/lc1) — P9-silicon-specific.** Tracking on `fix-lc-ppower9` branch with full investigation history, instrumentation patches, repro scripts, captured artifacts, and cross-silicon test matrix. Bug only reproduces on real P9 silicon (not P10). Same binary clean on P10. Not GCC/linker/mcpu/JIT-codegen-tier related; not a compile-time constant; six JIT-side barriers/rename-refresh interventions all ineffective. Working hypothesis: a subtle P9 µarch interaction in the Ion-emitted instruction chain that survives serializing barriers.
+5. **lc.wasm Ion miscompile (grantkot.com/lc1) — P9-µarch-specific.** Tracking on `fix-lc-ppower9` branch with full investigation history, instrumentation patches, repro scripts, captured artifacts, and cross-silicon test matrix.
+
+   Cross-silicon × cap × build matrix (latest):
+
+   | Run target | Reproduction |
+   |---|---|
+   | P9 silicon, default codegen, P9-built | 17 / 50 (34 %) |
+   | P9 silicon, default, P10-built | 4 / 10 (40 %) |
+   | P10 silicon, default, P9-built | 0 / 39 |
+   | P10 silicon, default, P10-built | 0 / 50 |
+   | Architected-P8 KVM guest, `MOZ_PPC64_FORCE_POWER8=1`, P9-built (2026-05-09) | **8 / 50 (16 %)** |
+
+   The architected-P8 KVM row (2026-05-09) reproduces at 16 % with `FORCE_POWER8=1`, lower than the 34 % bare-metal P9 rate. Two takeaways: (a) the bug *does* trigger on a CPU surface where `HasPOWER9()` is false and the JIT takes its POWER8 fallback paths, so the trigger is not a P9-only ISA opcode — it has to be a µarch interaction that both P8 and P9 codegen paths can reach; (b) the physical CPU under this LPAR is almost certainly P9-class (P10 silicon yields 0 % per the diagonals; 16 % is consistent with P9-µarch-with-P8-ISA-cap). Reduced rate vs bare P9 reflects FORCE_POWER8 emitting different fallback patterns whose trigger frequency differs.
+
+   Not GCC/linker/mcpu/JIT-codegen-tier related; not a compile-time constant; six JIT-side barriers/rename-refresh interventions all ineffective. Working hypothesis: a subtle P9 µarch interaction in the Ion-emitted instruction chain that survives serializing barriers — reachable from both default-P9 codegen and FORCE_POWER8-fallback codegen on P9 silicon.
 6. ~~**`--asmjs` SIGTRAP regression after upstream merge.**~~ **FIXED in commit `7fe95fe113fc`** (2026-05-07). Root cause: the lc.wasm-strip commit `49c20d7ff2d7` did `git checkout origin/main -- js/src/wasm/WasmSignalHandlers.cpp` to drop the `[lc1-*]` hooks, which over-reset and dropped the legitimate PPC64 signal-handler infrastructure together with the lc1 instrumentation:
    - `R31_sig` / `R36_sig` ucontext register macros (4 platforms — Linux/OpenBSD/NetBSD/FreeBSD) that read FP (r31) and LR (r36).
    - `FP_sig := R31_sig` (PPC64 wasm uses r31 as frame pointer; r1 is SP).
