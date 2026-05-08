@@ -552,7 +552,7 @@ Why each non-obvious option:
   - More arenas via `MOZ_ARENAS` only helps multi-threaded contention; Speedometer is mostly single-threaded so it's a small win there.
 - **`--enable-lto`** — cross-TU inlining shrinks the call frequency into hot allocator/mutex paths and lets GCC dead-code-eliminate across libxul. ~6 % Speedometer gain on P10 vs the previous `-mtune=` + no-LTO configuration.
 - **`--disable-debug-symbols`** — `--disable-debug` (above) only switches off debug *builds*; release Firefox still compiles with `-g` by default and drags ~5–8 GiB of debug data into the libxul link. Off here to keep the link memory tractable on smaller hosts.
-- **`--enable-linker=lld`** — gold is unsupported on ppc64le (historically buggy); BFD works but is materially slower. lld is the practical default.
+- **`--enable-linker=lld`** — gold is unsupported on ppc64le (historically buggy). BFD does link libxul.so successfully (we use it on the P10 box as the workaround for the LLD `R_PPC64_TOC16_HA` bug — see `project_p10_lld_toc_ha_bug.md`), but it's materially slower than lld AND requires substantially more RAM during the libxul link — community reports indicate it can need 20+ GiB resident, putting it out of reach for hosts with <24 GiB. lld is the practical default for P9 (32 cores / 64 GiB) where speed wins; BFD is the working fallback when LLD has correctness issues and the host has the RAM headroom (P10 box has 16 GiB and only links via BFD with `-Wl,--threads=2` + `--disable-lto`).
 - **`--without-wasm-sandboxed-libraries`** — wasm-sandboxed libraries (`expat` etc.) require RLBox/wasm2c plumbing; not yet wired for ppc64le and unrelated to the JIT.
 
 **Per-host deltas:**
