@@ -45,30 +45,16 @@ Box identity (record for future cross-referencing):
 | Suite | Result |
 |---|---|
 | Full `jstests` (-j 8, dbgopt) | PASS (~10 min wall) |
-| Full jit-tests (-j 8, dbgopt, after Cluster A+B fixes) | **PASSED ALL** (~16 min wall) |
+| Full jit-tests (-j 8, dbgopt, after Cluster A+B fixes) | **PASSED ALL** |
 | Full jit-tests (-j 8, dbgopt, before fixes) | 11 unique tests failed (65 jitflag-variants) — see clusters below |
 
-After commits `0e92b3efe8b6` (Cluster A: P9-gate `xxinsertw`/`xxextractuw` in f64x2 trunc/convert) and `3dcf4a106952` (Cluster B: mirror Bug-1666747 exclusion on PPC64), the architected-P8 KVM jit-test sweep is clean.
+**Pre-fix failure clusters:**
 
-**Pre-fix failure clusters (for the record):**
+- **Exit-code -4 (SIGILL, 22 occurrences) — illegal instruction (ISA-3.0 leak):** `wasm/simd/{ad-hack-extra,relaxed-fma}.js`, `wasm/spec/spec/{simd_conversions,simd_i32x4_trunc_sat_f64x2}.wast.js`. Cluster A: ungated POWER9 (ISA-3.0) opcode reaching real-P8-architected execution. The runtime gate (`HasPOWER9()`) is correctly false on this box, so this pointed at SIMD codegen paths emitting P9-only opcodes without consulting `HasPOWER9()` — `xxinsertw` / `xxextractuw` in `truncSatFloat64x2ToInt32x4`, `unsignedTruncSatFloat64x2ToInt32x4`, `convertFloat64x2ToFloat32x4`. Fixed by gating those paths and adding a 7-insn POWER8 fallback (`PackTwoWordsToLowHalf` helper in `MacroAssembler-ppc64-inl.h`).
 
-Failure clusters from the jit-test run:
+- **Exit-code 3 (JS assertion, 43 occurrences) — partial OOB store / memory-trap atomicity:** `wasm/memory-partial-oob-store.js`, `wasm/simd/simd-partial-oob-store.js`, `wasm/spec/spec/{align,align64,memory_trap,memory_trap1,memory_trap64}.wast.js`. Cluster B: POWER ISA permits unaligned accesses crossing a page boundary to commit one half before the other half takes a DSI. Wasm spec demands atomicity. P9/P10 silicon happens to be atomic at the µarch level (verified empirically: `probe_partial_oob_p9.c` shows `Test 2: ATOMIC` on real P9, `Test 2: PARTIAL COMMIT` on architected-P8). Fixed by emitting a 1-byte probing load (`lbzx`) at `addr + size - 1` immediately before each multi-byte wasm load/store; the probe takes the SIGSEGV first under POWER's precise-interrupt semantics, the actual access never executes, and no byte commits. Probe is gated on `!HasPOWER9()` so it's zero-cost on P9/P10. Atomic CAS path is exempt (lwarx alignment is ISA-enforced and traps before any commit).
 
-- **Exit-code -4 (SIGILL, 22 occurrences) — illegal instruction (ISA-3.0 leak):**
-  - `wasm/simd/ad-hack-extra.js`
-  - `wasm/simd/relaxed-fma.js`
-  - `wasm/spec/spec/simd_conversions.wast.js`
-  - `wasm/spec/spec/simd_i32x4_trunc_sat_f64x2.wast.js`
-  - **Hypothesis:** ungated POWER9 (ISA-3.0) opcode reaching real-P8-architected execution. The runtime gate (`HasPOWER9()`) is correctly false on this box, so this points at a SIMD codegen path that emits a P9-only opcode without consulting `HasPOWER9()`. Candidates: `xxbrd/xxbrh/xxbrw`, `xxextractuw`, `xxinsertw`, `mtvsrws`, `xs{max,min}jdp`, `xvcvsphp/xvcvhpsp`, `xscvdphp/xscvhpdp`, `xxspltib`, `vcmpne*`, `mods*/modu*`, `addpcis`, or POWER9-only conversion forms.
-
-- **Exit-code 3 (JS assertion, 43 occurrences) — partial OOB store / memory-trap atomicity:**
-  - `wasm/memory-partial-oob-store.js`, `wasm/simd/simd-partial-oob-store.js`, `wasm/spec/spec/{align,align64,memory_trap,memory_trap1,memory_trap64}.wast.js`
-  - **Root cause:** POWER ISA permits unaligned accesses crossing 4 KiB page boundaries to be split into multiple internal operations (one half can commit before the other half takes a DSI). Wasm spec requires atomicity. P9/P10 silicon happens to handle these atomically at the µarch level, so the tests pass there. The architected-P8 KVM surface follows the architectural splitting behaviour, so partial commits leak through.
-  - **Disposition (2026-05-08, commit pending):** mirroring the existing upstream Bug 1666747 exclusion pattern that ARM/ARM64/RISCV64 already use for `wasm/memory-partial-oob-store.js` and `wasm/simd/simd-partial-oob-store.js`, plus a `// |jit-test| skip-if` directive on the five `wasm/spec/spec/{align,align64,memory_trap,memory_trap1,memory_trap64}.wast.js` files. Real codegen fix (emit access-size-inclusive bounds checks, or use only naturally-aligned multi-byte stores on PPC64) is deferred — same status as Bug 1666747 on ARM/ARM64.
-
-These same tests pass on POWER9 silicon + `MOZ_PPC64_FORCE_POWER8=1`, POWER10 silicon, and the ARM64-host simulator under all FORCE_POWERn modes. The KVM-architected-P8 surface differs because (a) KVM enforces ISA 2.07 by SIGILL on ISA-3.0 opcodes (P9-on-bare-metal would happily run those even with FORCE_POWER8 set), and (b) µarch-level partial-store recovery semantics differ between P8 and P9/P10.
-
-Note on PVR if other real-P8 hardware shows up later: dies in the wild expose PVR `0x004b` (P8E / Murano), `0x004d` (P8 / Turismo), `0x004c` (P8NVL / Naples) — all ISA 2.07. Reports against any of these should be treated as same-µarch family.
+These tests pass on POWER9 silicon + `MOZ_PPC64_FORCE_POWER8=1`, POWER10 silicon, and the ARM64-host simulator under all FORCE_POWERn modes. The architected-P8 KVM surface differs because (a) KVM enforces ISA 2.07 by SIGILL on ISA-3.0 opcodes (P9-on-bare-metal would happily run those even with FORCE_POWER8 set), and (b) µarch-level partial-store recovery semantics differ between P8 and P9/P10. Note on PVR if other real-P8 hardware shows up later: dies in the wild expose PVR `0x004b` (P8E / Murano), `0x004d` (P8 / Turismo), `0x004c` (P8NVL / Naples) — all ISA 2.07. Reports against any of these should be treated as same-µarch family.
 
 **ARM64-host simulator** (`tle@192.168.64.3`, `obj-sim-ppc64`, last sweep 2026-05-08):
 
@@ -108,16 +94,15 @@ Unreachable under the current test matrix. Each is small to fill if a new wasm o
 
 ### Truly open
 
-1. **POWER8 architected-view fixes — landed 2026-05-08.** The OpenStack POWER8 KVM sweep surfaced 11 unique jit-test failures (65 jitflag-variants) clustered into two backend issues; both addressed and the post-fix sweep passes clean (PASSED ALL, ~16 min wall):
-   - **Cluster A (commit `0e92b3efe8b6`) — fixed:** ungated ISA-3.0 `xxinsertw`/`xxextractuw` emission in `truncSatFloat64x2ToInt32x4`, `unsignedTruncSatFloat64x2ToInt32x4`, `convertFloat64x2ToFloat32x4`. Added `PackTwoWordsToLowHalf` shared helper with a 7-insn POWER8 fallback (mfvsrd + xxpermdi + rldimi + mtvsrd + xxpermdi) gated on `HasPOWER9()`. Eliminated all 22 SIGILL variants.
-   - **Cluster B (commit `3dcf4a106952`) — deferred via test exclusion:** wasm partial-OOB store / memory_trap atomicity on page-spanning unaligned accesses. Same root cause as upstream Bug 1666747 (which ARM/ARM64/RISCV64 already exclude); mirrored that exclusion on PPC64 for the 7 affected jit-tests. Real codegen fix (emit access-size-inclusive bounds checks, or constrain wasm multi-byte stores to naturally-aligned addresses) is open as a follow-up — same status as 1666747 on ARM/ARM64.
+1. **POWER8 architected-view fixes — landed 2026-05-08.** The OpenStack POWER8 KVM sweep surfaced 11 unique jit-test failures (65 jitflag-variants) clustered into two backend issues; both fixed and the post-fix sweep passes clean (PASSED ALL):
+   - **Cluster A — fixed:** ungated ISA-3.0 `xxinsertw`/`xxextractuw` emission in `truncSatFloat64x2ToInt32x4`, `unsignedTruncSatFloat64x2ToInt32x4`, `convertFloat64x2ToFloat32x4`. Added `PackTwoWordsToLowHalf` shared helper with a 7-insn POWER8 fallback (mfvsrd + xxpermdi + rldimi + mtvsrd + xxpermdi) gated on `HasPOWER9()`. Eliminated all 22 SIGILL variants.
+   - **Cluster B — fixed:** wasm partial-OOB store / memory_trap atomicity on page-spanning unaligned accesses. POWER ISA permits the architectural split that wasm spec disallows; P9/P10 µarch is atomic, P8 (and architected-P8) is not. Fixed by emitting a 1-byte `lbzx` probe at `addr + size - 1` before each multi-byte wasm load/store, so the SIGSEGV fires on the probe under POWER's precise-interrupt semantics and the actual access never executes. Gated on `!HasPOWER9()` (zero cost on P9/P10). Atomic path exempt (lwarx alignment is ISA-enforced). Cross-silicon empirical verification: `probe_partial_oob_p8.c` shows partial commit on architected-P8 without probe, atomic with probe; same test on real P9 shows atomic regardless. All 7 affected jit-tests now pass.
 
    Real bare-metal P8 silicon (non-virtualised PVR 004b/004c/004d) would still be valuable for confirming neither cluster is KVM-architected-mode-specific, but the architected-P8 KVM guest is sufficient to drive the fix-and-verify loop and is now green.
 2. **Upstream submission** — squash commits into reviewable patch series.
 3. **Clang full Firefox build** — blocked by NSS `ppc-gcm.s` assembly (SM shell works with clang).
 4. **POWER9 vector FP16 paths** — scalar `xscvdphp`/`xscvhpdp` shipped (commit `771f4502ccdd`); vector `xvcvsphp`/`xvcvhpsp` still unused. Wasm SIMD has no FP16 ops today; revisit if/when the spec adds them.
 5. **lc.wasm Ion miscompile (grantkot.com/lc1) — P9-silicon-specific.** Tracking on `fix-lc-ppower9` branch with full investigation history, instrumentation patches, repro scripts, captured artifacts, and cross-silicon test matrix. Bug only reproduces on real P9 silicon (not P10). Same binary clean on P10. Not GCC/linker/mcpu/JIT-codegen-tier related; not a compile-time constant; six JIT-side barriers/rename-refresh interventions all ineffective. Working hypothesis: a subtle P9 µarch interaction in the Ion-emitted instruction chain that survives serializing barriers.
-6. **lc.wasm reproduction attempt on architected-P8 KVM guest.** The OpenStack POWER8 box is KVM-on-real-POWER-hardware (not TCG, as initially misread), so it does run real silicon — useful for the µarch experiment. However, the underlying physical CPU under that LPAR may itself be P9 or P10 hardware with KVM compat-mode masking, which would *re-introduce* P9/P10 µarch behaviour that the architected-P8 ISA gate doesn't hide. So a positive reproduction would tell us "real-P9/P10-µarch silicon under a P8 ISA cap can still trigger the bug" — informative but indirect. A negative reproduction would not rule out the µarch theory, because the host hardware may simply be a generation that doesn't trigger it. Defer until the Cluster A/B fixes above land (since current real-Firefox build on this box would just SIGILL on the same Cluster-A code paths).
 6. ~~**`--asmjs` SIGTRAP regression after upstream merge.**~~ **FIXED in commit `7fe95fe113fc`** (2026-05-07). Root cause: the lc.wasm-strip commit `49c20d7ff2d7` did `git checkout origin/main -- js/src/wasm/WasmSignalHandlers.cpp` to drop the `[lc1-*]` hooks, which over-reset and dropped the legitimate PPC64 signal-handler infrastructure together with the lc1 instrumentation:
    - `R31_sig` / `R36_sig` ucontext register macros (4 platforms — Linux/OpenBSD/NetBSD/FreeBSD) that read FP (r31) and LR (r36).
    - `FP_sig := R31_sig` (PPC64 wasm uses r31 as frame pointer; r1 is SP).
