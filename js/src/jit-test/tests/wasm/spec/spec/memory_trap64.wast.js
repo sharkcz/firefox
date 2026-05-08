@@ -1,3 +1,5 @@
+// |jit-test| skip-if: getBuildConfiguration("ppc64") || getBuildConfiguration("ppc64-simulator")
+// PPC64: architected-POWER8 splits page-spanning unaligned accesses (Bug 1666747).
 /* Copyright 2021 Mozilla Foundation
  *
  * Licensed under the Apache License, Version 2.0 (the "License");

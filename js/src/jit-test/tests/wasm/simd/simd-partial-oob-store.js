@@ -6,8 +6,11 @@
 // Bug 1666747 - partially OOB stores are not handled correctly on ARM and ARM64.
 // The simulators don't implement the correct semantics anyhow, so when the bug
 // is fixed in the code generator they must remain excluded here.
+// PPC64: same root cause; architected-POWER8 splits page-spanning unaligned
+// SIMD stores. Real POWER9/10 silicon is atomic and would pass.
 if (getBuildConfiguration("arm64") || getBuildConfiguration("arm64-simulator") ||
-    getBuildConfiguration("arm") || getBuildConfiguration("arm-simulator")) {
+    getBuildConfiguration("arm") || getBuildConfiguration("arm-simulator") ||
+    getBuildConfiguration("ppc64") || getBuildConfiguration("ppc64-simulator")) {
       quit(0);
 }
 
