@@ -466,6 +466,97 @@ Counterpart to `feedback_no_for_future_use_helpers.md` (don't add speculative he
 
 ---
 
+## Removed debug instrumentation
+
+PPC64 port development accumulated several pieces of in-tree DEBUG-only
+investigation code that were removed before upstream submission. They
+are listed here so they can be re-added quickly if a similar regression
+surfaces. Each entry gives the file, the role, and the diff stanza
+needed to revive it.
+
+### `[WASM-FRAME-DEBUG]` frame-iteration tracing — `js/src/wasm/WasmFrameIter.cpp`
+
+Three `fprintf(stderr, "[WASM-FRAME-DEBUG] ...")` blocks plus two
+PPC64-only callerFP integrity checks were used to chase the wasm
+trap-handler / `--asmjs` SIGTRAP regression (root-caused in commit
+`7fe95fe113fc` to the lc.wasm-strip over-revert that dropped the
+PPC64 signal-handler infrastructure). Re-introduce when the wasm
+frame chain starts producing implausible `callerFP` values.
+
+1. **`AssertJitExitFrame` MISMATCH dump.** Inside the function's
+   `#ifdef DEBUG` block, before the `MOZ_ASSERT`, dump the bad
+   footer, raw word at `fp - 8`, and 12 stack words at `fp - 32`
+   when `actualType != expected`. The 12-word window is what made
+   the call-from-jit / call-from-c distinction obvious.
+
+2. **`popFrame` null-code dump.** Inside the `if (!code_)` branch
+   (before the "// This is a direct call from the jit ..."
+   comment), dump `fp_`, `returnAddress`, `fp_->rawCaller()`, and
+   8 words around `fp_`. Useful when the wasm frame iterator
+   misclassifies a jit-call frame.
+
+3. **`GetNearestEffectiveInstance` lookup-fail dump.** Inside the
+   `if (!code)` branch (before `AssertDirectJitCall`), dump
+   `fp`, `returnAddress`, `fp->rawCaller()`, and 8 words around
+   `fp->rawCaller()`. Useful when `LookupCode` can't classify
+   a return address that the iterator thinks should be wasm.
+
+4. **PPC64 prologue callerFP integrity check.** Inside the
+   PPC64 prologue (`#elif defined(JS_CODEGEN_PPC64)` arm in
+   `GenerateCallablePrologue`), after `SetFP == ...` assert,
+   `#ifdef DEBUG` block: load `[FP+0]` into `r11`, skip-jump
+   if `r11 == 0`, ExitFPTag-set, or `>= SP`; otherwise
+   `masm.breakpoint()`. Raw-assembly form (`as_cmpdi`,
+   `as_cmpld`, `as_andi_rc`, `ma_b`) is required because
+   `branchPtr`/`branchTestPtr` acquire the scratch pool and
+   clobber `r11`.
+
+5. **PPC64 epilogue callerFP integrity check.** Same shape as
+   (4) but in `GenerateCallableEpilogue`'s PPC64 arm, before
+   restoring FP. Catches in-body callerFP corruption.
+
+### PPC64 FP-points-to-stack diagnostics — `js/src/wasm/WasmStubs.cpp`
+
+Two `#if defined(DEBUG) && defined(JS_CODEGEN_PPC64)` blocks (one
+in the wasm-from-jit entry stub before calling the real wasm
+function, one in the import-call stub before reaching the
+ExitFrameLayout) that verify `FramePointer >= masm.getStackPointer()`
+via `masm.branchPtr(AboveOrEqual, FramePointer, masm.getStackPointer(),
+&ok); masm.breakpoint(); masm.bind(&ok);`. Re-add when investigating
+suspected r31 (FP) corruption between move-to-FramePointer and the
+subsequent call.
+
+### Trapsite-validation dump — `js/src/wasm/WasmCodegenTypes.cpp`
+
+The commented-out diagnostic `fprintf` block inside
+`TrapSitesForKind::checkInvariants` was modified during PPC64 work
+to additionally dump `rawInsn` (the 32-bit instruction word at
+`insnAddr`) and `majorOp = rawInsn >> 26` (PPC's 6-bit major
+opcode). Re-add (uncommented) when a wasm trapsite is firing
+`MOZ_ASSERT(valid, "wasm trapsite does not reference a valid insn")`:
+
+```c++
+if (!valid) {
+  uint32_t rawInsn = *(uint32_t*)insnAddr;
+  fprintf(stderr,
+          "TRAPSITE FAIL: expected=%-12s  "
+          "pcOffset=%-5u  addr=%p  rawInsn=0x%08x\n",
+          ToString(expected), pcOffset, insnAddr, rawInsn);
+  if (actual.isSome()) {
+    fprintf(stderr, "TRAPSITE FAIL: identified as %s\n",
+            ToString(actual.value()));
+  } else {
+    fprintf(stderr, "TRAPSITE FAIL: insn not identified (majorOp=%u)\n",
+            rawInsn >> 26);
+  }
+}
+```
+
+The major-opcode read makes it possible to identify the offending
+instruction from the dump even without a debugger.
+
+---
+
 ## Key regression tests
 
 | Test | Exercises |

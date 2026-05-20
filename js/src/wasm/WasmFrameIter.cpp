@@ -240,23 +240,6 @@ static inline void AssertJitExitFrame(const void* fp,
   // is the expected one.
 #ifdef DEBUG
   auto* jitCaller = (ExitFrameLayout*)fp;
-  auto actualType = jitCaller->footer()->type();
-  if (actualType != expected) {
-    uintptr_t rawData = *reinterpret_cast<const uintptr_t*>(
-        reinterpret_cast<const uint8_t*>(fp) - sizeof(uintptr_t));
-    fprintf(stderr,
-            "[WASM-FRAME-DEBUG] AssertJitExitFrame MISMATCH: fp=%p, "
-            "footer=%p, rawData=0x%lx, actualType=%u, expected=%u\n",
-            fp, jitCaller->footer(), rawData, (unsigned)actualType,
-            (unsigned)expected);
-    const uintptr_t* p = reinterpret_cast<const uintptr_t*>(
-        reinterpret_cast<const uint8_t*>(fp) - 32);
-    for (int i = 0; i < 12; i++) {
-      fprintf(stderr, "[WASM-FRAME-DEBUG]   [fp%+d] = 0x%016lx\n",
-              (int)((i * 8) - 32), p[i]);
-    }
-    fflush(stderr);
-  }
   MOZ_ASSERT(jitCaller->footer()->type() == expected);
 #endif
 }
@@ -313,18 +296,6 @@ void WasmFrameIter::popFrame(bool isLeavingFrame) {
   }
 
   if (!code_) {
-#ifdef DEBUG
-    fprintf(stderr,
-            "[WASM-FRAME-DEBUG] popFrame: code_==null, fp_=%p, "
-            "returnAddress=%p, callerFP=%p\n",
-            fp_, returnAddress, fp_->rawCaller());
-    // Dump Frame contents
-    const uintptr_t* fpp = reinterpret_cast<const uintptr_t*>(fp_);
-    for (int i = -2; i < 6; i++) {
-      fprintf(stderr, "[WASM-FRAME-DEBUG]   fp_[%+d] = 0x%016lx\n", i, fpp[i]);
-    }
-    fflush(stderr);
-#endif
     // This is a direct call from the jit into the wasm function's body. The
     // call stack resembles this at this point:
     //
@@ -762,24 +733,6 @@ static void GenerateCallablePrologue(MacroAssembler& masm, uint32_t* entry) {
     MOZ_ASSERT_IF(!masm.oom(), PushedFP == masm.currentOffset() - *entry);
     masm.moveStackPtrTo(FramePointer);
     MOZ_ASSERT_IF(!masm.oom(), SetFP == masm.currentOffset() - *entry);
-#  ifdef DEBUG
-    // Check callerFP right after prologue: [FP+0] should be either 0 (top),
-    // exit-tagged, or a valid stack address (>= SP). Uses raw assembly to
-    // avoid scratch register pool clobbering r11.
-    {
-      Label ok;
-      masm.loadPtr(Address(FramePointer, Frame::callerFPOffset()),
-                   js::jit::r11);
-      masm.as_cmpdi(js::jit::r11, 0);
-      masm.ma_b(Assembler::Equal, &ok);
-      masm.as_andi_rc(js::jit::r0, js::jit::r11, wasm::ExitFPTag);
-      masm.ma_b(Assembler::NotEqual, &ok);
-      masm.as_cmpld(js::jit::r11, StackPointer);
-      masm.ma_b(Assembler::GreaterThanOrEqual, &ok);
-      masm.breakpoint();
-      masm.bind(&ok);
-    }
-#  endif
   }
 #elif defined(JS_CODEGEN_ARM64)
   {
@@ -875,30 +828,6 @@ static void GenerateCallableEpilogue(MacroAssembler& masm, unsigned framePushed,
     masm.nop();
   }
 #elif defined(JS_CODEGEN_PPC64)
-#  ifdef DEBUG
-  // Check callerFP in the Frame BEFORE we restore it. If this traps, then
-  // something in the function body corrupted [FP+0] (callerFP_).
-  // IMPORTANT: Use raw assembly (as_cmpdi, as_cmpld, as_andi_rc) and ma_b
-  // instead of branchPtr/branchTestPtr, because those helpers acquire a
-  // scratch register from the pool (r11 or r12) and would clobber r11.
-  {
-    Label ok;
-    masm.loadPtr(Address(StackPointer, Frame::callerFPOffset()), js::jit::r11);
-    // Skip if callerFP == 0 (null caller, e.g. top-level entry).
-    masm.as_cmpdi(js::jit::r11, 0);
-    masm.ma_b(Assembler::Equal, &ok);
-    // Skip if callerFP has ExitFPTag (bit 0 set) — it's an exit frame ptr.
-    // andi. sets CR0 based on the result; write to r0 to avoid clobbering r11.
-    masm.as_andi_rc(js::jit::r0, js::jit::r11, wasm::ExitFPTag);
-    masm.ma_b(Assembler::NotEqual, &ok);
-    // Skip if callerFP >= SP (unsigned) — looks like a valid stack address.
-    masm.as_cmpld(js::jit::r11, StackPointer);
-    masm.ma_b(Assembler::GreaterThanOrEqual, &ok);
-    // callerFP < SP means it's not a valid stack address. Trap.
-    masm.breakpoint();
-    masm.bind(&ok);
-  }
-#  endif
   // Load RA and FP from the Frame while it's still on the stack.
   // Using r0 (js::jit::r0) for RA is safe: it's volatile, used as
   // RT (not base), and we're in an epilogue where it's not live.
@@ -1873,19 +1802,6 @@ const Instance* js::wasm::GetNearestEffectiveInstance(const Frame* fp) {
     const Code* code = LookupCode(returnAddress, &codeRange);
 
     if (!code) {
-#ifdef DEBUG
-      fprintf(stderr,
-              "[WASM-FRAME-DEBUG] GetNearestEffectiveInstance: !code, "
-              "fp=%p, returnAddress=%p, callerFP=%p\n",
-              fp, returnAddress, fp->rawCaller());
-      const uintptr_t* callerWords =
-          reinterpret_cast<const uintptr_t*>(fp->rawCaller());
-      for (int i = -2; i < 6; i++) {
-        fprintf(stderr, "[WASM-FRAME-DEBUG]   callerFP[%+d] = 0x%016lx\n", i,
-                callerWords[i]);
-      }
-      fflush(stderr);
-#endif
       // It is a direct call from JIT.
       AssertDirectJitCall(fp->jitEntryCaller());
       return ExtractCalleeInstanceFromFrameWithInstances(fp);
