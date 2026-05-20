@@ -495,8 +495,8 @@ class RegExpDepthCheck final : public v8::internal::regexp::Visitor {
 
   // This size is picked to be comfortably larger than any
   // RegExp*::ToNode stack frame.
-#if defined(__powerpc64__) || defined(__s390x__)
-  // PPC64 ELFv2 and S390X have larger minimum stack frames.
+#if defined(__powerpc64__)
+  // PPC64 ELFv2 has larger minimum stack frames.
   static const size_t FRAME_PADDING = 256 * 4;
 #elif !defined(DEBUG) && !defined(MOZ_CODE_COVERAGE)
   static const size_t FRAME_PADDING = 256;
@@ -582,7 +582,7 @@ enum class AssembleResult {
   }
 
   // The masm tracer works as a thin wrapper around another macroassembler.
-#if defined(JS_JITSPEW) && defined(V8_ENABLE_REGEXP_DIAGNOSTICS)
+#ifdef JS_JITSPEW
   if (jit::JitOptions.trace_regexp_assembler) {
     masm = MakeUnique<v8::internal::regexp::RegExpMacroAssemblerTracer>(
         std::move(masm));
