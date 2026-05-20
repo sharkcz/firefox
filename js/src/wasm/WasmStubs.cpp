@@ -1241,17 +1241,6 @@ static bool GenerateJitEntry(MacroAssembler& masm, size_t funcExportIndex,
 
   // Call into the real function.
   masm.assertStackAlignment(WasmStackAlignment);
-#if defined(DEBUG) && defined(JS_CODEGEN_PPC64)
-  // Diagnostic: verify FP (r31) still points into the stack before calling
-  // the wasm function. FP should be above SP.
-  {
-    Label ok;
-    masm.branchPtr(Assembler::AboveOrEqual, FramePointer,
-                   masm.getStackPointer(), &ok);
-    masm.breakpoint();
-    masm.bind(&ok);
-  }
-#endif
   CallFuncExport(masm, fe, funcPtr);
   masm.assertStackAlignment(WasmStackAlignment);
 
@@ -1554,19 +1543,6 @@ void wasm::GenerateDirectCallFromJit(MacroAssembler& masm, const FuncExport& fe,
 
   masm.assertStackAlignment(WasmStackAlignment);
   MoveSPForJitABI(masm);
-#if defined(DEBUG) && defined(JS_CODEGEN_PPC64)
-  // Diagnostic: verify FP (r31) still points to our ExitFrameLayout on the
-  // stack. If r31 was corrupted between moveStackPtrTo(FramePointer) and here,
-  // this will trap. We compare FP against SP: FP should be above SP (higher
-  // address on a downward-growing stack).
-  {
-    Label ok;
-    masm.branchPtr(Assembler::AboveOrEqual, FramePointer,
-                   masm.getStackPointer(), &ok);
-    masm.breakpoint();
-    masm.bind(&ok);
-  }
-#endif
   masm.callJit(ImmPtr(callee));
 #ifdef JS_CODEGEN_ARM64
   // WASM does not always keep PSP in sync with SP.  So reinitialize it as it

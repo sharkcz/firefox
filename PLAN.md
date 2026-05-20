@@ -518,13 +518,23 @@ frame chain starts producing implausible `callerFP` values.
 ### PPC64 FP-points-to-stack diagnostics — `js/src/wasm/WasmStubs.cpp`
 
 Two `#if defined(DEBUG) && defined(JS_CODEGEN_PPC64)` blocks (one
-in the wasm-from-jit entry stub before calling the real wasm
-function, one in the import-call stub before reaching the
-ExitFrameLayout) that verify `FramePointer >= masm.getStackPointer()`
-via `masm.branchPtr(AboveOrEqual, FramePointer, masm.getStackPointer(),
-&ok); masm.breakpoint(); masm.bind(&ok);`. Re-add when investigating
-suspected r31 (FP) corruption between move-to-FramePointer and the
-subsequent call.
+in the wasm-from-jit entry stub before `CallFuncExport`, one in
+the import-call stub immediately before `masm.callJit(ImmPtr(callee))`)
+that verify `FramePointer >= masm.getStackPointer()` via:
+
+```c++
+{
+  Label ok;
+  masm.branchPtr(Assembler::AboveOrEqual, FramePointer,
+                 masm.getStackPointer(), &ok);
+  masm.breakpoint();
+  masm.bind(&ok);
+}
+```
+
+Re-add when investigating suspected r31 (FP) corruption between
+`moveStackPtrTo(FramePointer)` and the subsequent call (e.g. when
+wasm frame unwinding sees an FP that points outside the stack).
 
 ### Trapsite-validation dump — `js/src/wasm/WasmCodegenTypes.cpp`
 
