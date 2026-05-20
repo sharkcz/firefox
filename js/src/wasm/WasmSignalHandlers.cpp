@@ -466,9 +466,9 @@ static uint8_t* ContextToSP(CONTEXT* context) {
 #  endif
 }
 
-#  if defined(__arm__) || defined(__aarch64__) || defined(__mips__) ||    \
-      defined(__loongarch__) || defined(__riscv) || defined(__ppc64__) || \
-      defined(__PPC64__)
+#  if defined(__arm__) || defined(__aarch64__) || defined(__mips__) || \
+      defined(__loongarch__) || defined(__riscv) || \
+      defined(__ppc64__) || defined(__PPC64__)
 static uint8_t* ContextToLR(CONTEXT* context) {
 #    ifdef LR_sig
   return mozilla::BitwiseCast<uint8_t*>(LR_sig(context));
@@ -484,9 +484,9 @@ static JS::ProfilingFrameIterator::RegisterState ToRegisterState(
   state.fp = ContextToFP(context);
   state.pc = ContextToPC(context);
   state.sp = ContextToSP(context);
-#  if defined(__arm__) || defined(__aarch64__) || defined(__mips__) ||    \
-      defined(__loongarch__) || defined(__riscv) || defined(__ppc64__) || \
-      defined(__PPC64__)
+#  if defined(__arm__) || defined(__aarch64__) || defined(__mips__) || \
+      defined(__loongarch__) || defined(__riscv) || \
+      defined(__ppc64__) || defined(__PPC64__)
   state.lr = ContextToLR(context);
 #  else
   state.lr = (void*)UINTPTR_MAX;
@@ -787,8 +787,8 @@ static void MachExceptionHandlerThread() {
 
 #    if defined(__mips__) || defined(__loongarch__)
 static const uint32_t kWasmTrapSignal = SIGFPE;
-#    elif defined(__ppc64__) || defined(__PPC64__) || defined(__ppc64le__) || \
-        defined(__PPC64LE__)
+#    elif defined(__ppc64__) || defined(__PPC64__) || \\ 
+          defined(__ppc64le__) || defined(__PPC64LE__)
 static const uint32_t kWasmTrapSignal = SIGTRAP;
 #    else
 static const uint32_t kWasmTrapSignal = SIGILL;
