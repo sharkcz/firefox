@@ -259,7 +259,7 @@ void MacroAssemblerPPC64Compat::handleFailureWithHandlerTail(
   asMasm().branch32(Assembler::Equal, r3, Imm32(ExceptionResumeKind::WasmCatch),
                     &wasmCatch);
 
-  breakpoint();
+  breakpoint();  // Invalid kind.
 
   // No exception handler. Return error from entry frame.
   bind(&entryFrame);
