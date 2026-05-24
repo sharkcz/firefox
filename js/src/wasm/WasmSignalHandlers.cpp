@@ -787,7 +787,7 @@ static void MachExceptionHandlerThread() {
 
 #    if defined(__mips__) || defined(__loongarch__)
 static const uint32_t kWasmTrapSignal = SIGFPE;
-#    elif defined(__ppc64__) || defined(__PPC64__) || \\ 
+#    elif defined(__ppc64__) || defined(__PPC64__) || \ 
           defined(__ppc64le__) || defined(__PPC64LE__)
 static const uint32_t kWasmTrapSignal = SIGTRAP;
 #    else
