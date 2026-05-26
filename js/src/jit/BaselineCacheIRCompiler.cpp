@@ -686,7 +686,6 @@ bool BaselineCacheIRCompiler::emitCallNativeGetterResult(
   // Load the callee in the scratch register.
   masm.loadPtr(getterAddr, scratch);
 
-
   masm.Push(receiver);
   masm.Push(scratch);
 
