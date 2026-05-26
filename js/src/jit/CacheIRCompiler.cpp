@@ -10324,7 +10324,6 @@ bool CacheIRCompiler::emitConcatStringsResult(StringOperandId lhsId,
     masm.movePtr(ImmPtr(cx_->zone()->jitZone()), temp);
     masm.loadPtr(Address(temp, JitZone::offsetOfStringConcatStub()), temp);
     masm.branchTestPtr(Assembler::Zero, temp, temp, &vmCall);
-
     masm.call(Address(temp, JitCode::offsetOfCode()));
 
     // The result is returned in CallTempReg5 (nullptr on failure).
